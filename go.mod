@@ -1,4 +1,4 @@
-module mygomusic
+module musicforev
 
 go 1.27.3
 

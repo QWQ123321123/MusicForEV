@@ -1,0 +1,161 @@
+package domain
+
+import (
+	"maps"
+	"math"
+	"slices"
+	"strings"
+)
+
+// ThemeMode controls whether appearance follows the operating system or locks to light/dark.
+type ThemeMode string
+
+const (
+	ThemeModeLight  ThemeMode = "light"
+	ThemeModeDark   ThemeMode = "dark"
+	ThemeModeSystem ThemeMode = "system"
+)
+
+// Valid reports whether m is a supported theme mode.
+func (m ThemeMode) Valid() bool {
+	return m == ThemeModeLight || m == ThemeModeDark || m == ThemeModeSystem
+}
+
+// CloseAction controls what happens when the user closes the main window.
+type CloseAction string
+
+const (
+	CloseActionTray CloseAction = "tray"
+	CloseActionQuit CloseAction = "quit"
+)
+
+// Valid reports whether a is a supported window close action.
+func (a CloseAction) Valid() bool {
+	return a == CloseActionTray || a == CloseActionQuit
+}
+
+// AppSettings holds versioned user preferences persisted outside secret storage.
+type AppSettings struct {
+	SchemaVersion          int                 `json:"schema_version"`
+	ThemeID                string              `json:"theme_id"`
+	ThemeMode              ThemeMode           `json:"theme_mode"`
+	CloseAction            CloseAction         `json:"close_action"`
+	CacheDir               string              `json:"cache_dir"`
+	CacheMaxBytes          int64               `json:"cache_max_bytes"`
+	FluidInMainWindow      bool                `json:"fluid_in_main_window"`
+	ReducedMotion          bool                `json:"reduced_motion"`
+	NowPlayingSkin         string              `json:"now_playing_skin"`
+	LyricOverlayVisible    bool                `json:"lyric_overlay_visible"`
+	LyricOverlayLocked     bool                `json:"lyric_overlay_locked"`
+	LyricOverlaySingleLine bool                `json:"lyric_overlay_single_line"`
+	CrossfadeEnabled       bool                `json:"crossfade_enabled"`
+	CrossfadeSec           float64             `json:"crossfade_sec"`
+	PlaybackSpeed          float64             `json:"playback_speed"`
+	PreservesPitch         bool                `json:"preserves_pitch"`
+	PluginGainDB           map[string]float64  `json:"plugin_gain_db,omitempty"`
+	LyricsSourcePriority   []string            `json:"lyrics_source_priority,omitempty"`
+	LocalNetworkGrants     map[string][]string `json:"local_network_grants,omitempty"`
+}
+
+// DefaultSettings returns safe baseline settings matching the agreed product defaults.
+func DefaultSettings() AppSettings {
+	return AppSettings{
+		SchemaVersion:          SettingsSchemaVersion,
+		ThemeID:                DefaultThemeID,
+		ThemeMode:              ThemeModeLight,
+		CloseAction:            CloseActionTray,
+		CacheMaxBytes:          DefaultCacheMaxBytes,
+		FluidInMainWindow:      false,
+		ReducedMotion:          false,
+		NowPlayingSkin:         "vinyl",
+		LyricOverlayVisible:    false,
+		LyricOverlayLocked:     false,
+		LyricOverlaySingleLine: false,
+		CrossfadeEnabled:       false,
+		CrossfadeSec:           2.5,
+		PlaybackSpeed:          1.0,
+		PreservesPitch:         true,
+		PluginGainDB:           map[string]float64{},
+		LyricsSourcePriority:   nil,
+		LocalNetworkGrants:     map[string][]string{},
+	}
+}
+
+// Clone returns a deep copy so UI snapshots cannot alias mutable map/slice state.
+func (s AppSettings) Clone() AppSettings {
+	out := s
+	if s.PluginGainDB != nil {
+		out.PluginGainDB = maps.Clone(s.PluginGainDB)
+	}
+	if s.LyricsSourcePriority != nil {
+		out.LyricsSourcePriority = slices.Clone(s.LyricsSourcePriority)
+	}
+	if s.LocalNetworkGrants != nil {
+		out.LocalNetworkGrants = make(map[string][]string, len(s.LocalNetworkGrants))
+		for k, v := range s.LocalNetworkGrants {
+			out.LocalNetworkGrants[k] = slices.Clone(v)
+		}
+	}
+	return out
+}
+
+// Normalize coerces missing or invalid values back to safe defaults and reports user-facing notes.
+func (s AppSettings) Normalize() (AppSettings, []string) {
+	def := DefaultSettings()
+	out := s.Clone()
+	var warnings []string
+
+	if out.SchemaVersion <= 0 {
+		out.SchemaVersion = def.SchemaVersion
+		warnings = append(warnings, "配置缺少 schema_version，已回退到当前版本默认值")
+	} else if out.SchemaVersion > SettingsSchemaVersion {
+		out.SchemaVersion = def.SchemaVersion
+		warnings = append(warnings, "检测到更高版本配置，未识别字段已忽略并按当前版本读取")
+	}
+	if strings.TrimSpace(out.ThemeID) == "" {
+		out.ThemeID = def.ThemeID
+	}
+	if !out.ThemeMode.Valid() {
+		out.ThemeMode = def.ThemeMode
+		warnings = append(warnings, "外观模式无效，已回退为和纸浅色")
+	}
+	if !out.CloseAction.Valid() {
+		out.CloseAction = def.CloseAction
+		warnings = append(warnings, "关闭窗口行为无效，已回退为最小化到托盘")
+	}
+	out.CacheDir = strings.TrimSpace(out.CacheDir)
+	if out.CacheMaxBytes < MinCacheMaxBytes {
+		if out.CacheMaxBytes != 0 {
+			warnings = append(warnings, "音频缓存上限过小，已回退为默认 2 GB")
+		}
+		out.CacheMaxBytes = def.CacheMaxBytes
+	}
+	if strings.TrimSpace(out.NowPlayingSkin) == "" {
+		out.NowPlayingSkin = def.NowPlayingSkin
+	}
+	if math.IsNaN(out.CrossfadeSec) || math.IsInf(out.CrossfadeSec, 0) || out.CrossfadeSec < 0 || out.CrossfadeSec > 12 {
+		out.CrossfadeSec = def.CrossfadeSec
+		warnings = append(warnings, "切歌淡变时长超出范围，已回退为 2.5 秒")
+	}
+	if math.IsNaN(out.PlaybackSpeed) || math.IsInf(out.PlaybackSpeed, 0) || out.PlaybackSpeed < 0.5 || out.PlaybackSpeed > 4.0 {
+		out.PlaybackSpeed = def.PlaybackSpeed
+		warnings = append(warnings, "播放倍速超出范围，已回退为 1.0x")
+	}
+	if out.PluginGainDB == nil {
+		out.PluginGainDB = map[string]float64{}
+	} else {
+		for k, v := range out.PluginGainDB {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				out.PluginGainDB[k] = 0
+			} else if v < -24 {
+				out.PluginGainDB[k] = -24
+			} else if v > 24 {
+				out.PluginGainDB[k] = 24
+			}
+		}
+	}
+	if out.LocalNetworkGrants == nil {
+		out.LocalNetworkGrants = map[string][]string{}
+	}
+	return out, warnings
+}

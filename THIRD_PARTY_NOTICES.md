@@ -1,0 +1,28 @@
+# Third-Party Notices
+
+MusicForEV 的主仓库源代码采用 **MIT** 协议（见 [LICENSE](LICENSE)）。
+
+本项目使用或将在构建中链接以下核心第三方组件：
+
+## 1. MyGo (`github.com/egoist/mygo v0.11.1`)
+- **协议**：MIT License
+- **仓库**：https://github.com/egoist/mygo
+- **用途**：纯 Go 原生桌面 UI 框架、窗口与托盘管理、系统媒体控制（NowPlaying）、着色器、机密存储、文件监视、全局快捷键、音频混音输出及预编译 SQLite 原生模块（`plugins/sqlite`）。
+
+## 2. SQLite (via `github.com/egoist/mygo/plugins/sqlite`)
+- **协议**：Public Domain（SQLite 源码）；封装插件为 MIT License
+- **用途**：本地曲库、个人元数据、智能歌单规则、听歌统计流水与窗口状态持久化。
+
+## 3. go-aac (`github.com/tphakala/go-aac`, via `github.com/egoist/mygo/audio/aac`)
+- **协议**：**GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later)**
+- **仓库**：https://github.com/tphakala/go-aac
+- **用途**：默认启用时（自 Phase 1 音频解码模块接入起）提供纯 Go AAC-LC 解码（不支持 HE-AAC / AAC+）。
+- **重要说明**：
+  - `go-aac` 采用 LGPL-2.1-or-later，与 MusicForEV 主仓库的 MIT 协议不同。
+  - 分发默认构建的含 AAC 二进制文件时，须保留本声明与 LGPL-2.1+ 许可文本，并提供对应的完整源代码或目标文件，以便接收者按 LGPL 条款修改/替换 `go-aac` 并重新构建应用。
+  - `github.com/egoist/mygo/audio/aac` 的导入将被严格隔离在 `//go:build !noaac` 构建标签文件中。如需构建**不包含** LGPL AAC 解码器的纯 MIT 兼容版本，请使用：
+    ```sh
+    CGO_ENABLED=0 go build -tags noaac .
+    ```
+
+> 注：随着后续阶段新增直接依赖（如 `github.com/dop251/goja`、标签解析库或回退 SQLite 驱动），须同步更新本文件。
