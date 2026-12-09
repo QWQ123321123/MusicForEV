@@ -53,6 +53,7 @@ func TestControllerDispatchAndAsyncSave(t *testing.T) {
 	ctrl.Dispatch(domain.Action{Kind: domain.ActionSetThemeMode, ThemeMode: domain.ThemeModeDark})
 	ctrl.Dispatch(domain.Action{Kind: domain.ActionSetCloseAction, CloseAction: domain.CloseActionQuit})
 	ctrl.Dispatch(domain.Action{Kind: domain.ActionSetFluidInMain, BoolValue: true})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionSetReducedMotion, BoolValue: true})
 	ctrl.Close()
 
 	if hookedMode != domain.ThemeModeDark {
@@ -67,7 +68,7 @@ func TestControllerDispatchAndAsyncSave(t *testing.T) {
 		t.Fatal("expected at least one persisted snapshot")
 	}
 	last := repo.saved[len(repo.saved)-1]
-	if last.ThemeMode != domain.ThemeModeDark || last.CloseAction != domain.CloseActionQuit || !last.FluidInMainWindow {
+	if last.ThemeMode != domain.ThemeModeDark || last.CloseAction != domain.CloseActionQuit || !last.FluidInMainWindow || !last.ReducedMotion {
 		t.Fatalf("unexpected final saved settings: %+v", last)
 	}
 }

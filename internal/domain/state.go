@@ -53,6 +53,7 @@ const (
 	ActionSetThemeMode      ActionKind = "set_theme_mode"
 	ActionSetCloseAction    ActionKind = "set_close_action"
 	ActionSetFluidInMain    ActionKind = "set_fluid_in_main"
+	ActionSetReducedMotion  ActionKind = "set_reduced_motion"
 	ActionSetNowPlayingOpen ActionKind = "set_now_playing_open"
 	ActionToggleNowPlaying  ActionKind = "toggle_now_playing"
 	ActionDismissNotice     ActionKind = "dismiss_notice"

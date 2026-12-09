@@ -145,6 +145,11 @@ func (c *Controller) Dispatch(action domain.Action) {
 			c.settings.FluidInMainWindow = action.BoolValue
 			shouldSave = true
 		}
+	case domain.ActionSetReducedMotion:
+		if c.settings.ReducedMotion != action.BoolValue {
+			c.settings.ReducedMotion = action.BoolValue
+			shouldSave = true
+		}
 	case domain.ActionSetNowPlayingOpen:
 		c.nowPlayingOpen = action.BoolValue
 	case domain.ActionToggleNowPlaying:
