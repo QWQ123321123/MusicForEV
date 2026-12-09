@@ -41,9 +41,9 @@ func (s WallpaperSlot) Valid() bool {
 }
 
 const (
-	DefaultWallpaperScrimOpacity = 0.58
-	MinWallpaperScrimOpacity     = 0.15
-	MaxWallpaperScrimOpacity     = 0.92
+	DefaultWallpaperScrimOpacity = 0.38
+	MinWallpaperScrimOpacity     = 0.0
+	MaxWallpaperScrimOpacity     = 0.88
 	MinWallpaperBlur             = 0.0
 	MaxWallpaperBlur             = 32.0
 	// MaxWallpaperImageBytes caps imported static and animated image files at 64 MiB.
@@ -114,7 +114,7 @@ func (w WallpaperSettings) Normalize() WallpaperSettings {
 	}
 	out.AnchorX = snapAnchor(out.AnchorX, def.AnchorX)
 	out.AnchorY = snapAnchor(out.AnchorY, def.AnchorY)
-	if math.IsNaN(out.ScrimOpacity) || math.IsInf(out.ScrimOpacity, 0) || out.ScrimOpacity == 0 {
+	if math.IsNaN(out.ScrimOpacity) || math.IsInf(out.ScrimOpacity, 0) || out.ScrimOpacity < 0 {
 		out.ScrimOpacity = def.ScrimOpacity
 	} else {
 		out.ScrimOpacity = clampFloat(out.ScrimOpacity, MinWallpaperScrimOpacity, MaxWallpaperScrimOpacity)

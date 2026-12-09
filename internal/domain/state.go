@@ -59,6 +59,7 @@ const (
 	ActionSetReducedMotion    ActionKind = "set_reduced_motion"
 	ActionPickWallpaper       ActionKind = "pick_wallpaper"
 	ActionSelectWallpaper     ActionKind = "select_wallpaper"
+	ActionApplyWallpaperBoth  ActionKind = "apply_wallpaper_both"
 	ActionDeleteWallpaper     ActionKind = "delete_wallpaper"
 	ActionSetWallpaperFit     ActionKind = "set_wallpaper_fit"
 	ActionSetWallpaperAnchor  ActionKind = "set_wallpaper_anchor"

@@ -60,6 +60,9 @@ func newTestShellWithMedia(initial domain.Snapshot, media WallpaperMediaProvider
 				} else {
 					state.Settings.Wallpaper.LightID = action.StringValue
 				}
+			case domain.ActionApplyWallpaperBoth:
+				state.Settings.Wallpaper.LightID = action.StringValue
+				state.Settings.Wallpaper.DarkID = action.StringValue
 			case domain.ActionSetWallpaperFit:
 				state.Settings.Wallpaper.Fit = action.WallpaperFit
 			case domain.ActionSetWallpaperAnchor:
@@ -230,13 +233,14 @@ func TestShellWallpaperControlsAndSlotSwitching(t *testing.T) {
 	}
 	var lastPick domain.WallpaperSlot
 	var lastDelete string
-	state, _, tt := newTestShellWithMedia(domain.Snapshot{
+	const longName = "f1fadece10bbb17d2ae188bb3716836e"
+	state, shell, tt := newTestShellWithMedia(domain.Snapshot{
 		Section:  domain.NavSettings,
 		Settings: domain.DefaultSettings(),
 		Wallpapers: []domain.WallpaperItem{
 			{ID: "day.png", Name: "晨雾", Kind: domain.WallpaperKindImage, Ext: "png"},
 			{ID: "night.png", Name: "夜雨", Kind: domain.WallpaperKindImage, Ext: "png"},
-			{ID: "loop.mp4", Name: "流云", Kind: domain.WallpaperKindVideo, Ext: "mp4"},
+			{ID: "loop.mp4", Name: longName, Kind: domain.WallpaperKindVideo, Ext: "mp4"},
 		},
 	}, media, func(a domain.Action) {
 		switch a.Kind {
@@ -301,17 +305,68 @@ func TestShellWallpaperControlsAndSlotSwitching(t *testing.T) {
 	tt.Key(0, mygoui.KeyEscape)
 	settleTransitions(tt)
 
-	if err := tt.Click("清除当前槽位壁纸"); err != nil {
-		t.Fatalf("clear dark wallpaper slot: %v", err)
+	// Verify switching back to light mode auto-syncs the wallpaper edit slot back to light.
+	if err := tt.Click("和纸浅色"); err != nil {
+		t.Fatalf("switch back to light theme: %v", err)
 	}
-	if state.Settings.Wallpaper.DarkID != "" {
-		t.Fatalf("expected dark slot cleared, got %q", state.Settings.Wallpaper.DarkID)
+	settleTransitions(tt)
+	if shell.editSlot != domain.WallpaperSlotLight {
+		t.Fatalf("expected editSlot auto-synced to light, got %q", shell.editSlot)
 	}
 
-	if err := tt.Click("删除壁纸 流云"); err != nil {
-		t.Fatalf("delete wallpaper click: %v", err)
+	if err := tt.Click("将该壁纸同时用于浅色和深色"); err != nil {
+		t.Fatalf("apply wallpaper to both slots: %v", err)
+	}
+	if state.Settings.Wallpaper.LightID != "day.png" || state.Settings.Wallpaper.DarkID != "day.png" {
+		t.Fatalf("expected both slots bound to day.png, got %+v", state.Settings.Wallpaper)
+	}
+
+	if err := tt.Click("清除当前槽位壁纸"); err != nil {
+		t.Fatalf("clear light wallpaper slot: %v", err)
+	}
+	if state.Settings.Wallpaper.LightID != "" {
+		t.Fatalf("expected light slot cleared, got %q", state.Settings.Wallpaper.LightID)
+	}
+
+	// Ensure a long unspaced hex filename still keeps the delete button clickable inside the card.
+	if err := tt.Click("删除壁纸 " + longName); err != nil {
+		t.Fatalf("delete long-name wallpaper click: %v", err)
 	}
 	if lastDelete != "loop.mp4" {
 		t.Fatalf("expected delete loop.mp4, got %q", lastDelete)
+	}
+}
+
+func TestShellWallpaperBackdropActuallyRenders(t *testing.T) {
+	blue := solidBitmap(color.RGBA{R: 0, G: 80, B: 255, A: 255})
+	media := stubWallpaperMedia{bitmaps: map[string]*mygoui.Bitmap{"blue.png": blue}}
+	for _, blur := range []float64{0, 12} {
+		s := domain.DefaultSettings()
+		s.ThemeMode = domain.ThemeModeLight
+		s.Wallpaper.Blur = blur
+		state, _, tt := newTestShellWithMedia(domain.Snapshot{
+			Section:    domain.NavLibrary,
+			Settings:   s,
+			Wallpapers: []domain.WallpaperItem{{ID: "blue.png", Name: "blue", Kind: domain.WallpaperKindImage}},
+		}, media, nil)
+		// Start without a wallpaper, then dynamically apply one to exercise crossfade entry.
+		state.Settings.Wallpaper.LightID = "blue.png"
+		tt.Frame()
+		settleTransitions(tt)
+		img := tt.Image()
+		mainBlank := img.RGBAAt(950, 600)
+		sidebarPx := img.RGBAAt(100, 600)
+		cardPx := img.RGBAAt(500, 220)
+		cornerPx := img.RGBAAt(1110, 10)
+		t.Logf("blur=%.0f sidebar=%+v mainBlank=%+v card=%+v corner=%+v", blur, sidebarPx, mainBlank, cardPx, cornerPx)
+		if int(mainBlank.B)-int(mainBlank.R) < 80 {
+			t.Fatalf("blur=%.0f mainBlank pixel %+v shows wallpaper is too faint", blur, mainBlank)
+		}
+		if int(cardPx.B)-int(cardPx.R) < 30 {
+			t.Fatalf("blur=%.0f card pixel %+v shows card surface hides wallpaper excessively", blur, cardPx)
+		}
+		if int(cornerPx.B)-int(cornerPx.R) < 80 {
+			t.Fatalf("blur=%.0f corner pixel %+v shows wallpaper is NOT filling edges", blur, cornerPx)
+		}
 	}
 }

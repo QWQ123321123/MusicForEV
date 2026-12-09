@@ -325,6 +325,14 @@ func (c *Controller) Dispatch(action domain.Action) {
 				syncMedia = true
 			}
 		}
+	case domain.ActionApplyWallpaperBoth:
+		if c.wallpaperExistsOrEmpty(action.StringValue) &&
+			(c.settings.Wallpaper.LightID != action.StringValue || c.settings.Wallpaper.DarkID != action.StringValue) {
+			c.settings.Wallpaper.LightID = action.StringValue
+			c.settings.Wallpaper.DarkID = action.StringValue
+			shouldSave = true
+			syncMedia = true
+		}
 	case domain.ActionDeleteWallpaper:
 		if action.StringValue != "" && !c.wallpaperBusy {
 			deleteHook = c.hooks.OnDeleteWallpaper

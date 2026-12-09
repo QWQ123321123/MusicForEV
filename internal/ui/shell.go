@@ -134,6 +134,8 @@ type Shell struct {
 	hasSection         bool
 	lastSection        domain.NavSection
 	navDir             float32
+	hasPolarity        bool
+	lastDark           bool
 	editSlot           domain.WallpaperSlot
 	slidersInit        bool
 	scrimVal           float64
@@ -240,7 +242,7 @@ func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, mp motionProf
 	sideBg := tok.Colors.SidebarBg
 	switch {
 	case hasWallpaper:
-		sideBg = tok.Colors.SidebarBg.WithAlpha(0.42)
+		sideBg = tok.Colors.SidebarBg.WithAlpha(0.34)
 	case c.Vibrancy():
 		sideBg = tok.Colors.SidebarVibrancyBg
 	}
@@ -367,7 +369,7 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, mp motionPro
 	pageTr, pageExit := mp.pageTransition(dir)
 	paneBg := tok.Colors.WindowBg
 	if hasWallpaper {
-		paneBg = tok.Colors.WindowBg.WithAlpha(0.06)
+		paneBg = tok.Colors.WindowBg.WithAlpha(0)
 	}
 
 	mygoui.Column(c.Key("main-pane")).
@@ -475,7 +477,7 @@ func (s *Shell) renderPageHeader(c *mygoui.Context, tok theme.Tokens, mp motionP
 func (s *Shell) renderEmptyStateCard(c *mygoui.Context, tok theme.Tokens, mp motionProfile, meta pageMeta, hasWallpaper bool) {
 	cardBg := tok.Colors.Surface
 	if hasWallpaper {
-		cardBg = tok.Colors.Surface.WithAlpha(0.76)
+		cardBg = tok.Colors.Surface.WithAlpha(0.56)
 	}
 	mygoui.Column(c.Key("empty-card")).
 		FillWidth().
@@ -499,7 +501,7 @@ func (s *Shell) renderEmptyStateCard(c *mygoui.Context, tok theme.Tokens, mp mot
 func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, mp motionProfile, snap domain.Snapshot, hasWallpaper bool) {
 	cardBg := tok.Colors.Surface
 	if hasWallpaper {
-		cardBg = tok.Colors.Surface.WithAlpha(0.76)
+		cardBg = tok.Colors.Surface.WithAlpha(0.56)
 	}
 	mygoui.Column(c.Key("settings-sections")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
 		s.renderSettingsCard(c, tok, mp, "settings-appearance", "外观与氛围", cardBg, func() {
@@ -689,7 +691,7 @@ func (s *Shell) renderGhostButton(c *mygoui.Context, tok theme.Tokens, mp motion
 func (s *Shell) renderPlayerBar(c *mygoui.Context, tok theme.Tokens, mp motionProfile, _ domain.Snapshot, hasWallpaper bool) {
 	barBg := tok.Colors.PlayerBarBg
 	if hasWallpaper {
-		barBg = tok.Colors.PlayerBarBg.WithAlpha(0.62)
+		barBg = tok.Colors.PlayerBarBg.WithAlpha(0.48)
 	}
 	mygoui.Column(c.Key("player-bar")).
 		FillWidth().

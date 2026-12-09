@@ -39,15 +39,17 @@ type wallpaperHost struct {
 	activeLoadID      string
 	activeLoadGen     uint64
 	activeKind        domain.WallpaperKind
-	activeBitmap      *mygoui.Bitmap
-	activeBitmapShown bool
-	activeVideo       *mygoui.VideoPlayer
-	activeVideoErred  bool
-	retired           []*retiredVideo
+	activeBitmap         *mygoui.Bitmap
+	activeBitmapShown    bool
+	activeBitmapReleased bool
+	activeVideo          *mygoui.VideoPlayer
+	activeVideoErred     bool
+	retired              []*retiredVideo
 
-	thumbs          map[string]*mygoui.Bitmap
-	thumbShown      map[string]bool
-	thumbInFlight   map[string]bool
+	thumbs        map[string]*mygoui.Bitmap
+	thumbShown    map[string]bool
+	thumbReleased map[string]bool
+	thumbInFlight map[string]bool
 	windowHidden    bool
 	closed          bool
 	cancelActiveCtx context.CancelFunc
@@ -61,6 +63,7 @@ func newWallpaperHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, p
 		paths:         paths,
 		thumbs:        map[string]*mygoui.Bitmap{},
 		thumbShown:    map[string]bool{},
+		thumbReleased: map[string]bool{},
 		thumbInFlight: map[string]bool{},
 	}
 }
@@ -71,7 +74,8 @@ func (h *wallpaperHost) Active(id string) ui.WallpaperMedia {
 		return ui.WallpaperMedia{}
 	}
 	if h.activeBitmap != nil {
-		if h.activeBitmapShown {
+		if h.activeBitmapShown && !h.activeBitmapReleased {
+			h.activeBitmapReleased = true
 			h.activeBitmap.ReleasePixels()
 		} else {
 			h.activeBitmapShown = true
@@ -101,7 +105,8 @@ func (h *wallpaperHost) Thumb(id string) mygoui.ImageSource {
 	if bmp == nil {
 		return nil
 	}
-	if h.thumbShown[id] {
+	if h.thumbShown[id] && !h.thumbReleased[id] {
+		h.thumbReleased[id] = true
 		bmp.ReleasePixels()
 	} else {
 		h.thumbShown[id] = true
@@ -246,6 +251,7 @@ func (h *wallpaperHost) startLoad(item domain.WallpaperItem, reducedMotion bool)
 			h.activeKind = domain.WallpaperKindImage
 			h.activeBitmap = bmp
 			h.activeBitmapShown = false
+			h.activeBitmapReleased = false
 		})
 	}()
 }
@@ -276,6 +282,7 @@ func (h *wallpaperHost) prefetchThumbs(items []domain.WallpaperItem) {
 				}
 				h.thumbs[id] = bmp
 				h.thumbShown[id] = false
+				h.thumbReleased[id] = false
 			})
 		}()
 	}
@@ -283,6 +290,7 @@ func (h *wallpaperHost) prefetchThumbs(items []domain.WallpaperItem) {
 		if !live[id] {
 			delete(h.thumbs, id)
 			delete(h.thumbShown, id)
+			delete(h.thumbReleased, id)
 		}
 	}
 }
@@ -398,11 +406,13 @@ func (h *wallpaperHost) releaseImmediate(id string) {
 	h.retired = remaining
 	delete(h.thumbs, id)
 	delete(h.thumbShown, id)
+	delete(h.thumbReleased, id)
 }
 
 func (h *wallpaperHost) retireActive(immediate bool) {
 	h.activeBitmap = nil
 	h.activeBitmapShown = false
+	h.activeBitmapReleased = false
 	h.activeVideoErred = false
 	if h.activeVideo == nil {
 		return
@@ -457,6 +467,7 @@ func (h *wallpaperHost) Close() {
 	h.retired = nil
 	h.thumbs = nil
 	h.thumbShown = nil
+	h.thumbReleased = nil
 	h.thumbInFlight = nil
 }
 

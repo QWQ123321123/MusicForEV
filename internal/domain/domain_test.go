@@ -93,12 +93,12 @@ func TestWallpaperSettingsNormalize(t *testing.T) {
 	if got.ScrimOpacity != MaxWallpaperScrimOpacity || got.Blur != MaxWallpaperBlur {
 		t.Fatalf("unexpected scrim/blur clamp: %+v", got)
 	}
-	zero := (WallpaperSettings{AnchorX: math.NaN(), AnchorY: math.NaN()}).Normalize()
+	zero := (WallpaperSettings{ScrimOpacity: -0.2, AnchorX: math.NaN(), AnchorY: math.NaN()}).Normalize()
 	if zero.ScrimOpacity != DefaultWallpaperScrimOpacity || zero.AnchorX != 0.5 || zero.AnchorY != 0.5 {
 		t.Fatalf("unexpected fallback defaults: %+v", zero)
 	}
-	topLeft := (WallpaperSettings{AnchorX: 0, AnchorY: 0}).Normalize()
-	if topLeft.AnchorX != 0 || topLeft.AnchorY != 0 {
-		t.Fatalf("expected valid top-left anchor (0,0) preserved, got (%v,%v)", topLeft.AnchorX, topLeft.AnchorY)
+	clearScrim := (WallpaperSettings{ScrimOpacity: 0, AnchorX: 0, AnchorY: 0}).Normalize()
+	if clearScrim.ScrimOpacity != 0 || clearScrim.AnchorX != 0 || clearScrim.AnchorY != 0 {
+		t.Fatalf("expected valid zero scrim and top-left anchor preserved, got %+v", clearScrim)
 	}
 }
