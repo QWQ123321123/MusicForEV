@@ -1,0 +1,92 @@
+# MusicForEV Agent & Engineering Guidelines
+
+本文件约束所有对 **MusicForEV** 仓库进行修改的智能体与协作者。任何改动前请先阅读本规范，并同时遵守项目内 [.agents/skills/mygo-maintenance/SKILL.md](.agents/skills/mygo-maintenance/SKILL.md)。
+
+## 1. 技术基线与硬性约束
+
+- **应用名称**：`MusicForEV`
+- **框架与版本锁定**：`github.com/egoist/mygo v0.11.1`（纯 Go Native UI，即时模式 `ui.View`）。
+  - **禁止**未经用户明确同意升级/切换 `mygo` 版本（尤其是不要混入 `v1.0.0-beta.x` 的 Signal API）。
+  - **禁止**引入 WebView 作为主界面渲染方案，或引入 Node/Bun 作为桌面运行时依赖。
+- **Go 与构建模式**：Go `1.27.3+`，桌面端必须保持 `CGO_ENABLED=0` 可编译、可测试。
+- **API 核验**：调用或修改任何 MyGo API 之前，必须先核对本地 pinned 源码（通过 `go list -m -f '{{.Dir}}' github.com/egoist/mygo` 定位），不得凭记忆猜测签名或行为。
+- **优先复用框架能力**：音频播放与峰值（`mygo/audio`）、跨平台着色器（`mygo/ui/shader`）、媒体键/SMTC（`mygo.NowPlaying`）、托盘、全局快捷键、机密存储、文件监视、系统对话框、窗口状态存储（`WindowStateStore`）均优先复用 `mygo v0.11.1` 内置 API，避免引入重复第三方库。
+- **许可红线**：`github.com/egoist/mygo/audio/aac` 依赖 LGPL 2.1+ 的 `go-aac`（且不支持 HE-AAC）。未经用户明确决定许可策略前，不得擅自导入 `audio/aac` 或其他 GPL/LGPL/AGPL 依赖。新增任何第三方 Go 依赖都必须保持最小化、无 CGO，并在说明中标注用途与协议。
+
+## 2. 架构边界与依赖方向
+
+遵循严格的单向依赖与职责隔离：
+
+```text
+main.go
+  -> internal/app
+  -> internal/ui (仅读不可变 Snapshot/ViewModel，派发用户动作)
+  -> internal/{player,cache,library,smartplaylist,stats,lyrics,source,plugin,theme,store}
+  -> internal/domain (零 UI、零 I/O、零第三方运行时依赖)
+```
+
+- `main.go`：只做启动配置、依赖装配、托盘/窗口创建与优雅退出，不堆积业务逻辑。
+- `internal/domain`：只放领域实体、值对象、常量与错误定义，不得依赖 `mygo/ui`、`database/sql`、网络包或插件运行时。
+- `internal/ui`：
+  - 不得直接访问 SQLite、磁盘文件、HTTP 网络、`audio.Player` 或 JS 插件运行时。
+  - 所有颜色、字体、间距、圆角、边框与透明/磨砂参数必须通过 `internal/theme` Tokens 读取，不得在业务组件中散落硬编码色值。
+  - Now Playing 样式必须通过统一 `Renderer` 接口注册，禁止用不断膨胀的 `switch` 把各皮肤渲染细节耦合在主壳体中。
+- `internal/player`：只消费 `domain.Track` 与统一 `audio.Decoder` / `io.ReadSeeker`，不感知具体音源是本地文件还是第三方插件；启动播放前配置 `audio.SetLatency(audio.LatencyPlayback)`。
+- `internal/source` 与 `internal/plugin`：所有音源与在线歌词必须实现 `internal/source` 统一接口，插件运行时不得向上反向依赖 `internal/ui` 或 `internal/player`。
+
+## 3. MyGo v0.11.1 原生 UI 与并发铁律
+
+- **禁止持久化短暂构建对象**：
+  - 不得把 `*ui.Context`、`ui.Element` 或 custom parts 存入应用结构体、闭包外部或 goroutine。
+  - 仅保存领域数据、widget 状态、`ui.Handle` 以及通过 `c.Services()` 获取的服务句柄。
+- **稳定身份与焦点管理**：
+  - 使用 `.Bind(&handle)` 绑定持久身份；在输入回调中用 `handle.Bounds(c)` 查询已提交几何，不得捕获旧构建的 `Element`。
+  - 所有带状态控件与动态兄弟节点在构建前赋予唯一稳定 `c.Key(key)`；容器 `.Key(key)` 必须写在子元素和局部状态之前。
+  - 列表控件须在 `.Rows` 之前完成配置并使用 `.ItemKey`；行态样式使用 `ui.ListRow.Selected()/ListFocused()/Hovered()/Pressed()/PointerPosition()`，避免在内层元素调用 `Hovered()/Pressed()` 抢占行点击。
+  - 需要通过模型数据驱动焦点时使用 `.FocusBind`，局部/作用域快捷键使用 `handle.OnShortcut` 或 `c.OnShortcut`。
+- **渲染纯净无副作用**：
+  - 单次事件可能触发同一视图多次重建。严禁在 `view(c *ui.Context)` 渲染过程中无条件发起网络请求、扫库、解码图片/音频、写库或启动 goroutine；副作用只能由显式动作处理器或带防重守卫的后台 job 触发。
+  - 绑定字段优先直接指向持久化模型状态；修改正在构建的集合时使用延迟动作。
+- **后台线程与过期结果丢弃**：
+  - 扫库、标签解析、封面解码/缩放、主色提取、`audio.ReadPeaks`、SQLite 查询、Range 网络缓冲与插件 JS 执行必须全部放在 UI 主线程之外。
+  - 后台结果通过 `Window.Update` 异步提交到主线程模型；`Invalidate` 仅用于请求重绘，不替代同步写入。
+  - 切歌、切换搜索词、切换页面或关闭窗口时，必须取消对应 `context.Context` 并校验单调递增的 `generation`，立即丢弃过期结果并释放句柄/解码器。
+- **绘制性能与低功耗**：
+  - `Draw` 回调只负责绘制，不得在其中分配大缓冲区或执行 I/O。
+  - 流体着色器、黑胶旋转、逐字歌词等动画仅在播放中、过渡中且窗口可见时调用 `p.AnimationFrame()`；暂停或隐藏后必须停止高频重绘，并尊重“减弱动态效果”/低功耗设置。
+  - 桌面悬浮歌词窗口采用独立无边框透明置顶窗口，锁定点击穿透（`IgnoreMouseEvents`）时必须始终保留全局快捷键与托盘解锁入口。
+
+## 4. 第三方在线插件与安全红线
+
+- **仓库内容边界**：主仓库仅实现通用插件协议、宿主运行时、本地兜底音源及无外部抓取的 Mock 示例插件；严禁在仓库内硬编码或提交绕过 DRM、反爬校验或未授权抓取特定商业平台的代码、Cookie、Token 或密钥。
+- **Manifest 校验**：所有插件加载前必须校验 `plugin.json` 的 `schemaVersion`、`id`（仅允许安全标识字符 `[a-z0-9][a-z0-9-_]*`）、`version`、`main` 与声明权限。
+- **路径穿越防护**：任何插件内资源与隔离目录访问都必须经过 `filepath.Clean`（及符号链接解析）并校验仍在对应插件根目录之内。
+- **网络与资源限制**：
+  - `host.http.fetch` 与音频流代理必须校验目标域名命中插件 `permissions.network` 白名单，且对 HTTP 重定向后的每一跳重复校验。
+  - 默认禁止访问回环地址、链路本地地址与私有内网网段（防 SSRF），除非插件明确声明且用户显式授权。
+  - 所有网络请求、流缓冲与 JS 钩子执行必须强制设置超时与体量/内存上限，避免恶意或异常插件挂死主进程。
+- **凭据与日志安全**：
+  - 插件认证 Token、Cookie 等敏感信息必须通过 `mygo` 机密存储（系统密钥环）按 `plugin-id` 隔离保存，禁止明文写入普通 JSON、SQLite 或仓库文件。
+  - 日志输出必须脱敏，禁止打印 `Authorization`、`Cookie`、令牌或完整签名播放链接中的敏感 query 参数。
+- **子进程默认关闭**：宿主默认不向插件暴露系统命令执行接口；若未来经用户批准引入，仅允许显式可执行文件白名单与用户确认，且一律使用参数数组调用 `exec.CommandContext`，禁止通过 `cmd`/`pwsh`/`sh` 拼接命令字符串。
+
+## 5. 曲库数据完整性与配置规范
+
+- **数据源与个人数据解耦**：所有曲目使用统一键 `track_key = "<source_id>:<item_id>"`。个人元数据（多标签、评分、红心、备注、歌词偏移、A-B 书签、歌单引用与 `play_events` 听歌流水）与音源侧缓存元数据分表存储；刷新、禁用或卸载插件时，**不得**级联删除用户的个人数据。
+- **数据库迁移**：SQLite 表结构变更必须通过只增不改、幂等且带事务的版本迁移实现；禁止破坏性清空用户库。
+- **智能歌单防注入**：智能歌单规则 AST 只允许白名单字段、白名单运算符与受控逻辑组合（`all`/`any`/`none`），编译 SQL 时所有值必须走参数化占位符，严禁将用户输入直接拼入 SQL 语句或 `ORDER BY` 裸片段。
+- **配置文件兼容**：主题 JSON 与应用/布局配置必须包含 `schema_version`，读取时对缺失或非法字段回退到安全默认值并给出清晰非崩溃提示；文件监视热加载必须做防抖，写入配置采用“写临时文件再原子替换”。
+- **资源生命周期**：所有 `audio.Player`（流式）、打开的文件、HTTP `Response.Body`、SQLite `Rows`/`Stmt` 与 `mygo.NowPlaying.Control` 返回的 release 函数必须有明确所有者并确保释放，防止句柄与 goroutine 泄漏。
+
+## 6. 变更纪律与验证要求
+
+- **最小精准改动**：每次变更聚焦当前阶段目标，不顺手大改无关模块，不在工作区遗留临时调试脚本或生成垃圾。
+- **核心改动验证**：
+  - 每次涉及 Go 代码改动后，运行：
+    - `go tool mygo vet .`
+    - `CGO_ENABLED=0 go test ./...`
+  - 修改 `internal/player`、`internal/cache`、`internal/plugin`、`internal/stats` 或其他共享并发状态时，额外运行 `CGO_ENABLED=0 go test -race <packages>`。
+  - UI 行为、布局逻辑或回归修复需配套 `ui.NewTester` 测试，覆盖元素消失/重现帧、焦点、输入与快捷键。
+  - 如某项视觉/系统行为（着色器、毛玻璃、穿透悬浮窗、托盘、WASAPI 音频输出、媒体键）未在真实桌面窗口中人工确认，必须在最终汇报中如实说明验证边界。
+- **文档同步**：修改目录边界、`plugin.json` 契约、SQLite schema 或快捷键/主题配置格式时，同步更新对应文档与本文件。
+- **Git 提交约定**：使用 Conventional Commits 风格（如 `feat(player): ...`、`feat(plugin): ...`、`feat(ui): ...`、`fix(store): ...`、`docs: ...`、`chore: ...`）。严禁提交 `build/`、`.mygo/`、编译出的二进制、`*.db`/`*.sqlite*`、缓存目录或任何本地凭据。
