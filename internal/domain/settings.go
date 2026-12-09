@@ -44,6 +44,7 @@ type AppSettings struct {
 	CacheMaxBytes          int64               `json:"cache_max_bytes"`
 	FluidInMainWindow      bool                `json:"fluid_in_main_window"`
 	ReducedMotion          bool                `json:"reduced_motion"`
+	Wallpaper              WallpaperSettings   `json:"wallpaper"`
 	NowPlayingSkin         string              `json:"now_playing_skin"`
 	LyricOverlayVisible    bool                `json:"lyric_overlay_visible"`
 	LyricOverlayLocked     bool                `json:"lyric_overlay_locked"`
@@ -67,6 +68,7 @@ func DefaultSettings() AppSettings {
 		CacheMaxBytes:          DefaultCacheMaxBytes,
 		FluidInMainWindow:      false,
 		ReducedMotion:          false,
+		Wallpaper:              DefaultWallpaperSettings(),
 		NowPlayingSkin:         "vinyl",
 		LyricOverlayVisible:    false,
 		LyricOverlayLocked:     false,
@@ -130,6 +132,7 @@ func (s AppSettings) Normalize() (AppSettings, []string) {
 		}
 		out.CacheMaxBytes = def.CacheMaxBytes
 	}
+	out.Wallpaper = out.Wallpaper.Normalize()
 	if strings.TrimSpace(out.NowPlayingSkin) == "" {
 		out.NowPlayingSkin = def.NowPlayingSkin
 	}

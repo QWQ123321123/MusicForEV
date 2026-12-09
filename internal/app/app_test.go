@@ -86,3 +86,59 @@ func TestControllerReportsSaveFailure(t *testing.T) {
 		t.Fatal("expected non-empty status notice when save fails")
 	}
 }
+
+func TestControllerWallpaperBindingsAndCleanup(t *testing.T) {
+	repo := &stubRepo{}
+	initial := domain.DefaultSettings()
+	initial.Wallpaper.LightID = "missing.png"
+
+	var pickedSlot domain.WallpaperSlot
+	var deletedID string
+	syncCalls := 0
+	ctrl := New(Options{
+		Settings: initial,
+		Repo:     repo,
+	})
+	if ctrl.Snapshot().Settings.Wallpaper.LightID != "" {
+		t.Fatal("expected missing wallpaper binding to be pruned at startup")
+	}
+	ctrl.SetHooks(Hooks{
+		OnPickWallpaper:   func(slot domain.WallpaperSlot) { pickedSlot = slot },
+		OnDeleteWallpaper: func(id string) { deletedID = id },
+		OnAppearanceSync:  func() { syncCalls++ },
+	})
+
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionPickWallpaper, WallpaperSlot: domain.WallpaperSlotDark})
+	if pickedSlot != domain.WallpaperSlotDark {
+		t.Fatalf("pickedSlot = %q, want dark", pickedSlot)
+	}
+
+	lightItem := domain.WallpaperItem{ID: "light1.png", Name: "paper", Kind: domain.WallpaperKindImage}
+	darkItem := domain.WallpaperItem{ID: "dark1.mp4", Name: "night", Kind: domain.WallpaperKindVideo}
+	ctrl.ApplyWallpaperImported(domain.WallpaperSlotLight, lightItem, []domain.WallpaperItem{lightItem, darkItem})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionSelectWallpaper, WallpaperSlot: domain.WallpaperSlotDark, StringValue: darkItem.ID})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionSetWallpaperFit, WallpaperFit: domain.WallpaperFitContain})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionSetWallpaperAnchor, FloatX: 0.5, FloatY: 0})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionSetWallpaperScrim, FloatValue: 0.42})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionSetWallpaperBlur, FloatValue: 14})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionSetWallpaperOverlay, BoolValue: true})
+
+	wp := ctrl.Snapshot().Settings.Wallpaper
+	if wp.LightID != "light1.png" || wp.DarkID != "dark1.mp4" || wp.Fit != domain.WallpaperFitContain || wp.AnchorY != 0 || wp.ScrimOpacity != 0.42 || wp.Blur != 14 || !wp.ApplyToNowPlaying {
+		t.Fatalf("unexpected wallpaper settings: %+v", wp)
+	}
+	if syncCalls < 2 {
+		t.Fatalf("expected appearance sync hook calls, got %d", syncCalls)
+	}
+
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionDeleteWallpaper, StringValue: darkItem.ID})
+	if deletedID != darkItem.ID {
+		t.Fatalf("deletedID = %q, want %q", deletedID, darkItem.ID)
+	}
+	ctrl.ClearWallpaperBindings(darkItem.ID)
+	ctrl.ApplyWallpaperDeleted([]domain.WallpaperItem{lightItem})
+	if ctrl.Snapshot().Settings.Wallpaper.DarkID != "" || len(ctrl.Snapshot().Wallpapers) != 1 {
+		t.Fatalf("unexpected state after delete: %+v", ctrl.Snapshot())
+	}
+	ctrl.Close()
+}

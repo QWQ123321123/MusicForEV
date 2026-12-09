@@ -22,14 +22,16 @@ type PathOptions struct {
 type Paths struct {
 	Portable        bool
 	DataDir         string
-	DBPath          string
-	PluginsDir      string
-	ThemesDir       string
-	LogsDir         string
-	DefaultCacheDir string
-	CacheDir        string
-	AudioCacheDir   string
-	CoversCacheDir  string
+	DBPath             string
+	PluginsDir         string
+	ThemesDir          string
+	WallpapersDir      string
+	LogsDir            string
+	DefaultCacheDir    string
+	CacheDir           string
+	AudioCacheDir      string
+	CoversCacheDir     string
+	WallpaperThumbsDir string
 }
 
 // ResolvePaths computes either standard OS directories or portable ./data beside the executable.
@@ -59,6 +61,7 @@ func ResolvePaths(opts PathOptions) (Paths, error) {
 	p.DBPath = filepath.Join(p.DataDir, "musicforev.db")
 	p.PluginsDir = filepath.Join(p.DataDir, "plugins")
 	p.ThemesDir = filepath.Join(p.DataDir, "themes")
+	p.WallpapersDir = filepath.Join(p.DataDir, "wallpapers")
 	p.LogsDir = filepath.Join(p.DataDir, "logs")
 	return p.WithCacheDir(opts.CustomCacheDir), nil
 }
@@ -76,6 +79,7 @@ func (p Paths) WithCacheDir(custom string) Paths {
 	out.CacheDir = cacheRoot
 	out.AudioCacheDir = filepath.Join(cacheRoot, "audio")
 	out.CoversCacheDir = filepath.Join(cacheRoot, "covers")
+	out.WallpaperThumbsDir = filepath.Join(cacheRoot, "wallpapers")
 	return out
 }
 
@@ -85,10 +89,12 @@ func (p Paths) EnsureDirs() error {
 		p.DataDir,
 		p.PluginsDir,
 		p.ThemesDir,
+		p.WallpapersDir,
 		p.LogsDir,
 		p.CacheDir,
 		p.AudioCacheDir,
 		p.CoversCacheDir,
+		p.WallpaperThumbsDir,
 	}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -104,8 +110,9 @@ func (p Paths) StorageInfo() domain.StorageInfo {
 		Portable:   p.Portable,
 		DataDir:    p.DataDir,
 		DBPath:     p.DBPath,
-		PluginsDir: p.PluginsDir,
-		ThemesDir:  p.ThemesDir,
-		CacheDir:   p.CacheDir,
+		PluginsDir:    p.PluginsDir,
+		ThemesDir:     p.ThemesDir,
+		WallpapersDir: p.WallpapersDir,
+		CacheDir:      p.CacheDir,
 	}
 }

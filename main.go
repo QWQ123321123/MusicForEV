@@ -50,6 +50,7 @@ func main() {
 	var (
 		st          *store.Store
 		ctrl        *app.Controller
+		wpHost      *wallpaperHost
 		tray        *mygo.Tray
 		offThemeSub func()
 		quitting    atomic.Bool
@@ -67,6 +68,9 @@ func main() {
 		}
 		if tray != nil {
 			tray.Destroy()
+		}
+		if wpHost != nil {
+			wpHost.Close()
 		}
 		if ctrl != nil {
 			ctrl.Close()
@@ -94,7 +98,6 @@ func main() {
 			log.Fatalf("open database: %v", err)
 		}
 		settings, warnings, err := st.LoadSettings(initCtx)
-		cancel()
 		if err != nil {
 			log.Printf("load settings fallback: %v", err)
 			settings = domain.DefaultSettings()
@@ -106,6 +109,11 @@ func main() {
 			paths = paths.WithCacheDir("")
 			warnings = append(warnings, "自定义缓存目录不可用，已回退默认缓存路径")
 		}
+		wallpapers, wpErr := st.ListWallpapers(initCtx, paths)
+		cancel()
+		if wpErr != nil {
+			log.Printf("list wallpapers: %v", wpErr)
+		}
 
 		mygo.App.SetWindowStateStore(st)
 		mygo.Theme.SetSource(toMyGoThemeSource(settings.ThemeMode))
@@ -114,10 +122,14 @@ func main() {
 			Settings:        settings,
 			InitialWarnings: warnings,
 			Storage:         paths.StorageInfo(),
+			Wallpapers:      wallpapers,
 			SystemDark:      mygo.Theme.IsDark(),
 			Repo:            st,
 		})
-		shell := ui.NewShell(ctrl.Snapshot, ctrl.Dispatch)
+		var wpProvider ui.WallpaperMediaProvider
+		lazyMedia := lazyWallpaperProvider{get: func() *wallpaperHost { return wpHost }}
+		wpProvider = lazyMedia
+		shell := ui.NewShell(ctrl.Snapshot, ctrl.Dispatch, wpProvider)
 
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:         domain.AppName,
@@ -130,15 +142,33 @@ func main() {
 			Vibrancy:      mygo.VibrancyMica,
 			Content:       mygoui.View(shell.View),
 		})
+		wpHost = newWallpaperHost(win, st, ctrl, paths)
 
-		ctrl.SetHooks(
-			func(fn func()) {
+		ctrl.SetHooks(app.Hooks{
+			PostUpdate: func(fn func()) {
 				win.Update(fn)
 			},
-			func(mode domain.ThemeMode) {
+			OnThemeModeChanged: func(mode domain.ThemeMode) {
 				mygo.Theme.SetSource(toMyGoThemeSource(mode))
 			},
-		)
+			OnPickWallpaper: func(slot domain.WallpaperSlot) {
+				wpHost.Pick(slot)
+			},
+			OnDeleteWallpaper: func(id string) {
+				wpHost.Delete(id)
+			},
+			OnAppearanceSync: func() {
+				wpHost.Sync()
+			},
+		})
+		wpHost.Sync()
+
+		win.OnHide(func() {
+			wpHost.SetWindowHidden(true)
+		})
+		win.OnShow(func() {
+			wpHost.SetWindowHidden(false)
+		})
 
 		offThemeSub = mygo.Theme.OnUpdated(func() {
 			dark := mygo.Theme.IsDark()
@@ -216,4 +246,22 @@ func main() {
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+type lazyWallpaperProvider struct {
+	get func() *wallpaperHost
+}
+
+func (p lazyWallpaperProvider) Active(id string) ui.WallpaperMedia {
+	if h := p.get(); h != nil {
+		return h.Active(id)
+	}
+	return ui.WallpaperMedia{}
+}
+
+func (p lazyWallpaperProvider) Thumb(id string) mygoui.ImageSource {
+	if h := p.get(); h != nil {
+		return h.Thumb(id)
+	}
+	return nil
 }

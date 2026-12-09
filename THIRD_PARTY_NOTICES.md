@@ -25,4 +25,9 @@ MusicForEV 的主仓库源代码采用 **MIT** 协议（见 [LICENSE](LICENSE)�
     CGO_ENABLED=0 go build -tags noaac .
     ```
 
-> 注：随着后续阶段新增直接依赖（如 `github.com/dop251/goja`、标签解析库或回退 SQLite 驱动），须同步更新本文件。
+> 注：随着后续阶段新增直接依赖（如 `github.com/dop251/goja` 或标签解析库），须同步更新本文件。
+
+## 4. `golang.org/x/image`
+- **协议**：BSD-3-Clause License
+- **仓库**：https://pkg.go.dev/golang.org/x/image
+- **用途**：复用已有纯 Go 依赖进行 WebP / BMP 壁纸缩略图解码与高质量 `CatmullRom` 缩放。

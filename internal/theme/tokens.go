@@ -18,6 +18,17 @@ func rgba(r, g, b uint8, a float32) Color {
 	return Color{R: r, G: g, B: b, A: a}
 }
 
+// WithAlpha returns a copy of c with alpha clamped to [0, 1].
+func (c Color) WithAlpha(a float32) Color {
+	if a < 0 {
+		a = 0
+	} else if a > 1 {
+		a = 1
+	}
+	c.A = a
+	return c
+}
+
 // Variant classifies whether a theme uses a light or dark surface polarity.
 type Variant string
 

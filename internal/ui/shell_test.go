@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"image"
+	"image/color"
 	"testing"
 	"time"
 
@@ -8,7 +10,32 @@ import (
 	"musicforev/internal/domain"
 )
 
-func newTestShell(initial domain.Snapshot) (*domain.Snapshot, *Shell, *mygoui.Tester) {
+type stubWallpaperMedia struct {
+	bitmaps map[string]*mygoui.Bitmap
+}
+
+func (m stubWallpaperMedia) Active(id string) WallpaperMedia {
+	if bmp := m.bitmaps[id]; bmp != nil {
+		return WallpaperMedia{Kind: domain.WallpaperKindImage, Image: bmp}
+	}
+	return WallpaperMedia{}
+}
+
+func (m stubWallpaperMedia) Thumb(id string) mygoui.ImageSource {
+	return m.bitmaps[id]
+}
+
+func solidBitmap(c color.RGBA) *mygoui.Bitmap {
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	for y := range 4 {
+		for x := range 4 {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	return mygoui.NewBitmap(img)
+}
+
+func newTestShellWithMedia(initial domain.Snapshot, media WallpaperMediaProvider, onExtra func(domain.Action)) (*domain.Snapshot, *Shell, *mygoui.Tester) {
 	state := initial
 	shell := NewShell(
 		func() domain.Snapshot {
@@ -27,6 +54,23 @@ func newTestShell(initial domain.Snapshot) (*domain.Snapshot, *Shell, *mygoui.Te
 				state.Settings.FluidInMainWindow = action.BoolValue
 			case domain.ActionSetReducedMotion:
 				state.Settings.ReducedMotion = action.BoolValue
+			case domain.ActionSelectWallpaper:
+				if action.WallpaperSlot == domain.WallpaperSlotDark {
+					state.Settings.Wallpaper.DarkID = action.StringValue
+				} else {
+					state.Settings.Wallpaper.LightID = action.StringValue
+				}
+			case domain.ActionSetWallpaperFit:
+				state.Settings.Wallpaper.Fit = action.WallpaperFit
+			case domain.ActionSetWallpaperAnchor:
+				state.Settings.Wallpaper.AnchorX = action.FloatX
+				state.Settings.Wallpaper.AnchorY = action.FloatY
+			case domain.ActionSetWallpaperScrim:
+				state.Settings.Wallpaper.ScrimOpacity = action.FloatValue
+			case domain.ActionSetWallpaperBlur:
+				state.Settings.Wallpaper.Blur = action.FloatValue
+			case domain.ActionSetWallpaperOverlay:
+				state.Settings.Wallpaper.ApplyToNowPlaying = action.BoolValue
 			case domain.ActionSetNowPlayingOpen:
 				state.NowPlayingOpen = action.BoolValue
 			case domain.ActionToggleNowPlaying:
@@ -34,9 +78,17 @@ func newTestShell(initial domain.Snapshot) (*domain.Snapshot, *Shell, *mygoui.Te
 			case domain.ActionDismissNotice:
 				state.StatusNotice = ""
 			}
+			if onExtra != nil {
+				onExtra(action)
+			}
 		},
+		media,
 	)
-	return &state, shell, mygoui.NewTester(shell.View, 1120, 720)
+	return &state, shell, mygoui.NewTester(shell.View, 1120, 1280)
+}
+
+func newTestShell(initial domain.Snapshot) (*domain.Snapshot, *Shell, *mygoui.Tester) {
+	return newTestShellWithMedia(initial, nil, nil)
 }
 
 func settleTransitions(tt *mygoui.Tester) {
@@ -166,5 +218,100 @@ func TestShellNowPlayingOverlayTransitionsInterruptAndShortcuts(t *testing.T) {
 	settleTransitions(tt)
 	if state.Section != domain.NavSettings {
 		t.Fatalf("expected Ctrl+, to navigate to settings, got %q", state.Section)
+	}
+}
+
+func TestShellWallpaperControlsAndSlotSwitching(t *testing.T) {
+	media := stubWallpaperMedia{
+		bitmaps: map[string]*mygoui.Bitmap{
+			"day.png":   solidBitmap(color.RGBA{R: 230, G: 222, B: 205, A: 255}),
+			"night.png": solidBitmap(color.RGBA{R: 32, G: 38, B: 46, A: 255}),
+		},
+	}
+	var lastPick domain.WallpaperSlot
+	var lastDelete string
+	state, _, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:  domain.NavSettings,
+		Settings: domain.DefaultSettings(),
+		Wallpapers: []domain.WallpaperItem{
+			{ID: "day.png", Name: "晨雾", Kind: domain.WallpaperKindImage, Ext: "png"},
+			{ID: "night.png", Name: "夜雨", Kind: domain.WallpaperKindImage, Ext: "png"},
+			{ID: "loop.mp4", Name: "流云", Kind: domain.WallpaperKindVideo, Ext: "mp4"},
+		},
+	}, media, func(a domain.Action) {
+		switch a.Kind {
+		case domain.ActionPickWallpaper:
+			lastPick = a.WallpaperSlot
+		case domain.ActionDeleteWallpaper:
+			lastDelete = a.StringValue
+		}
+	})
+
+	if err := tt.Click("使用壁纸 晨雾"); err != nil {
+		t.Fatalf("select light wallpaper: %v", err)
+	}
+	settleTransitions(tt)
+	if state.Settings.Wallpaper.LightID != "day.png" {
+		t.Fatalf("expected LightID=day.png, got %q", state.Settings.Wallpaper.LightID)
+	}
+
+	// Switch editor slot to dark wallpaper while theme remains light; expect helper hint and independent binding.
+	if err := tt.Click("深色壁纸"); err != nil {
+		t.Fatalf("switch to dark slot: %v", err)
+	}
+	if err := tt.Click("使用壁纸 夜雨"); err != nil {
+		t.Fatalf("select dark wallpaper: %v", err)
+	}
+	if state.Settings.Wallpaper.DarkID != "night.png" || state.Settings.Wallpaper.LightID != "day.png" {
+		t.Fatalf("unexpected slot bindings: %+v", state.Settings.Wallpaper)
+	}
+
+	if err := tt.Click("选择并导入"); err != nil {
+		t.Fatalf("pick wallpaper click: %v", err)
+	}
+	if lastPick != domain.WallpaperSlotDark {
+		t.Fatalf("expected pick dispatched for dark slot, got %q", lastPick)
+	}
+
+	if err := tt.Click("完整适应"); err != nil {
+		t.Fatalf("select contain fit: %v", err)
+	}
+	if err := tt.Click("焦点 上中"); err != nil {
+		t.Fatalf("select top-center anchor: %v", err)
+	}
+	if err := tt.Click("仅主界面"); err != nil {
+		t.Fatalf("toggle wallpaper overlay sync: %v", err)
+	}
+	state.Settings.Wallpaper.Blur = 12
+	// Switch to dark theme to exercise crossfade between day.png and night.png with blur overscan active.
+	if err := tt.Click("墨韵深色"); err != nil {
+		t.Fatalf("switch to dark theme: %v", err)
+	}
+	tt.Advance(80 * time.Millisecond)
+	settleTransitions(tt)
+	if state.Settings.Wallpaper.Fit != domain.WallpaperFitContain || state.Settings.Wallpaper.AnchorY != 0 || !state.Settings.Wallpaper.ApplyToNowPlaying {
+		t.Fatalf("unexpected wallpaper controls state: %+v", state.Settings.Wallpaper)
+	}
+
+	// Open now playing overlay while synced wallpaper is active and blurred.
+	if err := tt.Click("打开播放页"); err != nil {
+		t.Fatalf("open now playing with wallpaper: %v", err)
+	}
+	settleTransitions(tt)
+	tt.Key(0, mygoui.KeyEscape)
+	settleTransitions(tt)
+
+	if err := tt.Click("清除当前槽位壁纸"); err != nil {
+		t.Fatalf("clear dark wallpaper slot: %v", err)
+	}
+	if state.Settings.Wallpaper.DarkID != "" {
+		t.Fatalf("expected dark slot cleared, got %q", state.Settings.Wallpaper.DarkID)
+	}
+
+	if err := tt.Click("删除壁纸 流云"); err != nil {
+		t.Fatalf("delete wallpaper click: %v", err)
+	}
+	if lastDelete != "loop.mp4" {
+		t.Fatalf("expected delete loop.mp4, got %q", lastDelete)
 	}
 }

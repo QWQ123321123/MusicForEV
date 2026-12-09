@@ -128,18 +128,26 @@ func sectionOrder(section domain.NavSection) int {
 type Shell struct {
 	snapshot           func() domain.Snapshot
 	dispatch           func(domain.Action)
+	media              WallpaperMediaProvider
 	openOverlayHandle  mygoui.Handle
 	closeOverlayHandle mygoui.Handle
 	hasSection         bool
 	lastSection        domain.NavSection
 	navDir             float32
+	editSlot           domain.WallpaperSlot
+	slidersInit        bool
+	scrimVal           float64
+	blurVal            float64
+	lastSnapScrim      float64
+	lastSnapBlur       float64
 }
 
-// NewShell wires snapshot lookup and action dispatch callbacks for the main window shell.
-func NewShell(snapshot func() domain.Snapshot, dispatch func(domain.Action)) *Shell {
+// NewShell wires snapshot lookup, action dispatch, and optional wallpaper media lookup for the main window shell.
+func NewShell(snapshot func() domain.Snapshot, dispatch func(domain.Action), media WallpaperMediaProvider) *Shell {
 	return &Shell{
 		snapshot: snapshot,
 		dispatch: dispatch,
+		media:    media,
 		navDir:   1,
 	}
 }
@@ -171,8 +179,12 @@ func (s *Shell) View(c *mygoui.Context) {
 	reduced := snap.Settings.ReducedMotion || c.Preferences().ReduceMotion
 	mp := newMotionProfile(reduced)
 	dir := s.updateNavDirection(snap.Section)
+	s.syncWallpaperSliders(snap.Settings.Wallpaper)
 
-	if c.Vibrancy() {
+	activeWPID, wpMedia := s.resolveActiveWallpaper(tok, snap)
+	hasWallpaper := wpMedia.Ready()
+
+	if c.Vibrancy() && !hasWallpaper {
 		c.Root().Background(mygoui.Transparent)
 	} else {
 		c.Root().Background(toColor(tok.Colors.WindowBg))
@@ -188,12 +200,14 @@ func (s *Shell) View(c *mygoui.Context) {
 	}
 
 	rootBg := toColor(tok.Colors.WindowBg)
-	if c.Vibrancy() {
+	if c.Vibrancy() && !hasWallpaper {
 		rootBg = mygoui.Transparent
 	}
 
 	mygoui.Box(c.Key("shell-root")).Fill().Clip().Background(rootBg).Transition(mp.surfaceColors).Children(func() {
-		workspace := mygoui.Column(c.Key("workspace-frame")).Fill().AlignItems(mygoui.Stretch)
+		s.renderWallpaperBackdrop(c, tok, mp, snap.Settings.Wallpaper, activeWPID, wpMedia)
+
+		workspace := mygoui.Column(c.Key("workspace-frame")).Fill().ZIndex(1).AlignItems(mygoui.Stretch)
 		if !mp.reduced {
 			workspacePose := mygoui.Pose{}
 			if snap.NowPlayingOpen {
@@ -203,28 +217,31 @@ func (s *Shell) View(c *mygoui.Context) {
 		}
 		workspace.Children(func() {
 			mygoui.Row(c.Key("workspace-body")).Grow(1).AlignItems(mygoui.Stretch).Children(func() {
-				s.renderSidebar(c, tok, mp, snap)
+				s.renderSidebar(c, tok, mp, snap, hasWallpaper)
 				mygoui.Box(c.Key("sidebar-divider")).
 					Width(1).
 					FillHeight().
 					Background(toColor(tok.Colors.BorderSubtle)).
 					Transition(mp.surfaceColors)
-				s.renderMainPane(c, tok, mp, dir, snap)
+				s.renderMainPane(c, tok, mp, dir, snap, hasWallpaper)
 			})
-			s.renderPlayerBar(c, tok, mp, snap)
+			s.renderPlayerBar(c, tok, mp, snap, hasWallpaper)
 		})
 
 		if snap.NowPlayingOpen {
-			s.renderNowPlayingOverlay(c, tok, mp, snap)
+			s.renderNowPlayingOverlay(c, tok, mp, snap, hasWallpaper)
 		}
 	})
 }
 
-func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, mp motionProfile, snap domain.Snapshot) {
+func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, mp motionProfile, snap domain.Snapshot, hasWallpaper bool) {
 	bar := c.TitleBar()
 	topPad := max(bar.Bottom, 18) + tok.Metrics.SpaceSM
 	sideBg := tok.Colors.SidebarBg
-	if c.Vibrancy() {
+	switch {
+	case hasWallpaper:
+		sideBg = tok.Colors.SidebarBg.WithAlpha(0.42)
+	case c.Vibrancy():
 		sideBg = tok.Colors.SidebarVibrancyBg
 	}
 
@@ -342,17 +359,21 @@ func (s *Shell) renderNavItem(c *mygoui.Context, tok theme.Tokens, mp motionProf
 	})
 }
 
-func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, mp motionProfile, dir float32, snap domain.Snapshot) {
+func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, mp motionProfile, dir float32, snap domain.Snapshot, hasWallpaper bool) {
 	bar := c.TitleBar()
 	barHeight := max(bar.Height, tok.Metrics.TitleBarMinHeight)
 	rightInset := bar.Right + tok.Metrics.SpaceMD
 	eyebrowTr, eyebrowExit := mp.eyebrowTransition(dir)
 	pageTr, pageExit := mp.pageTransition(dir)
+	paneBg := tok.Colors.WindowBg
+	if hasWallpaper {
+		paneBg = tok.Colors.WindowBg.WithAlpha(0.06)
+	}
 
 	mygoui.Column(c.Key("main-pane")).
 		Grow(1).
 		FillHeight().
-		Background(toColor(tok.Colors.WindowBg)).
+		Background(toColor(paneBg)).
 		Transition(mp.surfaceColors).
 		AlignItems(mygoui.Stretch).
 		Children(func() {
@@ -410,9 +431,9 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, mp motionPro
 										Children(func() {
 											s.renderPageHeader(c, tok, mp, sectionMeta[snap.Section])
 											if snap.Section == domain.NavSettings {
-												s.renderSettingsPage(c, tok, mp, snap)
+												s.renderSettingsPage(c, tok, mp, snap, hasWallpaper)
 											} else {
-												s.renderEmptyStateCard(c, tok, mp, sectionMeta[snap.Section])
+												s.renderEmptyStateCard(c, tok, mp, sectionMeta[snap.Section], hasWallpaper)
 											}
 										})
 								})
@@ -451,12 +472,16 @@ func (s *Shell) renderPageHeader(c *mygoui.Context, tok theme.Tokens, mp motionP
 	})
 }
 
-func (s *Shell) renderEmptyStateCard(c *mygoui.Context, tok theme.Tokens, mp motionProfile, meta pageMeta) {
+func (s *Shell) renderEmptyStateCard(c *mygoui.Context, tok theme.Tokens, mp motionProfile, meta pageMeta, hasWallpaper bool) {
+	cardBg := tok.Colors.Surface
+	if hasWallpaper {
+		cardBg = tok.Colors.Surface.WithAlpha(0.76)
+	}
 	mygoui.Column(c.Key("empty-card")).
 		FillWidth().
 		Padding(tok.Metrics.SpaceLG, tok.Metrics.SpaceLG, tok.Metrics.SpaceLG, tok.Metrics.SpaceLG).
 		Gap(tok.Metrics.SpaceSM).
-		Background(toColor(tok.Colors.Surface)).
+		Background(toColor(cardBg)).
 		Border(1, toColor(tok.Colors.BorderSubtle)).
 		Radius(tok.Metrics.RadiusLG).
 		Transition(mp.surfaceColors).
@@ -471,9 +496,13 @@ func (s *Shell) renderEmptyStateCard(c *mygoui.Context, tok theme.Tokens, mp mot
 		})
 }
 
-func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, mp motionProfile, snap domain.Snapshot) {
+func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, mp motionProfile, snap domain.Snapshot, hasWallpaper bool) {
+	cardBg := tok.Colors.Surface
+	if hasWallpaper {
+		cardBg = tok.Colors.Surface.WithAlpha(0.76)
+	}
 	mygoui.Column(c.Key("settings-sections")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
-		s.renderSettingsCard(c, tok, mp, "settings-appearance", "外观与氛围", func() {
+		s.renderSettingsCard(c, tok, mp, "settings-appearance", "外观与氛围", cardBg, func() {
 			s.renderSettingRow(c, tok, "row-theme-mode", "主题基调", "默认采用和纸暖白浅色，可随时切换墨韵深色或跟随系统。", func() {
 				mygoui.Row(c.Key("theme-mode-group")).Gap(6).Children(func() {
 					s.renderChoiceChip(c, tok, mp, "theme-mode", "mode-light", "和纸浅色", snap.Settings.ThemeMode == domain.ThemeModeLight, func() {
@@ -511,7 +540,9 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, mp motio
 			})
 		})
 
-		s.renderSettingsCard(c, tok, mp, "settings-window", "窗口与托盘", func() {
+		s.renderWallpaperSettingsCard(c, tok, mp, snap, cardBg)
+
+		s.renderSettingsCard(c, tok, mp, "settings-window", "窗口与托盘", cardBg, func() {
 			s.renderSettingRow(c, tok, "row-close-action", "关闭主窗口时", "选择隐藏到系统托盘继续播放，或直接结束程序。", func() {
 				mygoui.Row(c.Key("close-action-group")).Gap(6).Children(func() {
 					s.renderChoiceChip(c, tok, mp, "close-action", "close-tray", "最小化到托盘", snap.Settings.CloseAction == domain.CloseActionTray, func() {
@@ -524,7 +555,7 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, mp motio
 			})
 		})
 
-		s.renderSettingsCard(c, tok, mp, "settings-storage", "存储路径", func() {
+		s.renderSettingsCard(c, tok, mp, "settings-storage", "存储路径", cardBg, func() {
 			modeText := "标准系统目录（可在程序同级放置 portable.flag 切换便携模式）"
 			if snap.Storage.Portable {
 				modeText = "便携模式（portable.flag 已生效）"
@@ -534,17 +565,18 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, mp motio
 			s.renderPathRow(c, tok, "path-db", "数据库", snap.Storage.DBPath)
 			s.renderPathRow(c, tok, "path-plugins", "插件目录", snap.Storage.PluginsDir)
 			s.renderPathRow(c, tok, "path-themes", "主题目录", snap.Storage.ThemesDir)
+			s.renderPathRow(c, tok, "path-wallpapers", "壁纸目录", snap.Storage.WallpapersDir)
 			s.renderPathRow(c, tok, "path-cache", "音频缓存", snap.Storage.CacheDir)
 		})
 	})
 }
 
-func (s *Shell) renderSettingsCard(c *mygoui.Context, tok theme.Tokens, mp motionProfile, key, title string, body func()) {
+func (s *Shell) renderSettingsCard(c *mygoui.Context, tok theme.Tokens, mp motionProfile, key, title string, cardBg theme.Color, body func()) {
 	mygoui.Column(c.Key(key)).
 		FillWidth().
 		Padding(tok.Metrics.SpaceMD, 24, tok.Metrics.SpaceMD, 24).
 		Gap(16).
-		Background(toColor(tok.Colors.Surface)).
+		Background(toColor(cardBg)).
 		Border(1, toColor(tok.Colors.BorderSubtle)).
 		Radius(tok.Metrics.RadiusLG).
 		Transition(mp.surfaceColors).
@@ -654,11 +686,15 @@ func (s *Shell) renderGhostButton(c *mygoui.Context, tok theme.Tokens, mp motion
 	return btn
 }
 
-func (s *Shell) renderPlayerBar(c *mygoui.Context, tok theme.Tokens, mp motionProfile, _ domain.Snapshot) {
+func (s *Shell) renderPlayerBar(c *mygoui.Context, tok theme.Tokens, mp motionProfile, _ domain.Snapshot, hasWallpaper bool) {
+	barBg := tok.Colors.PlayerBarBg
+	if hasWallpaper {
+		barBg = tok.Colors.PlayerBarBg.WithAlpha(0.62)
+	}
 	mygoui.Column(c.Key("player-bar")).
 		FillWidth().
 		Height(tok.Metrics.PlayerBarHeight).
-		Background(toColor(tok.Colors.PlayerBarBg)).
+		Background(toColor(barBg)).
 		Transition(mp.surfaceColors).
 		AlignItems(mygoui.Stretch).
 		Children(func() {
@@ -761,7 +797,7 @@ func (s *Shell) renderPlayerBar(c *mygoui.Context, tok theme.Tokens, mp motionPr
 		})
 }
 
-func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, mp motionProfile, snap domain.Snapshot) {
+func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, mp motionProfile, snap domain.Snapshot, hasWallpaper bool) {
 	bar := c.TitleBar()
 	topHeight := max(bar.Height, tok.Metrics.TitleBarMinHeight) + 12
 	discColor := toColor(tok.Colors.VinylDisc)
@@ -769,6 +805,11 @@ func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, mp 
 	labelColor := toColor(tok.Colors.ArtworkPlaceholder)
 	spindleColor := toColor(tok.Colors.OverlayBg)
 	borderColor := toColor(tok.Colors.BorderSubtle)
+	overlayBg := tok.Colors.OverlayBg
+	if hasWallpaper && snap.Settings.Wallpaper.ApplyToNowPlaying {
+		overlayAlpha := min(float32(snap.Settings.Wallpaper.ScrimOpacity)+0.14, 0.88)
+		overlayBg = tok.Colors.OverlayBg.WithAlpha(overlayAlpha)
+	}
 
 	mygoui.Column(c.Key("now-playing-overlay")).
 		Absolute().
@@ -777,7 +818,7 @@ func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, mp 
 		Bottom(0).
 		Left(0).
 		ZIndex(20).
-		Background(toColor(tok.Colors.OverlayBg)).
+		Background(toColor(overlayBg)).
 		Transition(mp.overlay).
 		AlignItems(mygoui.Stretch).
 		Children(func() {

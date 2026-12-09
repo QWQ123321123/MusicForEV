@@ -72,3 +72,33 @@ func TestSettingsNormalizeFallsBackSafely(t *testing.T) {
 		t.Fatalf("unexpected clamped plugin gains: %+v", got.PluginGainDB)
 	}
 }
+
+func TestWallpaperSettingsNormalize(t *testing.T) {
+	in := WallpaperSettings{
+		LightID:      "../escape.png",
+		DarkID:       "ok_dark.mp4",
+		Fit:          "stretch",
+		AnchorX:      0.1,
+		AnchorY:      0.9,
+		ScrimOpacity: 2.0,
+		Blur:         64,
+	}
+	got := in.Normalize()
+	if got.LightID != "" || got.DarkID != "ok_dark.mp4" {
+		t.Fatalf("unexpected sanitized IDs: %+v", got)
+	}
+	if got.Fit != WallpaperFitCover || got.AnchorX != 0 || got.AnchorY != 1 {
+		t.Fatalf("unexpected fit/anchor: %+v", got)
+	}
+	if got.ScrimOpacity != MaxWallpaperScrimOpacity || got.Blur != MaxWallpaperBlur {
+		t.Fatalf("unexpected scrim/blur clamp: %+v", got)
+	}
+	zero := (WallpaperSettings{AnchorX: math.NaN(), AnchorY: math.NaN()}).Normalize()
+	if zero.ScrimOpacity != DefaultWallpaperScrimOpacity || zero.AnchorX != 0.5 || zero.AnchorY != 0.5 {
+		t.Fatalf("unexpected fallback defaults: %+v", zero)
+	}
+	topLeft := (WallpaperSettings{AnchorX: 0, AnchorY: 0}).Normalize()
+	if topLeft.AnchorX != 0 || topLeft.AnchorY != 0 {
+		t.Fatalf("expected valid top-left anchor (0,0) preserved, got (%v,%v)", topLeft.AnchorX, topLeft.AnchorY)
+	}
+}
