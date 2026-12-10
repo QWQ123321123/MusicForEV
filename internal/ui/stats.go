@@ -149,12 +149,12 @@ func (s *Shell) renderStatsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 					Gap(10).
 					AlignItems(mygoui.Center).
 					Children(func() {
-						mygoui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+						mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(1).Children(func() {
 							mygoui.Text(c, fallbackText(ev.Title, string(ev.Event.TrackKey))).
-								MaxLines(1).NoWrap().Ellipsis("…").
+								FillWidth().SingleLine().
 								FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textPrimary))
 							mygoui.Text(c, fallbackText(ev.Artist, ev.Event.SourceID)).
-								MaxLines(1).NoWrap().Ellipsis("…").
+								FillWidth().SingleLine().
 								FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 						})
 						mygoui.Text(c, outcomeLabel).Shrink(0).FontSize(11).FontWeight(500).TextColor(toColor(outcomeColor))
@@ -206,10 +206,14 @@ func (s *Shell) renderStatsRankCard(c *mygoui.Context, tok theme.Tokens, pal uiP
 			}
 			mygoui.Column(c.Key(fmt.Sprintf("%s-item-%d", key, i))).FillWidth().Gap(4).Children(func() {
 				mygoui.Row(c).FillWidth().Gap(8).AlignItems(mygoui.Center).Children(func() {
-					mygoui.Textf(c, "%d", i+1).Width(18).TextAlign(mygoui.End).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
-					mygoui.Text(c, item.Title).Grow(1).MinWidth(0).MaxLines(1).NoWrap().Ellipsis("…").FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textPrimary))
+					mygoui.Textf(c, "%d", i+1).Shrink(0).Width(18).TextAlign(mygoui.End).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+					mygoui.Box(c).Grow(1).Shrink(1).MinWidth(0).ClipX().Children(func() {
+						mygoui.Text(c, item.Title).FillWidth().SingleLine().FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textPrimary))
+					})
 					if item.Subtitle != "" {
-						mygoui.Text(c, item.Subtitle).MaxLines(1).NoWrap().Ellipsis("…").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+						mygoui.Box(c).Shrink(1).MinWidth(0).MaxWidth(150).ClipX().Children(func() {
+							mygoui.Text(c, item.Subtitle).FillWidth().SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+						})
 					}
 					mygoui.Textf(c, "%d 次 · %s", item.PlayCount, formatStatsDuration(item.ListenMS)).
 						Shrink(0).FontSize(11).TextColor(toColor(pal.textMuted)).NoWrap()

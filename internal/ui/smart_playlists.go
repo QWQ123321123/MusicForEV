@@ -283,6 +283,7 @@ func (s *Shell) renderSmartPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pa
 				isSel := st.SelectedID == sp.ID
 				row := mygoui.Box(c.Key(fmt.Sprintf("sp-nav-%d", sp.ID))).
 					FillWidth().
+					ClipX().
 					Padding(9, 12, 9, 12).
 					Radius(tok.Metrics.RadiusSM).
 					Cursor(mygoui.CursorPointer).
@@ -304,7 +305,7 @@ func (s *Shell) renderSmartPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pa
 					s.dispatch(domain.Action{Kind: domain.ActionSelectSmartPlaylist, Int64Value: sp.ID})
 				})
 				row.Children(func() {
-					mygoui.Text(c, sp.Name).MaxLines(1).NoWrap().Ellipsis("…").FontSize(tok.Metrics.FontBody).FontWeight(450).TextColor(toColor(pal.textPrimary))
+					mygoui.Text(c, sp.Name).FillWidth().SingleLine().FontSize(tok.Metrics.FontBody).FontWeight(450).TextColor(toColor(pal.textPrimary))
 				})
 			}
 		})

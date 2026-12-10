@@ -337,7 +337,8 @@ func (s *Shell) renderCatalogTrackList(c *mygoui.Context, tok theme.Tokens, pal 
 					Shrink(1).
 					MinWidth(0).
 					FillHeight().
-					Gap(10).
+					ClipX().
+					Gap(12).
 					AlignItems(mygoui.Center).
 					Cursor(mygoui.CursorPointer).
 					Role(mygoui.RoleButton).
@@ -347,7 +348,7 @@ func (s *Shell) renderCatalogTrackList(c *mygoui.Context, tok theme.Tokens, pal 
 					s.dispatch(domain.Action{Kind: domain.ActionPlayTrackList, Tracks: tracks, Index: idx})
 				})
 				trigger.Children(func() {
-					mygoui.Column(c).Grow(2).Shrink(1).MinWidth(0).ClipX().Gap(2).Children(func() {
+					mygoui.Column(c).Grow(2).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(2).Children(func() {
 						tc := pal.textPrimary
 						fw := 450
 						if isCurrent {
@@ -357,12 +358,12 @@ func (s *Shell) renderCatalogTrackList(c *mygoui.Context, tok theme.Tokens, pal 
 							}
 							fw = 600
 						}
-						mygoui.Text(c, title).MaxLines(1).NoWrap().Ellipsis("…").FontSize(tok.Metrics.FontBody).FontWeight(fw).TextColor(toColor(tc))
-						mygoui.Text(c, artist).MaxLines(1).NoWrap().Ellipsis("…").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+						mygoui.Text(c, title).FillWidth().SingleLine().FontSize(tok.Metrics.FontBody).FontWeight(fw).TextColor(toColor(tc))
+						mygoui.Text(c, artist).FillWidth().SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 					})
 					if item.Album != "" {
 						mygoui.Box(c).Grow(1).Shrink(1).MinWidth(0).ClipX().Children(func() {
-							mygoui.Text(c, item.Album).MaxLines(1).NoWrap().Ellipsis("…").FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
+							mygoui.Text(c, item.Album).FillWidth().SingleLine().FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
 						})
 					}
 					if showSource {

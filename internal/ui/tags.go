@@ -280,19 +280,19 @@ func (s *Shell) renderCollectionTrackRows(c *mygoui.Context, tok theme.Tokens, p
 			}
 			row.Children(func() {
 				playBtn := mygoui.Row(c.Key(fmt.Sprintf("%s-play-%d", prefix, idx))).
-					Grow(1).MinWidth(0).FillHeight().Gap(10).AlignItems(mygoui.Center).
+					Grow(1).Shrink(1).MinWidth(0).FillHeight().ClipX().Gap(12).AlignItems(mygoui.Center).
 					Cursor(mygoui.CursorPointer).Role(mygoui.RoleButton).Label("播放 " + title).Focusable()
 				playBtn.OnClick(func() {
 					s.dispatch(domain.Action{Kind: domain.ActionPlayTrackList, Tracks: tracks, Index: idx, SecondaryText: playCtx})
 				})
 				playBtn.Children(func() {
-					mygoui.Column(c).Grow(2).MinWidth(0).ClipX().Gap(2).Children(func() {
-						mygoui.Text(c, title).MaxLines(1).NoWrap().Ellipsis("…").FontSize(tok.Metrics.FontBody).FontWeight(450).TextColor(toColor(pal.textPrimary))
-						mygoui.Text(c, artist).MaxLines(1).NoWrap().Ellipsis("…").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+					mygoui.Column(c).Grow(2).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(2).Children(func() {
+						mygoui.Text(c, title).FillWidth().SingleLine().FontSize(tok.Metrics.FontBody).FontWeight(450).TextColor(toColor(pal.textPrimary))
+						mygoui.Text(c, artist).FillWidth().SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 					})
-					if tr.Album != "" {
-						mygoui.Text(c, tr.Album).Grow(1).MinWidth(0).MaxLines(1).NoWrap().Ellipsis("…").FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
-					}
+					mygoui.Box(c).Grow(1).Shrink(1).MinWidth(0).ClipX().Children(func() {
+						mygoui.Text(c, fallbackText(tr.Album, "—")).FillWidth().SingleLine().FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
+					})
 				})
 				mygoui.Text(c, formatDurationMS(tr.DurationMS)).Shrink(0).Width(46).TextAlign(mygoui.End).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 				heart := "♡"

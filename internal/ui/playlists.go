@@ -75,6 +75,8 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 				isSel := selected != nil && selected.Playlist.ID == pl.Playlist.ID
 				row := mygoui.Column(c.Key(fmt.Sprintf("pl-nav-%d", pl.Playlist.ID))).
 					FillWidth().
+					ClipX().
+					AlignItems(mygoui.Stretch).
 					Padding(10, 12, 10, 12).
 					Gap(2).
 					Radius(tok.Metrics.RadiusSM).
@@ -99,7 +101,7 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 				})
 				row.Children(func() {
 					mygoui.Text(c, pl.Playlist.Name).
-						MaxLines(1).NoWrap().Ellipsis("…").
+						FillWidth().SingleLine().
 						FontSize(tok.Metrics.FontBody).
 						FontWeight(500).
 						TextColor(toColor(pal.textPrimary))
@@ -203,9 +205,11 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 
 						main := mygoui.Row(c.Key(fmt.Sprintf("pl-item-main-%d", ent.Item.ID))).
 							Grow(1).
+							Shrink(1).
 							MinWidth(0).
 							FillHeight().
-							Gap(10).
+							ClipX().
+							Gap(12).
 							AlignItems(mygoui.Center)
 						if ent.Available {
 							main.Cursor(mygoui.CursorPointer).Role(mygoui.RoleButton).Label("播放 " + title).Focusable()
@@ -225,13 +229,13 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 							if !ent.Available {
 								titleCol = pal.textMuted
 							}
-							mygoui.Column(c).Grow(2).MinWidth(0).ClipX().Gap(2).Children(func() {
-								mygoui.Text(c, title).MaxLines(1).NoWrap().Ellipsis("…").FontSize(tok.Metrics.FontBody).FontWeight(450).TextColor(toColor(titleCol))
-								mygoui.Text(c, artist).MaxLines(1).NoWrap().Ellipsis("…").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+							mygoui.Column(c).Grow(2).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(2).Children(func() {
+								mygoui.Text(c, title).FillWidth().SingleLine().FontSize(tok.Metrics.FontBody).FontWeight(450).TextColor(toColor(titleCol))
+								mygoui.Text(c, artist).FillWidth().SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 							})
-							if disp.Album != "" {
-								mygoui.Text(c, disp.Album).Grow(1).MinWidth(0).MaxLines(1).NoWrap().Ellipsis("…").FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
-							}
+							mygoui.Box(c).Grow(1).Shrink(1).MinWidth(0).ClipX().Children(func() {
+								mygoui.Text(c, fallbackText(disp.Album, "—")).FillWidth().SingleLine().FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
+							})
 							if !ent.Available {
 								mygoui.Box(c.Key(fmt.Sprintf("pl-missing-%d", ent.Item.ID))).
 									Shrink(0).
@@ -426,10 +430,11 @@ func (s *Shell) renderRelinkOverlay(c *mygoui.Context, tok theme.Tokens, pal uiP
 		// Absorb clicks inside the dialog surface so they do not dismiss the backdrop.
 		modal.OnClick(func() {})
 		modal.Children(func() {
-			mygoui.Row(c.Key("relink-head")).FillWidth().AlignItems(mygoui.Center).Children(func() {
-				mygoui.Column(c).Grow(1).Gap(3).Children(func() {
+			mygoui.Row(c.Key("relink-head")).FillWidth().Gap(10).AlignItems(mygoui.Center).Children(func() {
+				mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(3).Children(func() {
 					mygoui.Text(c, "手动跨源换源").FontSize(17).FontWeight(600).TextColor(toColor(pal.textPrimary))
 					mygoui.Textf(c, "原曲目：%s · %s（%s）", trackDisplayTitle(relink.OldTrack), fallbackText(relink.OldTrack.Artist, "未知艺人"), relink.OldTrack.SourceID).
+						FillWidth().SingleLine().
 						FontSize(tok.Metrics.FontXS).
 						TextColor(toColor(pal.textMuted))
 				})
@@ -472,10 +477,10 @@ func (s *Shell) renderRelinkOverlay(c *mygoui.Context, tok theme.Tokens, pal uiP
 							Background(toColor(pal.controlBg)).
 							Border(1, toColor(pal.controlBorder))
 						row.Children(func() {
-							mygoui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-								mygoui.Text(c, trackDisplayTitle(item)).MaxLines(1).NoWrap().Ellipsis("…").FontSize(tok.Metrics.FontSM).FontWeight(500).TextColor(toColor(pal.textPrimary))
+							mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(2).Children(func() {
+								mygoui.Text(c, trackDisplayTitle(item)).FillWidth().SingleLine().FontSize(tok.Metrics.FontSM).FontWeight(500).TextColor(toColor(pal.textPrimary))
 								mygoui.Textf(c, "%s · %s · %s", fallbackText(item.Artist, "未知艺人"), fallbackText(item.Album, "—"), item.SourceID).
-									MaxLines(1).NoWrap().Ellipsis("…").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+									FillWidth().SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 							})
 							mygoui.Text(c, formatDurationMS(item.DurationMS)).Shrink(0).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 							s.renderChoiceChip(c, tok, pal, mp, "", fmt.Sprintf("relink-pick-%d", i), "确认换源", true, func() {

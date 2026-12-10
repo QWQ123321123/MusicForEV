@@ -317,6 +317,7 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 										Shrink(1).
 										MinWidth(0).
 										FillHeight().
+										ClipX().
 										Gap(12).
 										AlignItems(mygoui.Center).
 										Cursor(mygoui.CursorPointer)
@@ -347,7 +348,7 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 												}
 											})
 
-										mygoui.Column(rc).Grow(3).Shrink(1).MinWidth(0).ClipX().Gap(2).Children(func() {
+										mygoui.Column(rc).Grow(3).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(2).Children(func() {
 											titleColor := pal.textPrimary
 											weight := 450
 											if isCurrent {
@@ -358,25 +359,22 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 												weight = 600
 											}
 											mygoui.Text(rc, title).
-												MaxLines(1).
-												NoWrap().
-												Ellipsis("…").
+												FillWidth().
+												SingleLine().
 												FontSize(tok.Metrics.FontBody).
 												FontWeight(weight).
 												TextColor(toColor(titleColor))
 											mygoui.Text(rc, artist).
-												MaxLines(1).
-												NoWrap().
-												Ellipsis("…").
+												FillWidth().
+												SingleLine().
 												FontSize(tok.Metrics.FontXS).
 												TextColor(toColor(pal.textMuted))
 										})
 
 										mygoui.Box(rc).Grow(2).Shrink(1).MinWidth(0).ClipX().Children(func() {
 											mygoui.Text(rc, album).
-												MaxLines(1).
-												NoWrap().
-												Ellipsis("…").
+												FillWidth().
+												SingleLine().
 												FontSize(tok.Metrics.FontSM).
 												TextColor(toColor(pal.textSecondary))
 										})

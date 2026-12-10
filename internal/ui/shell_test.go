@@ -1051,3 +1051,56 @@ func TestShellPlaylistsTagsSmartAndStatsFlow(t *testing.T) {
 		}
 	}
 }
+
+func TestTrackRowLongAlbumDoesNotOverlapDuration(t *testing.T) {
+	longAlbum := `假面骑士龙骑-完整的CD盒"Last Message"（仮面ライダー龍騎 コンプリートCD-BOX）`
+	tr := domain.Track{
+		Key:        "local:ryuki",
+		SourceID:   "local",
+		ItemID:     "ryuki",
+		Title:      "Alive A life(TVサイズ)（一个活着的生命）",
+		Artist:     "松本梨香",
+		Album:      longAlbum,
+		DurationMS: 74_000,
+		Available:  true,
+	}
+	_, _, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:       domain.NavSmartPlaylists,
+		Settings:      domain.DefaultSettings(),
+		LibraryTracks: []domain.Track{tr},
+		Playlists: domain.PlaylistsState{
+			Items:      []domain.PlaylistSummary{{Playlist: domain.Playlist{ID: 1, Name: "OST"}, TrackCount: 1, TotalDurationMS: tr.DurationMS}},
+			SelectedID: 1,
+			Entries:    []domain.PlaylistEntry{{Item: domain.PlaylistItem{ID: 1, PlaylistID: 1, TrackKey: tr.Key}, Track: &tr, Available: true}},
+		},
+		SmartPlaylists: domain.SmartPlaylistsState{
+			Items: []domain.SmartPlaylist{
+				{ID: 1, Name: "尚未打标", RuleJSON: `{"schema_version":1,"logic":"all","conditions":[{"field":"tag","op":"has_no_tag"}]}`, SortBy: "added_at", SortDir: "desc"},
+			},
+			SelectedID:   1,
+			PreviewCount: 1,
+			Tracks:       []domain.Track{tr},
+		},
+	}, nil, nil)
+	tt.SetSize(980, 1200)
+	settleTransitions(tt)
+
+	for _, sectionLabel := range []string{"智能歌单", "歌单", "全部曲库"} {
+		if err := tt.Click(sectionLabel); err != nil {
+			t.Fatalf("navigate to %s failed: %v", sectionLabel, err)
+		}
+		settleTransitions(tt)
+		albumRect, ok := tt.Find(longAlbum)
+		if !ok {
+			t.Fatalf("[%s] long album element not found", sectionLabel)
+		}
+		durRect, ok := tt.Find("01:14")
+		if !ok {
+			t.Fatalf("[%s] duration element not found", sectionLabel)
+		}
+		if albumRect.X+albumRect.W > durRect.X+0.5 {
+			t.Fatalf("[%s] album rect (%.1f..%.1f) overlaps duration rect (%.1f..%.1f)",
+				sectionLabel, albumRect.X, albumRect.X+albumRect.W, durRect.X, durRect.X+durRect.W)
+		}
+	}
+}
