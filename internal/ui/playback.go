@@ -207,18 +207,20 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 							Shrink(0).
 							FillWidth().
 							Height(34).
-							Padding(0, 16, 0, 16).
+							Padding(0, 26, 0, 16).
 							Gap(12).
 							AlignItems(mygoui.Center).
 							Children(func() {
 								mygoui.Text(c, "标题 / 艺人").Grow(3).MinWidth(0).FontSize(tok.Metrics.FontXS).FontWeight(600).TextColor(toColor(pal.textMuted))
 								mygoui.Text(c, "专辑").Grow(2).MinWidth(0).FontSize(tok.Metrics.FontXS).FontWeight(600).TextColor(toColor(pal.textMuted))
 								mygoui.Text(c, "时长").Width(52).TextAlign(mygoui.End).FontSize(tok.Metrics.FontXS).FontWeight(600).TextColor(toColor(pal.textMuted))
-								mygoui.Box(c).Width(104)
+								mygoui.Box(c).Width(112)
 							})
 						mygoui.Box(c).Shrink(0).FillWidth().Height(1).Background(toColor(pal.divider))
 
 						s.libraryList.Selected = &s.librarySelected
+						s.libraryList.SelectionColor = toColor(pal.accentSoft)
+						s.libraryList.SelectionTextColor = toColor(pal.textPrimary)
 						s.libraryList.Label = func(i int) string {
 							if i < 0 || i >= len(tracks) {
 								return ""
@@ -251,10 +253,10 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 								switch {
 								case r.Pressed():
 									rowBg = pal.surfaceActive
-								case r.Selected() && r.ListFocused():
-									rowBg = pal.accentSoft
+								case r.Selected():
+									// Outer List row already paints pal.accentSoft via ListState.SelectionColor.
 								case isCurrent:
-									rowBg = pal.accentSoft.WithAlpha(0.55)
+									rowBg = pal.accentSoft
 								case r.Hovered():
 									rowBg = pal.surfaceHover
 								}
@@ -262,12 +264,23 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 								row := mygoui.Row(rc).
 									FillWidth().
 									Height(54).
-									Padding(0, 14, 0, 16).
+									Padding(0, 26, 0, 16).
 									Gap(12).
 									AlignItems(mygoui.Center).
 									Background(toColor(rowBg))
 
 								row.Children(func() {
+									if isCurrent {
+										mygoui.Box(rc.Key("lib-active-bar")).
+											Absolute().
+											Left(4).
+											Top(15).
+											Width(2.5).
+											Height(24).
+											Radius(tok.Metrics.RadiusPill).
+											IgnoreInput(true).
+											Background(toColor(pal.accent))
+									}
 									mainArea := mygoui.Row(rc.Key("lib-row-main")).
 										Grow(5).
 										Shrink(1).
@@ -303,6 +316,9 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 											weight := 450
 											if isCurrent {
 												titleColor = pal.accent
+												if tok.IsDark() && pal.hasWallpaper {
+													titleColor = pal.textPrimary
+												}
 												weight = 600
 											}
 											mygoui.Text(rc, title).
@@ -338,7 +354,7 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 										TextColor(toColor(pal.textMuted))
 
 									trackCopy := tr
-									mygoui.Row(rc.Key("lib-row-actions")).Shrink(0).Width(104).Justify(mygoui.End).Gap(4).AlignItems(mygoui.Center).Children(func() {
+									mygoui.Row(rc.Key("lib-row-actions")).Shrink(0).Width(112).Justify(mygoui.End).Gap(4).AlignItems(mygoui.Center).Children(func() {
 										nextBtn := mygoui.Box(rc.Key("lib-next")).
 											Padding(4, 7, 4, 7).
 											Radius(tok.Metrics.RadiusSM).
@@ -369,7 +385,7 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 											mygoui.Text(rc, "+队列").FontSize(11.5).TextColor(toColor(pal.textSecondary)).NoWrap()
 										})
 									})
-									mygoui.Box(rc).Absolute().Right(14).Bottom(0).Left(16).Height(1).IgnoreInput(true).Background(toColor(pal.divider.WithAlpha(0.45)))
+									mygoui.Box(rc).Absolute().Right(26).Bottom(0).Left(16).Height(1).IgnoreInput(true).Background(toColor(pal.divider.WithAlpha(0.45)))
 								})
 							})
 					})
@@ -955,7 +971,7 @@ func (s *Shell) renderQueueDrawer(c *mygoui.Context, tok theme.Tokens, pal uiPal
 					case r.Pressed():
 						rowBg = pal.surfaceActive
 					case isCurrent:
-						rowBg = pal.accentSoft.WithAlpha(0.68)
+						rowBg = pal.accentSoft
 					case r.Hovered():
 						rowBg = pal.surfaceHover
 					}
@@ -963,11 +979,22 @@ func (s *Shell) renderQueueDrawer(c *mygoui.Context, tok theme.Tokens, pal uiPal
 					mygoui.Row(rc).
 						FillWidth().
 						Height(50).
-						Padding(0, 12, 0, 18).
+						Padding(0, 24, 0, 18).
 						Gap(8).
 						AlignItems(mygoui.Center).
 						Background(toColor(rowBg)).
 						Children(func() {
+							if isCurrent {
+								mygoui.Box(rc.Key("queue-active-bar")).
+									Absolute().
+									Left(4).
+									Top(14).
+									Width(2.5).
+									Height(22).
+									Radius(tok.Metrics.RadiusPill).
+									IgnoreInput(true).
+									Background(toColor(pal.accent))
+							}
 							info := mygoui.Column(rc.Key("queue-row-main")).
 								Grow(1).
 								Shrink(1).
@@ -1016,7 +1043,7 @@ func (s *Shell) renderQueueDrawer(c *mygoui.Context, tok theme.Tokens, pal uiPal
 							rm.Children(func() {
 								mygoui.Text(rc, "×").FontSize(13).TextColor(toColor(pal.textMuted))
 							})
-							mygoui.Box(rc).Absolute().Right(12).Bottom(0).Left(18).Height(1).IgnoreInput(true).Background(toColor(pal.divider.WithAlpha(0.40)))
+							mygoui.Box(rc).Absolute().Right(24).Bottom(0).Left(18).Height(1).IgnoreInput(true).Background(toColor(pal.divider.WithAlpha(0.40)))
 						})
 				})
 		})

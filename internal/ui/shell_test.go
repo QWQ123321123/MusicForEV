@@ -479,9 +479,16 @@ func TestShellLibraryQueueAndPlaybackControls(t *testing.T) {
 		t.Fatalf("expected folder chip and library tracks rendered: %q", tt.Texts())
 	}
 
-	// Row click, play-next, enqueue, and transport actions.
+	// Row click selects and plays the track; verify light-mode selected row keeps a soft bright highlight (not dark opaque Accent).
 	if err := tt.Click("夜风"); err != nil {
 		t.Fatalf("library row click failed: %v", err)
+	}
+	settleTransitions(tt)
+	if rowRect, ok := tt.Find("夜风"); ok {
+		px := tt.Image().RGBAAt(int(rowRect.X+rowRect.W/2), int(rowRect.Y+2))
+		if px.R < 190 || px.G < 190 || px.B < 190 {
+			t.Fatalf("selected library row background in light theme is too dark: %+v", px)
+		}
 	}
 	if err := tt.Click("下一首播放 夜风"); err != nil {
 		t.Fatalf("play next click failed: %v", err)
