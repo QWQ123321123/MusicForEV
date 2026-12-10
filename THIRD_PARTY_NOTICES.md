@@ -37,3 +37,13 @@ MusicForEV 的主仓库源代码采用 **MIT** 协议（见 [LICENSE](LICENSE)�
 - **版权**：Copyright (c) 2010, j. 'mach' wust (with Reserved Font Name UnifrakturMaguntia); Copyright (c) 2009, Peter Wiegel
 - **来源**：https://github.com/google/fonts/tree/main/ofl/unifrakturmaguntia
 - **用途**：以 `//go:embed` 内嵌未修改的 `UnifrakturMaguntia-Book.ttf`，用于侧栏品牌标题、页面顶部英文标识及正在播放浮层标题的哥特体（Fraktur）装饰排版。
+
+## 6. goja (`github.com/dop251/goja`)
+- **协议**：MIT License
+- **仓库**：https://github.com/dop251/goja
+- **用途**：纯 Go ECMAScript 2015+ 解释器，为第三方在线音源与歌词插件提供独立沙盒运行时与超时 `Interrupt` 中断能力（零 CGO）。
+
+## 7. go-qrcode (`github.com/skip2/go-qrcode`)
+- **协议**：MIT License
+- **仓库**：https://github.com/skip2/go-qrcode
+- **用途**：纯 Go 二维码矩阵生成，供插件可选扫码/设备码登录流程由宿主原生绘制二维码。

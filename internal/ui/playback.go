@@ -1237,6 +1237,29 @@ func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, pal
 							Ellipsis("…").
 							FontSize(tok.Metrics.FontSM).
 							TextColor(toColor(pal.textSecondary))
+						if snap.CurrentLyrics != nil && len(snap.CurrentLyrics.Lines) > 0 {
+							lineIdx := snap.CurrentLyrics.ActiveLineIndex(pb.PositionMS)
+							if lineIdx < 0 {
+								lineIdx = 0
+							}
+							ln := snap.CurrentLyrics.Lines[lineIdx]
+							mygoui.Column(c.Key("np-lyric-preview")).Center().Gap(3).Padding(8, 0, 0, 0).Children(func() {
+								mygoui.Text(c, ln.Text).
+									MaxLines(1).
+									NoWrap().
+									Ellipsis("…").
+									FontSize(tok.Metrics.FontBody).
+									TextColor(toColor(pal.textPrimary))
+								if ln.Translation != "" {
+									mygoui.Text(c, ln.Translation).
+										MaxLines(1).
+										NoWrap().
+										Ellipsis("…").
+										FontSize(tok.Metrics.FontXS).
+										TextColor(toColor(pal.textMuted))
+								}
+							})
+						}
 					})
 
 					mygoui.Column(c.Key("np-progress-wrap")).FillWidth().MaxWidth(480).Gap(4).Children(func() {
@@ -1411,6 +1434,8 @@ func (s *Shell) renderPlaybackSettingsCard(c *mygoui.Context, tok theme.Tokens, 
 				})
 			})
 		})
+
+		s.renderLyricsPriorityRow(c, tok, pal, mp, snap)
 
 		mygoui.Text(c.Key("decoder-status"), decoderInfo).
 			FontSize(tok.Metrics.FontXS).

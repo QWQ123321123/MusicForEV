@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "id": "mock-catalog",
+  "name": "Mock Catalog（示例音源）",
+  "version": "1.0.0",
+  "minAppVersion": "0.1.0",
+  "author": "MusicForEV",
+  "description": "无外部抓取的离线/本地回环示例插件，演示 browse、search、getCollection、HE-AAC 候选回退、增强逐字 LRC 歌词与扫码登录状态机。",
+  "main": "index.js",
+  "capabilities": ["browse", "search", "stream", "lyrics", "auth"],
+  "permissions": {
+    "network": [],
+    "localNetwork": true,
+    "secrets": true
+  },
+  "settings": [
+    {
+      "key": "streamBaseUrl",
+      "label": "本地音频流地址（可选）",
+      "type": "text",
+      "placeholder": "http://127.0.0.1:8787",
+      "description": "用于本地测试拉流，填完后需在下方“本机/局域网授权”中显式放行对应 host:port。"
+    },
+    {
+      "key": "apiKey",
+      "label": "示例密钥（存系统密钥环）",
+      "type": "secret",
+      "placeholder": "输入后将通过系统密钥环安全保存"
+    },
+    {
+      "key": "quality",
+      "label": "偏好音质",
+      "type": "select",
+      "default": "high",
+      "options": ["lossless", "high", "standard"]
+    }
+  ]
+}

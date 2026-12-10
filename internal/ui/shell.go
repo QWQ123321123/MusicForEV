@@ -109,7 +109,7 @@ var sectionMeta = map[domain.NavSection]pageMeta{
 		displayHeader: "Plugins",
 		eyebrow:       "PLUGINS",
 		title:         "插件",
-		summary:       "插件运行时将在下一阶段启用。",
+		summary:       "管理 MusicForEV v1 沙盒音源与歌词插件。",
 		detail:        "支持目录加载与本地文件夹 / ZIP 导入（先校验 manifest 并预览权限）、纯 Go goja 沙盒隔离、凭据密钥环保存与可选扫码登录。",
 	},
 	domain.NavSettings: {
@@ -165,6 +165,13 @@ type Shell struct {
 	lastSnapCrossfade   float64
 	cacheGBVal          float64
 	lastSnapCacheGB     float64
+	searchQuery         string
+	pluginDraftID       string
+	pluginDraftSig      string
+	pluginDraftKeys     []string
+	pluginDraftVals     []string
+	pluginDraftSecs     []string
+	localHostDraft      string
 }
 
 // NewShell wires snapshot lookup, action dispatch, and optional media lookup for the main window shell.
@@ -477,9 +484,16 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 										Gap(tok.Metrics.SpaceLG).
 										Children(func() {
 											s.renderPageHeader(c, tok, pal, mp, sectionMeta[snap.Section])
-											if snap.Section == domain.NavSettings {
+											switch snap.Section {
+											case domain.NavDiscover:
+												s.renderDiscoverPage(c, tok, pal, mp, snap)
+											case domain.NavSearch:
+												s.renderSearchPage(c, tok, pal, mp, snap)
+											case domain.NavPlugins:
+												s.renderPluginsPage(c, tok, pal, mp, snap)
+											case domain.NavSettings:
 												s.renderSettingsPage(c, tok, pal, mp, snap)
-											} else {
+											default:
 												s.renderEmptyStateCard(c, tok, pal, mp, sectionMeta[snap.Section])
 											}
 										})

@@ -1,0 +1,821 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+	"musicforev/internal/app"
+	"musicforev/internal/cache"
+	"musicforev/internal/domain"
+	"musicforev/internal/lyrics"
+	"musicforev/internal/player"
+	"musicforev/internal/plugin"
+	"musicforev/internal/source"
+	"musicforev/internal/store"
+)
+
+type genGate struct {
+	mu     sync.Mutex
+	gen    uint64
+	cancel context.CancelFunc
+}
+
+func (g *genGate) next(parent context.Context, timeout time.Duration) (uint64, context.Context, context.CancelFunc) {
+	g.mu.Lock()
+	if g.cancel != nil {
+		g.cancel()
+	}
+	g.gen++
+	gen := g.gen
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		ctx, cancel = context.WithTimeout(parent, timeout)
+	} else {
+		ctx, cancel = context.WithCancel(parent)
+	}
+	g.cancel = cancel
+	g.mu.Unlock()
+	return gen, ctx, cancel
+}
+
+func (g *genGate) cancelCurrent() {
+	g.mu.Lock()
+	g.gen++
+	if g.cancel != nil {
+		g.cancel()
+		g.cancel = nil
+	}
+	g.mu.Unlock()
+}
+
+func (g *genGate) isCurrent(gen uint64) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.gen == gen
+}
+
+// pluginHost bridges UI commands to the sandboxed plugin.Manager, lyrics.Coordinator,
+// native import file pickers, and cancellable background catalog/auth jobs.
+type pluginHost struct {
+	win        *mygo.Window
+	st         *store.Store
+	ctrl       *app.Controller
+	audHost    *audioHost
+	pluginsDir string
+	mgr        *plugin.Manager
+	lyrics     *lyrics.Coordinator
+
+	browseGate genGate
+	colGate    genGate
+	searchGate genGate
+	lyricsGate genGate
+
+	authMu      sync.Mutex
+	authCancels map[string]context.CancelFunc
+
+	closed bool
+}
+
+func newPluginHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, audHost *audioHost, cacheMgr *cache.Manager, paths store.Paths, settings domain.AppSettings) *pluginHost {
+	h := &pluginHost{
+		win:         win,
+		st:          st,
+		ctrl:        ctrl,
+		audHost:     audHost,
+		pluginsDir:  paths.PluginsDir,
+		authCancels: map[string]context.CancelFunc{},
+	}
+	h.mgr = plugin.NewManager(plugin.ManagerOptions{
+		PluginsDir:   paths.PluginsDir,
+		Store:        st,
+		Secrets:      plugin.NewMyGoSecretStore(mygo.Secrets),
+		Cache:        cacheMgr,
+		Registry:     audHost.registry,
+		AACSupported: player.AACSupported(),
+		Enabled:      settings.EnabledPlugins,
+		LocalGrants:  settings.LocalNetworkGrants,
+		PluginGains:  settings.PluginGainDB,
+		OnNotice: func(msg string) {
+			h.win.Update(func() {
+				if !h.closed {
+					h.ctrl.SetNotice(msg)
+				}
+			})
+		},
+	})
+	h.lyrics = lyrics.NewCoordinator(
+		h.mgr.LyricsProviders,
+		func() []string { return h.ctrl.Snapshot().Settings.LyricsSourcePriority },
+		st,
+	)
+	return h
+}
+
+// Start discovers installed plugins off the UI thread and primes Discover when a browse-capable plugin is active.
+func (h *pluginHost) Start() {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err := h.mgr.ReloadAll(ctx)
+		list := h.mgr.List()
+		cancel()
+		h.win.Update(func() {
+			if h.closed {
+				return
+			}
+			h.ctrl.SetPlugins(list)
+			if err != nil {
+				h.ctrl.SetNotice("加载插件目录失败：" + err.Error())
+			}
+			h.ensureDefaultDiscover()
+			if cur := h.ctrl.Snapshot().Playback.Current; cur != nil {
+				cp := *cur
+				h.LoadLyrics(&cp, false)
+			}
+		})
+	}()
+}
+
+// HandleAction dispatches user actions belonging to plugin management, Discover, Search, and lyrics.
+func (h *pluginHost) HandleAction(action domain.Action) {
+	if h.closed {
+		return
+	}
+	switch action.Kind {
+	case domain.ActionImportPluginFolder:
+		h.pickImport(true)
+	case domain.ActionImportPluginZip:
+		h.pickImport(false)
+	case domain.ActionConfirmPluginImport:
+		h.confirmImport()
+	case domain.ActionSetPluginEnabled:
+		h.setEnabled(action.PluginID, action.BoolValue)
+	case domain.ActionReloadPlugin:
+		h.reloadOne(action.PluginID)
+	case domain.ActionReloadAllPlugins:
+		h.reloadAll()
+	case domain.ActionUninstallPlugin:
+		h.uninstall(action.PluginID)
+	case domain.ActionOpenPluginsDir:
+		go func() {
+			if err := mygo.Shell.OpenPath(h.pluginsDir); err != nil {
+				h.postNotice("无法打开插件目录：" + err.Error())
+			}
+		}()
+	case domain.ActionSavePluginConfig:
+		h.saveConfig(action.PluginID, action.SettingsMap, action.SecretMap)
+	case domain.ActionClearPluginSecret:
+		h.clearSecret(action.PluginID, action.StringValue)
+	case domain.ActionSetPluginGainDB:
+		h.mgr.SetGainDB(action.PluginID, action.FloatValue)
+		h.audHost.SetPluginGains(h.ctrl.Snapshot().Settings.PluginGainDB)
+	case domain.ActionGrantLocalNetwork:
+		h.grantLocalHost(action.PluginID, action.StringValue)
+	case domain.ActionRevokeLocalNetwork:
+		h.revokeLocalHost(action.PluginID, action.StringValue)
+	case domain.ActionStartPluginAuth:
+		h.startAuth(action.PluginID)
+	case domain.ActionCancelPluginAuth:
+		h.cancelAuth(action.PluginID)
+		h.ctrl.SetPluginAuth(action.PluginID, domain.PluginAuthSession{})
+	case domain.ActionLogoutPluginAuth:
+		h.logoutAuth(action.PluginID)
+	case domain.ActionOpenExternalURL:
+		openSafeExternalURL(action.StringValue, h.postNotice)
+	case domain.ActionSelectDiscoverSource:
+		h.loadBrowse(action.PluginID, "", "", false)
+	case domain.ActionSelectDiscoverTab:
+		srcID := action.PluginID
+		if srcID == "" {
+			srcID = h.ctrl.Snapshot().Discover.SourceID
+		}
+		h.loadBrowse(srcID, "", action.StringValue, false)
+	case domain.ActionLoadMoreDiscover:
+		cur := h.ctrl.Snapshot().Discover
+		if !cur.Busy && cur.Page.HasMore && cur.Page.NextCursor != "" {
+			h.loadBrowse(cur.SourceID, cur.Page.NextCursor, cur.Section, true)
+		}
+	case domain.ActionOpenCollection:
+		if action.Collection != nil {
+			h.loadCollection(*action.Collection)
+		}
+	case domain.ActionRunSearch:
+		kind := action.CatalogKind
+		if !kind.Valid() {
+			kind = h.ctrl.Snapshot().Search.Kind
+		}
+		h.runSearch(action.StringValue, action.PluginID, kind)
+	case domain.ActionRefreshLyrics:
+		if cur := h.ctrl.Snapshot().Playback.Current; cur != nil {
+			cp := *cur
+			h.LoadLyrics(&cp, true)
+		}
+	}
+}
+
+// LoadLyrics resolves lyrics asynchronously for track, cancelling any prior in-flight request.
+func (h *pluginHost) LoadLyrics(track *domain.Track, forceRefresh bool) {
+	if h.closed {
+		return
+	}
+	if track == nil || track.Key == "" {
+		h.lyricsGate.cancelCurrent()
+		h.ctrl.SetLyrics(nil, false)
+		return
+	}
+	gen, ctx, cancel := h.lyricsGate.next(context.Background(), 15*time.Second)
+	target := *track
+	h.ctrl.SetLyrics(nil, true)
+	go func() {
+		defer cancel()
+		doc, _ := h.lyrics.Resolve(ctx, target, forceRefresh)
+		h.win.Update(func() {
+			if h.closed || !h.lyricsGate.isCurrent(gen) {
+				return
+			}
+			h.ctrl.SetLyrics(doc, false)
+		})
+	}()
+}
+
+// Close halts active auth pollers, cancels in-flight hooks, and closes every plugin runtime.
+func (h *pluginHost) Close() {
+	if h == nil || h.closed {
+		return
+	}
+	h.closed = true
+	h.browseGate.cancelCurrent()
+	h.colGate.cancelCurrent()
+	h.searchGate.cancelCurrent()
+	h.lyricsGate.cancelCurrent()
+	h.authMu.Lock()
+	for id, cancel := range h.authCancels {
+		cancel()
+		delete(h.authCancels, id)
+	}
+	h.authMu.Unlock()
+	if h.mgr != nil {
+		h.mgr.Close()
+	}
+}
+
+func (h *pluginHost) postNotice(msg string) {
+	h.win.Update(func() {
+		if !h.closed {
+			h.ctrl.SetNotice(msg)
+		}
+	})
+}
+
+func (h *pluginHost) pickImport(directory bool) {
+	opts := mygo.OpenDialogOptions{
+		Parent:    h.win,
+		Title:     "选择插件 ZIP 压缩包",
+		Directory: directory,
+	}
+	if directory {
+		opts.Title = "选择本地插件文件夹"
+	} else {
+		opts.Filters = []mygo.FileFilter{{Name: "MusicForEV 插件包 (.zip)", Extensions: []string{"zip"}}}
+	}
+	go func() {
+		selected, err := mygo.Dialog.Open(opts)
+		if err != nil {
+			h.postNotice("打开插件选择器失败：" + err.Error())
+			return
+		}
+		if len(selected) == 0 {
+			return
+		}
+		preview, perr := h.mgr.PreviewImport(selected[0])
+		h.win.Update(func() {
+			if h.closed {
+				return
+			}
+			if perr != nil {
+				h.ctrl.SetNotice("插件校验未通过：" + perr.Error())
+				return
+			}
+			h.ctrl.SetImportPreview(&preview)
+		})
+	}()
+}
+
+func (h *pluginHost) confirmImport() {
+	preview := h.ctrl.Snapshot().ImportPreview
+	if preview == nil {
+		return
+	}
+	srcPath := preview.SourcePath
+	h.ctrl.SetImportPreview(nil)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		mf, err := h.mgr.Install(ctx, srcPath)
+		list := h.mgr.List()
+		cancel()
+		h.win.Update(func() {
+			if h.closed {
+				return
+			}
+			if err != nil {
+				h.ctrl.SetPlugins(list)
+				h.ctrl.SetNotice("安装插件失败：" + err.Error())
+				return
+			}
+			h.ctrl.SetPluginEnabledSetting(mf.ID, true)
+			h.ctrl.SetPlugins(list)
+			h.ctrl.SelectPlugin(mf.ID)
+			h.ctrl.SetNotice(fmt.Sprintf("已安装并启用插件“%s”（v%s）", mf.Name, mf.Version))
+			h.ensureDefaultDiscover()
+		})
+	}()
+}
+
+func (h *pluginHost) setEnabled(pluginID string, on bool) {
+	if pluginID == "" {
+		return
+	}
+	if !on {
+		h.cancelAuth(pluginID)
+	}
+	h.ctrl.SetPluginEnabledSetting(pluginID, on)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		err := h.mgr.SetEnabled(ctx, pluginID, on)
+		list := h.mgr.List()
+		cancel()
+		h.win.Update(func() {
+			if h.closed {
+				return
+			}
+			h.ctrl.SetPlugins(list)
+			if err != nil {
+				h.ctrl.SetNotice(fmt.Sprintf("切换插件 %s 状态失败：%v", pluginID, err))
+			}
+			h.ensureDefaultDiscover()
+		})
+	}()
+}
+
+func (h *pluginHost) reloadOne(pluginID string) {
+	if pluginID == "" {
+		return
+	}
+	h.cancelAuth(pluginID)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		err := h.mgr.Reload(ctx, pluginID)
+		list := h.mgr.List()
+		cancel()
+		h.win.Update(func() {
+			if h.closed {
+				return
+			}
+			h.ctrl.SetPlugins(list)
+			if err != nil {
+				h.ctrl.SetNotice(fmt.Sprintf("重载插件 %s 失败：%v", pluginID, err))
+				return
+			}
+			h.ctrl.SetNotice("已重载插件 " + pluginID)
+		})
+	}()
+}
+
+func (h *pluginHost) reloadAll() {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err := h.mgr.ReloadAll(ctx)
+		list := h.mgr.List()
+		cancel()
+		h.win.Update(func() {
+			if h.closed {
+				return
+			}
+			h.ctrl.SetPlugins(list)
+			if err != nil {
+				h.ctrl.SetNotice("扫描插件目录失败：" + err.Error())
+				return
+			}
+			h.ensureDefaultDiscover()
+		})
+	}()
+}
+
+func (h *pluginHost) uninstall(pluginID string) {
+	if pluginID == "" {
+		return
+	}
+	h.cancelAuth(pluginID)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		err := h.mgr.Uninstall(ctx, pluginID)
+		list := h.mgr.List()
+		cancel()
+		h.win.Update(func() {
+			if h.closed {
+				return
+			}
+			if err != nil {
+				h.ctrl.SetNotice("卸载插件失败：" + err.Error())
+				return
+			}
+			h.ctrl.RemovePluginSettings(pluginID)
+			h.audHost.SetPluginGains(h.ctrl.Snapshot().Settings.PluginGainDB)
+			h.ctrl.SetPlugins(list)
+			h.ctrl.SetNotice(fmt.Sprintf("已卸载插件 %s（个人曲库标签、歌单与听歌记录均已保留）", pluginID))
+			h.ensureDefaultDiscover()
+		})
+	}()
+}
+
+func (h *pluginHost) saveConfig(pluginID string, publicVals, secretVals map[string]string) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := h.mgr.SaveConfig(ctx, pluginID, publicVals, secretVals)
+		list := h.mgr.List()
+		cancel()
+		h.win.Update(func() {
+			if h.closed {
+				return
+			}
+			h.ctrl.SetPlugins(list)
+			if err != nil {
+				h.ctrl.SetNotice("保存插件配置失败：" + err.Error())
+				return
+			}
+			h.ctrl.SetNotice("已保存插件配置（敏感字段已隔离存入系统密钥环）")
+		})
+	}()
+}
+
+func (h *pluginHost) clearSecret(pluginID, key string) {
+	go func() {
+		err := h.mgr.ClearSecret(pluginID, key)
+		list := h.mgr.List()
+		h.win.Update(func() {
+			if h.closed {
+				return
+			}
+			h.ctrl.SetPlugins(list)
+			if err != nil {
+				h.ctrl.SetNotice("清除密钥环凭据失败：" + err.Error())
+				return
+			}
+			h.ctrl.SetNotice("已从系统密钥环清除凭据 " + key)
+		})
+	}()
+}
+
+func (h *pluginHost) grantLocalHost(pluginID, rawHost string) {
+	norm, err := plugin.NormalizeLocalGrant(rawHost)
+	if err != nil {
+		h.ctrl.SetNotice(err.Error())
+		return
+	}
+	cur := slices.Clone(h.ctrl.Snapshot().Settings.LocalNetworkGrants[pluginID])
+	if slices.Contains(cur, norm) {
+		return
+	}
+	cur = append(cur, norm)
+	h.mgr.SetLocalGrants(pluginID, cur)
+	h.ctrl.SetPluginLocalGrants(pluginID, cur)
+	h.ctrl.SetNotice(fmt.Sprintf("已授权插件 %s 访问 %s", pluginID, norm))
+}
+
+func (h *pluginHost) revokeLocalHost(pluginID, target string) {
+	cur := h.ctrl.Snapshot().Settings.LocalNetworkGrants[pluginID]
+	next := make([]string, 0, len(cur))
+	for _, g := range cur {
+		if !strings.EqualFold(g, target) {
+			next = append(next, g)
+		}
+	}
+	h.mgr.SetLocalGrants(pluginID, next)
+	h.ctrl.SetPluginLocalGrants(pluginID, next)
+}
+
+func (h *pluginHost) startAuth(pluginID string) {
+	inst := h.mgr.Instance(pluginID)
+	if inst == nil {
+		h.ctrl.SetNotice("请先启用该插件后再登录")
+		return
+	}
+	h.cancelAuth(pluginID)
+	ctx, cancel := context.WithCancel(context.Background())
+	h.authMu.Lock()
+	h.authCancels[pluginID] = cancel
+	h.authMu.Unlock()
+
+	h.ctrl.SetPluginAuth(pluginID, domain.PluginAuthSession{
+		PluginID: pluginID,
+		Status:   domain.AuthPending,
+		Message:  "正在发起登录会话…",
+	})
+	go func() {
+		defer h.cancelAuth(pluginID)
+		startCtx, startCancel := context.WithTimeout(ctx, 15*time.Second)
+		session, err := inst.AuthStart(startCtx)
+		startCancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			h.win.Update(func() {
+				if !h.closed {
+					h.ctrl.SetPluginAuth(pluginID, domain.PluginAuthSession{
+						PluginID: pluginID,
+						Status:   domain.AuthError,
+						Message:  err.Error(),
+					})
+				}
+			})
+			return
+		}
+		h.win.Update(func() {
+			if !h.closed {
+				h.ctrl.SetPluginAuth(pluginID, session)
+			}
+		})
+
+		ticker := time.NewTicker(time.Duration(max(session.IntervalSec, 1)) * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if session.ExpiresAtUnix > 0 && time.Now().Unix() > session.ExpiresAtUnix {
+					expired := session.Clone()
+					expired.Status = domain.AuthExpired
+					expired.Message = "登录二维码已过期，请重新发起。"
+					h.win.Update(func() {
+						if !h.closed {
+							h.ctrl.SetPluginAuth(pluginID, expired)
+						}
+					})
+					return
+				}
+				pollCtx, pollCancel := context.WithTimeout(ctx, 12*time.Second)
+				res, perr := inst.AuthPoll(pollCtx, session.SessionID)
+				pollCancel()
+				if ctx.Err() != nil {
+					return
+				}
+				updated := session.Clone()
+				if perr != nil {
+					updated.Status = domain.AuthError
+					updated.Message = perr.Error()
+				} else {
+					updated.Status = res.Status
+					if res.Message != "" {
+						updated.Message = res.Message
+					}
+					if res.AccountLabel != "" {
+						updated.AccountLabel = res.AccountLabel
+					}
+				}
+				done := updated.Status != domain.AuthPending
+				h.win.Update(func() {
+					if !h.closed {
+						h.ctrl.SetPluginAuth(pluginID, updated)
+					}
+				})
+				if done {
+					return
+				}
+			}
+		}
+	}()
+}
+
+func (h *pluginHost) cancelAuth(pluginID string) {
+	h.authMu.Lock()
+	if cancel, ok := h.authCancels[pluginID]; ok {
+		cancel()
+		delete(h.authCancels, pluginID)
+	}
+	h.authMu.Unlock()
+}
+
+func (h *pluginHost) logoutAuth(pluginID string) {
+	h.cancelAuth(pluginID)
+	inst := h.mgr.Instance(pluginID)
+	if inst == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := inst.AuthLogout(ctx)
+		list := h.mgr.List()
+		cancel()
+		h.win.Update(func() {
+			if h.closed {
+				return
+			}
+			h.ctrl.SetPlugins(list)
+			h.ctrl.SetPluginAuth(pluginID, domain.PluginAuthSession{})
+			if err != nil {
+				h.ctrl.SetNotice("退出登录失败：" + err.Error())
+				return
+			}
+			h.ctrl.SetNotice("已退出插件账号登录")
+		})
+	}()
+}
+
+func (h *pluginHost) ensureDefaultDiscover() {
+	providers := h.mgr.BrowseProviders()
+	cur := h.ctrl.Snapshot().Discover
+	if len(providers) == 0 {
+		if cur.SourceID != "" || len(cur.Page.Tracks) > 0 || cur.Collection != nil {
+			h.ctrl.SetDiscover(domain.DiscoverState{})
+		}
+		return
+	}
+	stillActive := false
+	for _, p := range providers {
+		if p.ID() == cur.SourceID {
+			stillActive = true
+			break
+		}
+	}
+	if !stillActive {
+		h.loadBrowse(providers[0].ID(), "", "", false)
+	}
+}
+
+func (h *pluginHost) loadBrowse(sourceID, cursor, section string, appendPage bool) {
+	inst := h.mgr.Instance(sourceID)
+	if inst == nil {
+		return
+	}
+	gen, ctx, cancel := h.browseGate.next(context.Background(), 15*time.Second)
+	prev := h.ctrl.Snapshot().Discover
+	loading := domain.DiscoverState{
+		SourceID: sourceID,
+		Section:  section,
+		Busy:     true,
+	}
+	if appendPage && prev.SourceID == sourceID && prev.Section == section {
+		loading.Page = prev.Page.Clone()
+	}
+	h.ctrl.SetDiscover(loading)
+
+	go func() {
+		defer cancel()
+		page, err := inst.Browse(ctx, cursor, section)
+		h.win.Update(func() {
+			if h.closed || !h.browseGate.isCurrent(gen) {
+				return
+			}
+			next := domain.DiscoverState{
+				SourceID: sourceID,
+				Section:  page.Section,
+				Busy:     false,
+			}
+			if next.Section == "" {
+				next.Section = section
+			}
+			if err != nil {
+				next.Page = loading.Page
+				next.Error = err.Error()
+			} else if appendPage {
+				merged := loading.Page.Clone()
+				merged.Tracks = append(merged.Tracks, page.Tracks...)
+				merged.Collections = append(merged.Collections, page.Collections...)
+				merged.NextCursor = page.NextCursor
+				merged.HasMore = page.HasMore
+				if len(page.Sections) > 0 {
+					merged.Sections = page.Sections
+				}
+				next.Page = merged
+			} else {
+				next.Page = page
+			}
+			h.ctrl.SetDiscover(next)
+		})
+	}()
+}
+
+func (h *pluginHost) loadCollection(col domain.CatalogCollection) {
+	inst := h.mgr.Instance(col.SourceID)
+	if inst == nil {
+		h.ctrl.SetNotice("对应音源插件未启用，无法打开合集详情")
+		return
+	}
+	gen, ctx, cancel := h.colGate.next(context.Background(), 15*time.Second)
+	cur := h.ctrl.Snapshot().Discover
+	cur.Busy = true
+	cur.Error = ""
+	h.ctrl.SetDiscover(cur)
+	h.ctrl.Dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavDiscover})
+
+	go func() {
+		defer cancel()
+		page, err := inst.GetCollection(ctx, col.Kind, col.ID, 1)
+		h.win.Update(func() {
+			if h.closed || !h.colGate.isCurrent(gen) {
+				return
+			}
+			next := h.ctrl.Snapshot().Discover
+			next.Busy = false
+			if err != nil {
+				next.Error = err.Error()
+			} else {
+				if page.Collection.Title == "" {
+					page.Collection = col
+				}
+				next.Collection = &page
+			}
+			h.ctrl.SetDiscover(next)
+		})
+	}()
+}
+
+func (h *pluginHost) runSearch(rawQuery, sourceID string, kind domain.CatalogKind) {
+	q := strings.TrimSpace(rawQuery)
+	if !kind.Valid() {
+		kind = domain.CatalogTrack
+	}
+	if q == "" {
+		h.searchGate.cancelCurrent()
+		h.ctrl.SetSearch(domain.SearchState{SourceID: sourceID, Kind: kind, Page: 1})
+		return
+	}
+	gen, ctx, cancel := h.searchGate.next(context.Background(), 15*time.Second)
+	h.ctrl.SetSearch(domain.SearchState{
+		Query:    q,
+		SourceID: sourceID,
+		Kind:     kind,
+		Page:     1,
+		Busy:     true,
+	})
+	providers := h.mgr.SearchProviders()
+	go func() {
+		defer cancel()
+		var (
+			tracks      []domain.Track
+			collections []domain.CatalogCollection
+			errs        []string
+		)
+		if (sourceID == "" || sourceID == source.LocalSourceID) && kind == domain.CatalogTrack {
+			localHits, err := h.st.SearchLibraryTracks(ctx, q, 50)
+			if err != nil {
+				errs = append(errs, "本地曲库："+err.Error())
+			} else {
+				tracks = append(tracks, localHits...)
+			}
+		}
+		if sourceID != source.LocalSourceID {
+			for _, p := range providers {
+				if sourceID != "" && p.ID() != sourceID {
+					continue
+				}
+				if ctx.Err() != nil {
+					return
+				}
+				page, err := p.Search(ctx, q, kind, 1)
+				if err != nil {
+					errs = append(errs, fmt.Sprintf("%s：%v", p.Name(), err))
+					continue
+				}
+				tracks = append(tracks, page.Tracks...)
+				collections = append(collections, page.Collections...)
+			}
+		}
+		h.win.Update(func() {
+			if h.closed || !h.searchGate.isCurrent(gen) {
+				return
+			}
+			h.ctrl.SetSearch(domain.SearchState{
+				Query:       q,
+				SourceID:    sourceID,
+				Kind:        kind,
+				Page:        1,
+				Busy:        false,
+				Error:       strings.Join(errs, "；"),
+				Tracks:      tracks,
+				Collections: collections,
+			})
+		})
+	}()
+}
+
+func openSafeExternalURL(raw string, onErr func(string)) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		onErr("已拒绝打开非 HTTP/HTTPS 外部链接")
+		return
+	}
+	go func() {
+		if err := mygo.Shell.OpenExternal(u.String()); err != nil {
+			onErr("无法打开浏览器链接：" + err.Error())
+		}
+	}()
+}

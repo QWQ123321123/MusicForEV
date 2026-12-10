@@ -19,8 +19,8 @@ func TestOpenMigrateIdempotentAndIsolation(t *testing.T) {
 		t.Fatalf("Open failed: %v", err)
 	}
 	ver, err := s.SchemaVersion(ctx)
-	if err != nil || ver != 1 {
-		t.Fatalf("SchemaVersion = (%d, %v), want (1, nil)", ver, err)
+	if err != nil || ver != 2 {
+		t.Fatalf("SchemaVersion = (%d, %v), want (2, nil)", ver, err)
 	}
 
 	// Verify foreign keys reject dangling tag references.
@@ -69,8 +69,8 @@ func TestOpenMigrateIdempotentAndIsolation(t *testing.T) {
 		t.Fatalf("re-Open failed: %v", err)
 	}
 	defer s2.Close()
-	if ver2, err := s2.SchemaVersion(ctx); err != nil || ver2 != 1 {
-		t.Fatalf("re-Open SchemaVersion = (%d, %v), want (1, nil)", ver2, err)
+	if ver2, err := s2.SchemaVersion(ctx); err != nil || ver2 != 2 {
+		t.Fatalf("re-Open SchemaVersion = (%d, %v), want (2, nil)", ver2, err)
 	}
 }
 

@@ -54,6 +54,7 @@ func main() {
 		ctrl        *app.Controller
 		wpHost      *wallpaperHost
 		audHost     *audioHost
+		plgHost     *pluginHost
 		tray        *mygo.Tray
 		offThemeSub func()
 		quitting    atomic.Bool
@@ -77,6 +78,9 @@ func main() {
 		}
 		if audHost != nil {
 			audHost.Close()
+		}
+		if plgHost != nil {
+			plgHost.Close()
 		}
 		if wpHost != nil {
 			wpHost.Close()
@@ -188,6 +192,10 @@ func main() {
 		})
 		wpHost = newWallpaperHost(win, st, ctrl, paths)
 		audHost = newAudioHost(win, st, ctrl, paths, settings, cacheMgr)
+		plgHost = newPluginHost(win, st, ctrl, audHost, cacheMgr, paths, settings)
+		audHost.onTrackChanged = func(tr *domain.Track) {
+			plgHost.LoadLyrics(tr, false)
+		}
 
 		ctrl.SetHooks(app.Hooks{
 			PostUpdate: func(fn func()) {
@@ -229,9 +237,13 @@ func main() {
 			OnClearAudioCache: func() {
 				audHost.ClearAudioCache()
 			},
+			OnPluginAction: func(action domain.Action) {
+				plgHost.HandleAction(action)
+			},
 		})
 		wpHost.Sync()
 		audHost.RestoreInitialState(libraryTracks, sessionTracks, session)
+		plgHost.Start()
 
 		win.OnHide(func() {
 			wpHost.SetWindowHidden(true)

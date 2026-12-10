@@ -1,0 +1,1154 @@
+package plugin
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"maps"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dop251/goja"
+	qrcode "github.com/skip2/go-qrcode"
+
+	"musicforev/internal/cache"
+	"musicforev/internal/domain"
+	"musicforev/internal/source"
+)
+
+const (
+	defaultHookTimeout   = 12 * time.Second
+	defaultFetchTimeout  = 10 * time.Second
+	maxFetchTimeout      = 30 * time.Second
+	maxFetchRespBytes    = 4 * 1024 * 1024
+	maxFetchReqBodyBytes = 1 * 1024 * 1024
+	maxScriptBytes       = 4 * 1024 * 1024
+	maxCallStackSize     = 256
+)
+
+var (
+	errHookTimeout  = errors.New("插件脚本执行超时，已强制中断")
+	errPluginClosed = errors.New("插件已停止或正在重载")
+	blockedReqHdrs  = map[string]bool{
+		"host":              true,
+		"content-length":    true,
+		"transfer-encoding": true,
+		"connection":        true,
+		"upgrade":           true,
+		"proxy-connection":  true,
+		"te":                true,
+	}
+	allowedHTTPMethods = map[string]bool{
+		http.MethodGet:     true,
+		http.MethodPost:    true,
+		http.MethodPut:     true,
+		http.MethodPatch:   true,
+		http.MethodDelete:  true,
+		http.MethodHead:    true,
+	}
+)
+
+// KVStore provides plugin-scoped persistent non-secret key-value storage.
+type KVStore interface {
+	GetPluginKV(ctx context.Context, pluginID, key string) (string, bool, error)
+	SetPluginKV(ctx context.Context, pluginID, key, value string, quotaBytes int) error
+	DeletePluginKV(ctx context.Context, pluginID, key string) error
+}
+
+// InstanceOptions configures a single isolated goja plugin runtime instance.
+type InstanceOptions struct {
+	Manifest     domain.PluginManifest
+	Dir          string
+	Settings     map[string]string
+	LocalGrants  []string
+	KV           KVStore
+	KVQuotaBytes int
+	Secrets      *ScopedSecrets
+	Cache        *cache.Manager
+	AACSupported bool
+	HookTimeout  time.Duration
+	Logger       func(level, pluginID, message string)
+	OnNotice     func(string)
+}
+
+type runtimeJob struct {
+	ctx  context.Context
+	fn   func(ctx context.Context) (any, error)
+	done chan runtimeResult
+}
+
+type runtimeResult struct {
+	val any
+	err error
+}
+
+// Instance executes one plugin's JavaScript hooks sequentially on a dedicated goja.Runtime goroutine
+// with cooperative/interruptible deadlines, redacted logging, and zero child-process or filesystem access.
+type Instance struct {
+	manifest     domain.PluginManifest
+	dir          string
+	scriptSource string
+	guard        *NetGuard
+	fetchClient  *http.Client
+	streamClient *http.Client
+	kv           KVStore
+	kvQuota      int
+	secrets      *ScopedSecrets
+	cacheMgr     *cache.Manager
+	aacSupported bool
+	hookTimeout  time.Duration
+	logger       func(level, pluginID, message string)
+	onNotice     func(string)
+
+	settingsMu sync.RWMutex
+	settings   map[string]string
+
+	rtMu    sync.Mutex
+	rt      *goja.Runtime
+	exports *goja.Object
+	rtDirty bool
+
+	activeCtx context.Context
+	jobs      chan runtimeJob
+	stopCh    chan struct{}
+	doneCh    chan struct{}
+	closeOnce sync.Once
+}
+
+// NewInstance reads the manifest-declared main JS file safely within opts.Dir, starts the serialized runtime
+// worker goroutine, and evaluates the module exports under the configured hook timeout.
+func NewInstance(opts InstanceOptions) (*Instance, error) {
+	mainPath, err := ResolveContainedPath(opts.Dir, opts.Manifest.Main)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(mainPath)
+	if err != nil {
+		return nil, fmt.Errorf("打开插件入口脚本失败：%w", err)
+	}
+	rawScript, readErr := readBoundedAll(f, maxScriptBytes)
+	_ = f.Close()
+	if readErr != nil {
+		return nil, fmt.Errorf("读取插件入口脚本失败：%w", readErr)
+	}
+	hookTimeout := opts.HookTimeout
+	if hookTimeout <= 0 {
+		hookTimeout = defaultHookTimeout
+	}
+	quota := opts.KVQuotaBytes
+	if quota <= 0 {
+		quota = domain.DefaultPluginKVQuotaBytes
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = defaultPluginLog
+	}
+	guard := NewNetGuard(opts.Manifest.Permissions.Network, opts.Manifest.Permissions.LocalNetwork, opts.LocalGrants)
+	inst := &Instance{
+		manifest:     opts.Manifest.Clone(),
+		dir:          opts.Dir,
+		scriptSource: string(rawScript),
+		guard:        guard,
+		fetchClient:  guard.NewHTTPClient(defaultFetchTimeout),
+		streamClient: guard.NewHTTPClient(0),
+		kv:           opts.KV,
+		kvQuota:      quota,
+		secrets:      opts.Secrets,
+		cacheMgr:     opts.Cache,
+		aacSupported: opts.AACSupported,
+		hookTimeout:  hookTimeout,
+		logger:       logger,
+		onNotice:     opts.OnNotice,
+		settings:     filterPublicSettings(opts.Manifest, opts.Settings),
+		rtDirty:      true,
+		jobs:         make(chan runtimeJob),
+		stopCh:       make(chan struct{}),
+		doneCh:       make(chan struct{}),
+	}
+	go inst.runLoop()
+
+	initCtx, cancel := context.WithTimeout(context.Background(), hookTimeout)
+	defer cancel()
+	if _, err := inst.submit(initCtx, func(ctx context.Context) (any, error) {
+		return nil, inst.ensureRuntimeOnWorker(ctx)
+	}); err != nil {
+		inst.Close()
+		return nil, err
+	}
+	return inst, nil
+}
+
+func defaultPluginLog(level, pluginID, msg string) {
+	log.Printf("[plugin:%s] %s: %s", pluginID, strings.ToUpper(level), RedactText(msg))
+}
+
+func filterPublicSettings(m domain.PluginManifest, raw map[string]string) map[string]string {
+	out := make(map[string]string, len(m.Settings))
+	for _, field := range m.Settings {
+		if field.Type == domain.SettingSecret {
+			continue
+		}
+		if v, ok := raw[field.Key]; ok {
+			out[field.Key] = v
+		} else if field.Default != "" {
+			out[field.Key] = field.Default
+		}
+	}
+	return out
+}
+
+// ID returns the plugin's canonical source identifier.
+func (i *Instance) ID() string { return i.manifest.ID }
+
+// Name returns the plugin's display name.
+func (i *Instance) Name() string { return i.manifest.Name }
+
+// Manifest returns a detached copy of the validated manifest.
+func (i *Instance) Manifest() domain.PluginManifest { return i.manifest.Clone() }
+
+// SetSettings updates non-secret settings exposed through host.settings.get().
+func (i *Instance) SetSettings(values map[string]string) {
+	filtered := filterPublicSettings(i.manifest, values)
+	i.settingsMu.Lock()
+	i.settings = filtered
+	i.settingsMu.Unlock()
+}
+
+// SetLocalGrants updates the plugin's user-approved local/LAN hosts immediately.
+func (i *Instance) SetLocalGrants(grants []string) {
+	i.guard.SetLocalGrants(grants)
+}
+
+func (i *Instance) settingsSnapshot() map[string]string {
+	i.settingsMu.RLock()
+	defer i.settingsMu.RUnlock()
+	return maps.Clone(i.settings)
+}
+
+// Close interrupts any running hook and tears down the dedicated worker goroutine.
+func (i *Instance) Close() {
+	i.closeOnce.Do(func() {
+		close(i.stopCh)
+		i.interruptActive(errPluginClosed)
+		<-i.doneCh
+		i.fetchClient.CloseIdleConnections()
+		i.streamClient.CloseIdleConnections()
+	})
+}
+
+func (i *Instance) interruptActive(reason error) {
+	i.rtMu.Lock()
+	rt := i.rt
+	i.rtMu.Unlock()
+	if rt != nil {
+		rt.Interrupt(reason)
+	}
+}
+
+func (i *Instance) runLoop() {
+	defer close(i.doneCh)
+	for {
+		select {
+		case <-i.stopCh:
+			return
+		case job := <-i.jobs:
+			val, err := i.executeWithWatchdog(job.ctx, job.fn)
+			job.done <- runtimeResult{val: val, err: err}
+		}
+	}
+}
+
+func (i *Instance) executeWithWatchdog(ctx context.Context, fn func(context.Context) (any, error)) (val any, err error) {
+	if ctx.Err() != nil {
+		return nil, mapCtxErr(ctx.Err())
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			i.interruptActive(mapCtxErr(ctx.Err()))
+		case <-i.stopCh:
+			i.interruptActive(errPluginClosed)
+		}
+	}()
+	i.activeCtx = ctx
+	defer func() {
+		i.activeCtx = nil
+		close(done)
+		if r := recover(); r != nil {
+			i.rtMu.Lock()
+			i.rtDirty = true
+			i.rtMu.Unlock()
+			err = fmt.Errorf("插件内部异常：%s", RedactText(fmt.Sprint(r)))
+		}
+	}()
+	return fn(ctx)
+}
+
+func mapCtxErr(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errHookTimeout
+	}
+	return err
+}
+
+func (i *Instance) submit(ctx context.Context, fn func(context.Context) (any, error)) (any, error) {
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, i.hookTimeout)
+		defer cancel()
+	}
+	job := runtimeJob{
+		ctx:  ctx,
+		fn:   fn,
+		done: make(chan runtimeResult, 1),
+	}
+	select {
+	case <-i.stopCh:
+		return nil, errPluginClosed
+	case <-ctx.Done():
+		return nil, mapCtxErr(ctx.Err())
+	case i.jobs <- job:
+	}
+	select {
+	case res := <-job.done:
+		return res.val, res.err
+	case <-ctx.Done():
+		i.interruptActive(mapCtxErr(ctx.Err()))
+		return nil, mapCtxErr(ctx.Err())
+	case <-i.stopCh:
+		i.interruptActive(errPluginClosed)
+		return nil, errPluginClosed
+	}
+}
+
+func (i *Instance) ensureRuntimeOnWorker(ctx context.Context) error {
+	i.rtMu.Lock()
+	clean := i.rt != nil && !i.rtDirty
+	i.rtMu.Unlock()
+	if clean {
+		return nil
+	}
+
+	rt := goja.New()
+	rt.SetMaxCallStackSize(maxCallStackSize)
+	i.installHostBindings(rt)
+
+	moduleObj := rt.NewObject()
+	exportsObj := rt.NewObject()
+	_ = moduleObj.Set("exports", exportsObj)
+	_ = rt.Set("module", moduleObj)
+	_ = rt.Set("exports", exportsObj)
+
+	i.rtMu.Lock()
+	i.rt = rt
+	i.exports = nil
+	i.rtDirty = true
+	i.rtMu.Unlock()
+
+	if _, err := rt.RunScript(i.manifest.Main, i.scriptSource); err != nil {
+		return i.formatJSError(ctx, err)
+	}
+	expVal := moduleObj.Get("exports")
+	expObj, ok := expVal.(*goja.Object)
+	if !ok || expObj == nil {
+		return errors.New("插件入口未导出对象（请赋值 module.exports = { ... }）")
+	}
+	i.rtMu.Lock()
+	i.exports = expObj
+	i.rtDirty = false
+	i.rtMu.Unlock()
+	return nil
+}
+
+func (i *Instance) callHook(ctx context.Context, name string, args ...any) (any, error) {
+	return i.submit(ctx, func(runCtx context.Context) (any, error) {
+		if err := i.ensureRuntimeOnWorker(runCtx); err != nil {
+			return nil, err
+		}
+		fnVal := i.exports.Get(name)
+		if fnVal == nil || goja.IsUndefined(fnVal) || goja.IsNull(fnVal) {
+			return nil, fmt.Errorf("插件 %s 未实现 %s() 钩子", i.manifest.ID, name)
+		}
+		fn, ok := goja.AssertFunction(fnVal)
+		if !ok {
+			return nil, fmt.Errorf("插件 %s 导出的 %s 不是函数", i.manifest.ID, name)
+		}
+		jsArgs := make([]goja.Value, len(args))
+		for idx, a := range args {
+			jsArgs[idx] = i.rt.ToValue(a)
+		}
+		ret, err := fn(i.exports, jsArgs...)
+		if err != nil {
+			return nil, i.formatJSError(runCtx, err)
+		}
+		if ret == nil || goja.IsUndefined(ret) || goja.IsNull(ret) {
+			return nil, nil
+		}
+		if promise, ok := ret.Export().(*goja.Promise); ok {
+			switch promise.State() {
+			case goja.PromiseStateFulfilled:
+				res := promise.Result()
+				if res == nil || goja.IsUndefined(res) || goja.IsNull(res) {
+					return nil, nil
+				}
+				return res.Export(), nil
+			case goja.PromiseStateRejected:
+				return nil, fmt.Errorf("插件 %s.%s 失败：%s", i.manifest.ID, name, RedactText(promise.Result().String()))
+			default:
+				return nil, fmt.Errorf("插件 %s.%s 返回了未完成的异步 Promise（host API 为同步调用，请勿等待外部定时器）", i.manifest.ID, name)
+			}
+		}
+		return ret.Export(), nil
+	})
+}
+
+func (i *Instance) formatJSError(ctx context.Context, err error) error {
+	var interrupted *goja.InterruptedError
+	if errors.As(err, &interrupted) {
+		i.rtMu.Lock()
+		i.rtDirty = true
+		i.rtMu.Unlock()
+		if inner, ok := interrupted.Value().(error); ok {
+			return inner
+		}
+		return errHookTimeout
+	}
+	if ctx.Err() != nil {
+		i.rtMu.Lock()
+		i.rtDirty = true
+		i.rtMu.Unlock()
+		return mapCtxErr(ctx.Err())
+	}
+	return errors.New(RedactText(err.Error()))
+}
+
+func (i *Instance) installHostBindings(rt *goja.Runtime) {
+	httpObj := rt.NewObject()
+	_ = httpObj.Set("fetch", func(call goja.FunctionCall) goja.Value {
+		if len(call.Arguments) == 0 {
+			panic(rt.NewTypeError("host.http.fetch requires a url or request object"))
+		}
+		resp, err := i.hostFetch(rt, call.Arguments[0])
+		if err != nil {
+			panic(rt.NewGoError(errors.New(RedactText(err.Error()))))
+		}
+		return resp
+	})
+
+	storageObj := rt.NewObject()
+	_ = storageObj.Set("get", func(key string) goja.Value {
+		if i.kv == nil || key == "" {
+			return goja.Null()
+		}
+		v, ok, err := i.kv.GetPluginKV(i.hookCtx(), i.manifest.ID, key)
+		if err != nil {
+			panic(rt.NewGoError(err))
+		}
+		if !ok {
+			return goja.Null()
+		}
+		return rt.ToValue(v)
+	})
+	_ = storageObj.Set("set", func(key, value string) {
+		if i.kv == nil {
+			panic(rt.NewGoError(errors.New("plugin storage unavailable")))
+		}
+		if err := i.kv.SetPluginKV(i.hookCtx(), i.manifest.ID, key, value, i.kvQuota); err != nil {
+			panic(rt.NewGoError(err))
+		}
+	})
+	_ = storageObj.Set("delete", func(key string) {
+		if i.kv == nil {
+			return
+		}
+		if err := i.kv.DeletePluginKV(i.hookCtx(), i.manifest.ID, key); err != nil {
+			panic(rt.NewGoError(err))
+		}
+	})
+
+	secretsObj := rt.NewObject()
+	requireSecretPerm := func() {
+		if !i.manifest.Permissions.Secrets {
+			panic(rt.NewGoError(errors.New("插件未声明 permissions.secrets 权限")))
+		}
+	}
+	_ = secretsObj.Set("get", func(key string) goja.Value {
+		requireSecretPerm()
+		v, ok, err := i.secrets.Get(key)
+		if err != nil {
+			panic(rt.NewGoError(err))
+		}
+		if !ok {
+			return goja.Null()
+		}
+		return rt.ToValue(v)
+	})
+	_ = secretsObj.Set("set", func(key, value string) {
+		requireSecretPerm()
+		if err := i.secrets.Set(key, value); err != nil {
+			panic(rt.NewGoError(err))
+		}
+	})
+	_ = secretsObj.Set("delete", func(key string) {
+		requireSecretPerm()
+		if err := i.secrets.Delete(key); err != nil {
+			panic(rt.NewGoError(err))
+		}
+	})
+
+	settingsObj := rt.NewObject()
+	_ = settingsObj.Set("get", func() map[string]string {
+		return i.settingsSnapshot()
+	})
+
+	logFn := func(level string) func(goja.FunctionCall) goja.Value {
+		return func(call goja.FunctionCall) goja.Value {
+			parts := make([]string, len(call.Arguments))
+			for idx, a := range call.Arguments {
+				parts[idx] = a.String()
+			}
+			i.logger(level, i.manifest.ID, RedactText(strings.Join(parts, " ")))
+			return goja.Undefined()
+		}
+	}
+	logObj := rt.NewObject()
+	_ = logObj.Set("info", logFn("info"))
+	_ = logObj.Set("warn", logFn("warn"))
+	_ = logObj.Set("error", logFn("error"))
+
+	hostObj := rt.NewObject()
+	_ = hostObj.Set("http", httpObj)
+	_ = hostObj.Set("storage", storageObj)
+	_ = hostObj.Set("secrets", secretsObj)
+	_ = hostObj.Set("settings", settingsObj)
+	_ = hostObj.Set("log", logObj)
+	_ = rt.Set("host", hostObj)
+
+	consoleObj := rt.NewObject()
+	_ = consoleObj.Set("log", logFn("info"))
+	_ = consoleObj.Set("info", logFn("info"))
+	_ = consoleObj.Set("warn", logFn("warn"))
+	_ = consoleObj.Set("error", logFn("error"))
+	_ = rt.Set("console", consoleObj)
+}
+
+func (i *Instance) hookCtx() context.Context {
+	if i.activeCtx != nil {
+		return i.activeCtx
+	}
+	return context.Background()
+}
+
+type fetchReqSpec struct {
+	URL          string            `json:"url"`
+	Method       string            `json:"method"`
+	Headers      map[string]string `json:"headers"`
+	Body         string            `json:"body"`
+	TimeoutMS    int               `json:"timeoutMs"`
+	ResponseType string            `json:"responseType"`
+}
+
+func (i *Instance) hostFetch(rt *goja.Runtime, arg goja.Value) (goja.Value, error) {
+	var spec fetchReqSpec
+	if s, ok := arg.Export().(string); ok {
+		spec.URL = s
+	} else {
+		if err := decodeExported(arg.Export(), &spec); err != nil {
+			return nil, fmt.Errorf("无效的 fetch 请求参数：%w", err)
+		}
+	}
+	if _, err := i.guard.ValidateURL(spec.URL); err != nil {
+		return nil, err
+	}
+	method := strings.ToUpper(strings.TrimSpace(spec.Method))
+	if method == "" {
+		method = http.MethodGet
+	}
+	if !allowedHTTPMethods[method] {
+		return nil, fmt.Errorf("不支持的 HTTP 方法 %q", method)
+	}
+	if len(spec.Body) > maxFetchReqBodyBytes {
+		return nil, fmt.Errorf("请求体大小超过上限（%d MiB）", maxFetchReqBodyBytes/(1024*1024))
+	}
+	timeout := defaultFetchTimeout
+	if spec.TimeoutMS > 0 {
+		timeout = min(time.Duration(spec.TimeoutMS)*time.Millisecond, maxFetchTimeout)
+	}
+	reqCtx, cancel := context.WithTimeout(i.hookCtx(), timeout)
+	defer cancel()
+
+	var bodyReader io.Reader
+	if spec.Body != "" {
+		bodyReader = strings.NewReader(spec.Body)
+	}
+	req, err := http.NewRequestWithContext(reqCtx, method, spec.URL, bodyReader)
+	if err != nil {
+		return nil, ErrInvalidURL
+	}
+	applySafeHeaders(req.Header, spec.Headers)
+
+	resp, err := i.fetchClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("请求 %s 失败：%s", RedactURL(spec.URL), RedactText(err.Error()))
+	}
+	defer resp.Body.Close()
+
+	rawBody, err := readBoundedAll(resp.Body, maxFetchRespBytes)
+	if err != nil {
+		return nil, fmt.Errorf("读取 %s 响应体超过上限（%d MiB）", RedactURL(spec.URL), maxFetchRespBytes/(1024*1024))
+	}
+	bodyText := string(rawBody)
+	if strings.EqualFold(spec.ResponseType, "base64") {
+		bodyText = base64.StdEncoding.EncodeToString(rawBody)
+	}
+	hdrMap := make(map[string]string, len(resp.Header))
+	for k, vals := range resp.Header {
+		hdrMap[strings.ToLower(k)] = strings.Join(vals, ", ")
+	}
+	finalURL := ""
+	if resp.Request != nil && resp.Request.URL != nil {
+		cp := *resp.Request.URL
+		cp.User = nil
+		finalURL = cp.String()
+	}
+	obj := rt.NewObject()
+	_ = obj.Set("ok", resp.StatusCode >= 200 && resp.StatusCode < 300)
+	_ = obj.Set("status", resp.StatusCode)
+	_ = obj.Set("statusText", resp.Status)
+	_ = obj.Set("url", finalURL)
+	_ = obj.Set("headers", hdrMap)
+	_ = obj.Set("body", bodyText)
+	_ = obj.Set("text", func() string { return bodyText })
+	_ = obj.Set("json", func() goja.Value {
+		var parsed any
+		if err := json.Unmarshal(rawBody, &parsed); err != nil {
+			panic(rt.NewGoError(fmt.Errorf("解析 JSON 响应失败：%w", err)))
+		}
+		return rt.ToValue(parsed)
+	})
+	return obj, nil
+}
+
+func applySafeHeaders(dst http.Header, raw map[string]string) {
+	for k, v := range raw {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "" || blockedReqHdrs[lk] || strings.ContainsAny(k+v, "\r\n") {
+			continue
+		}
+		dst.Set(k, v)
+	}
+}
+
+type rawTrackDTO struct {
+	ItemID       string  `json:"itemId"`
+	ID           string  `json:"id"`
+	Title        string  `json:"title"`
+	Artist       string  `json:"artist"`
+	Album        string  `json:"album"`
+	AlbumArtist  string  `json:"albumArtist"`
+	DurationMS   int64   `json:"durationMs"`
+	CoverURL     string  `json:"coverUrl"`
+	ReplayGainDB float64 `json:"replayGainDb"`
+	Extra        any     `json:"extra,omitempty"`
+}
+
+func (i *Instance) toDomainTracks(items []rawTrackDTO) []domain.Track {
+	out := make([]domain.Track, 0, len(items))
+	now := time.Now()
+	for _, it := range items {
+		itemID := strings.TrimSpace(it.ItemID)
+		if itemID == "" {
+			itemID = strings.TrimSpace(it.ID)
+		}
+		key, err := domain.FormatTrackKey(i.manifest.ID, itemID)
+		if err != nil {
+			continue
+		}
+		extra := "{}"
+		if it.Extra != nil {
+			if raw, merr := json.Marshal(it.Extra); merr == nil {
+				extra = string(raw)
+			}
+		}
+		title := strings.TrimSpace(it.Title)
+		if title == "" {
+			title = itemID
+		}
+		out = append(out, domain.Track{
+			Key:          key,
+			SourceID:     i.manifest.ID,
+			ItemID:       itemID,
+			Title:        title,
+			Artist:       strings.TrimSpace(it.Artist),
+			Album:        strings.TrimSpace(it.Album),
+			AlbumArtist:  strings.TrimSpace(it.AlbumArtist),
+			DurationMS:   max(it.DurationMS, 0),
+			ReplayGainDB: it.ReplayGainDB,
+			ExtraJSON:    extra,
+			Available:    true,
+			UpdatedAt:    now,
+		})
+	}
+	return out
+}
+
+func (i *Instance) toDomainCollections(items []domain.CatalogCollection) []domain.CatalogCollection {
+	out := make([]domain.CatalogCollection, 0, len(items))
+	for _, c := range items {
+		c.ID = strings.TrimSpace(c.ID)
+		if c.ID == "" {
+			continue
+		}
+		c.SourceID = i.manifest.ID
+		if !c.Kind.Valid() {
+			c.Kind = domain.CatalogPlaylist
+		}
+		c.Title = strings.TrimSpace(c.Title)
+		if c.Title == "" {
+			c.Title = c.ID
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// Browse calls the plugin's browse(cursor, section) hook.
+func (i *Instance) Browse(ctx context.Context, cursor, section string) (domain.BrowsePage, error) {
+	if !i.manifest.HasCapability(domain.CapBrowse) {
+		return domain.BrowsePage{}, fmt.Errorf("插件 %s 未声明 browse 能力", i.manifest.Name)
+	}
+	raw, err := i.callHook(ctx, "browse", cursor, section)
+	if err != nil {
+		return domain.BrowsePage{}, err
+	}
+	var dto struct {
+		Section     string                     `json:"section"`
+		Sections    []domain.CatalogSection    `json:"sections"`
+		Title       string                     `json:"title"`
+		Tracks      []rawTrackDTO              `json:"tracks"`
+		Collections []domain.CatalogCollection `json:"collections"`
+		NextCursor  string                     `json:"nextCursor"`
+		HasMore     bool                       `json:"hasMore"`
+	}
+	if raw != nil {
+		if err := decodeExported(raw, &dto); err != nil {
+			return domain.BrowsePage{}, fmt.Errorf("解析 browse 返回值失败：%w", err)
+		}
+	}
+	sec := dto.Section
+	if sec == "" {
+		sec = section
+	}
+	return domain.BrowsePage{
+		SourceID:    i.manifest.ID,
+		Section:     sec,
+		Sections:    dto.Sections,
+		Title:       strings.TrimSpace(dto.Title),
+		Tracks:      i.toDomainTracks(dto.Tracks),
+		Collections: i.toDomainCollections(dto.Collections),
+		NextCursor:  dto.NextCursor,
+		HasMore:     dto.HasMore || dto.NextCursor != "",
+	}, nil
+}
+
+// Search calls the plugin's search(query, kind, page) hook.
+func (i *Instance) Search(ctx context.Context, query string, kind domain.CatalogKind, page int) (source.SearchPage, error) {
+	if !i.manifest.HasCapability(domain.CapSearch) {
+		return source.SearchPage{}, fmt.Errorf("插件 %s 未声明 search 能力", i.manifest.Name)
+	}
+	if !kind.Valid() {
+		kind = domain.CatalogTrack
+	}
+	if page <= 0 {
+		page = 1
+	}
+	raw, err := i.callHook(ctx, "search", query, string(kind), page)
+	if err != nil {
+		return source.SearchPage{}, err
+	}
+	var dto struct {
+		Tracks      []rawTrackDTO              `json:"tracks"`
+		Collections []domain.CatalogCollection `json:"collections"`
+		HasMore     bool                       `json:"hasMore"`
+	}
+	if raw != nil {
+		if err := decodeExported(raw, &dto); err != nil {
+			return source.SearchPage{}, fmt.Errorf("解析 search 返回值失败：%w", err)
+		}
+	}
+	return source.SearchPage{
+		Tracks:      i.toDomainTracks(dto.Tracks),
+		Collections: i.toDomainCollections(dto.Collections),
+		HasMore:     dto.HasMore,
+	}, nil
+}
+
+// GetCollection calls the plugin's getCollection(kind, id, page) hook.
+func (i *Instance) GetCollection(ctx context.Context, kind domain.CatalogKind, id string, page int) (domain.CollectionPage, error) {
+	if page <= 0 {
+		page = 1
+	}
+	raw, err := i.callHook(ctx, "getCollection", string(kind), id, page)
+	if err != nil {
+		return domain.CollectionPage{}, err
+	}
+	var dto struct {
+		Collection domain.CatalogCollection `json:"collection"`
+		Title      string                   `json:"title"`
+		Subtitle   string                   `json:"subtitle"`
+		Tracks     []rawTrackDTO            `json:"tracks"`
+		HasMore    bool                     `json:"hasMore"`
+	}
+	if raw != nil {
+		if err := decodeExported(raw, &dto); err != nil {
+			return domain.CollectionPage{}, fmt.Errorf("解析 getCollection 返回值失败：%w", err)
+		}
+	}
+	col := dto.Collection
+	col.SourceID = i.manifest.ID
+	if col.ID == "" {
+		col.ID = id
+	}
+	if !col.Kind.Valid() {
+		col.Kind = kind
+	}
+	if col.Title == "" {
+		col.Title = dto.Title
+	}
+	if col.Subtitle == "" {
+		col.Subtitle = dto.Subtitle
+	}
+	return domain.CollectionPage{
+		Collection: col,
+		Tracks:     i.toDomainTracks(dto.Tracks),
+		Page:       page,
+		HasMore:    dto.HasMore,
+	}, nil
+}
+
+// OpenStream resolves candidate streams through resolveStream(itemId, quality), filters out unsupported codecs
+// (such as HE-AAC / Opus) with user-visible fallback notices, enforces NetGuard validation, and opens via cache.Manager.
+func (i *Instance) OpenStream(ctx context.Context, track domain.Track) (*source.StreamHandle, error) {
+	if !i.manifest.HasCapability(domain.CapStream) {
+		return nil, fmt.Errorf("插件 %s 未声明 stream 能力", i.manifest.Name)
+	}
+	if i.cacheMgr == nil {
+		return nil, errors.New("音频缓存管理器未初始化")
+	}
+	quality := i.settingsSnapshot()["quality"]
+	if quality == "" {
+		quality = "high"
+	}
+	raw, err := i.callHook(ctx, "resolveStream", track.ItemID, quality)
+	if err != nil {
+		return nil, err
+	}
+	candidates, err := decodeStreamCandidates(raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("插件 %s 未返回可用音频流", i.manifest.Name)
+	}
+
+	var skippedCodecs []string
+	var lastErr error
+	for _, cand := range candidates {
+		if strings.TrimSpace(cand.URL) == "" {
+			continue
+		}
+		if ok, reason := source.CodecSupported(cand.Format, cand.Codec, i.aacSupported); !ok {
+			skippedCodecs = appendUnique(skippedCodecs, reason)
+			continue
+		}
+		if _, verr := i.guard.ValidateURL(cand.URL); verr != nil {
+			lastErr = verr
+			continue
+		}
+		hdr := http.Header{}
+		applySafeHeaders(hdr, cand.Headers)
+		stream, oerr := i.cacheMgr.Open(ctx, cache.FetchRequest{
+			CacheKey:   streamCacheKey(i.manifest.ID, track.ItemID, cand),
+			URL:        cand.URL,
+			Headers:    hdr,
+			HTTPClient: i.streamClient,
+			MaxBytes:   cand.SizeBytes,
+		})
+		if oerr != nil {
+			lastErr = errors.New(RedactText(oerr.Error()))
+			continue
+		}
+		var notice string
+		if len(skippedCodecs) > 0 {
+			label := cand.Format
+			if label == "" {
+				label = cand.Quality
+			}
+			if label == "" {
+				label = "备用流"
+			}
+			notice = fmt.Sprintf("已跳过暂不支持的编码（%s），自动回退至 %s", strings.Join(skippedCodecs, " / "), label)
+			if i.onNotice != nil {
+				i.onNotice(notice)
+			}
+		}
+		return &source.StreamHandle{
+			Reader:        stream,
+			Closer:        stream,
+			BufferedRatio: stream.BufferedRatio,
+			FormatHint:    strings.ToLower(strings.TrimPrefix(cand.Format, ".")),
+			ContentSize:   stream.TotalSize(),
+			Notice:        notice,
+		}, nil
+	}
+	if lastErr != nil && len(skippedCodecs) > 0 {
+		return nil, fmt.Errorf("已跳过不支持编码（%s），且备用音频流打开失败：%w", strings.Join(skippedCodecs, " / "), lastErr)
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	if len(skippedCodecs) > 0 {
+		return nil, fmt.Errorf("该曲目仅提供暂不支持的音频编码（%s）", strings.Join(skippedCodecs, " / "))
+	}
+	return nil, fmt.Errorf("插件 %s 未返回有效音频流地址", i.manifest.Name)
+}
+
+func decodeStreamCandidates(raw any) ([]domain.StreamCandidate, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	switch raw.(type) {
+	case []any:
+		var list []domain.StreamCandidate
+		if err := decodeExported(raw, &list); err != nil {
+			return nil, fmt.Errorf("解析音频流候选列表失败：%w", err)
+		}
+		return list, nil
+	default:
+		var wrap struct {
+			Streams []domain.StreamCandidate `json:"streams"`
+			URL     string                   `json:"url"`
+		}
+		if err := decodeExported(raw, &wrap); err != nil {
+			return nil, fmt.Errorf("解析音频流结果失败：%w", err)
+		}
+		if len(wrap.Streams) > 0 {
+			return wrap.Streams, nil
+		}
+		if wrap.URL != "" {
+			var single domain.StreamCandidate
+			if err := decodeExported(raw, &single); err != nil {
+				return nil, fmt.Errorf("解析音频流对象失败：%w", err)
+			}
+			return []domain.StreamCandidate{single}, nil
+		}
+		return nil, nil
+	}
+}
+
+func streamCacheKey(pluginID, itemID string, c domain.StreamCandidate) string {
+	q := strings.ToLower(strings.TrimSpace(c.Quality))
+	f := strings.ToLower(strings.TrimSpace(c.Format))
+	if q != "" || f != "" {
+		return fmt.Sprintf("plugin:%s:%s:%s:%s", pluginID, itemID, q, f)
+	}
+	u, err := url.Parse(c.URL)
+	base := c.URL
+	if err == nil {
+		base = u.Scheme + "://" + u.Host + u.Path
+	}
+	sum := sha256.Sum256([]byte(base))
+	return fmt.Sprintf("plugin:%s:%s:%s", pluginID, itemID, hex.EncodeToString(sum[:8]))
+}
+
+// ResolveLyrics calls resolveLyrics(track).
+func (i *Instance) ResolveLyrics(ctx context.Context, track domain.Track) (*source.LyricPayload, error) {
+	if !i.manifest.HasCapability(domain.CapLyrics) {
+		return nil, nil
+	}
+	arg := map[string]any{
+		"key":        string(track.Key),
+		"sourceId":   track.SourceID,
+		"itemId":     track.ItemID,
+		"title":      track.Title,
+		"artist":     track.Artist,
+		"album":      track.Album,
+		"durationMs": track.DurationMS,
+	}
+	raw, err := i.callHook(ctx, "resolveLyrics", arg)
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	var dto struct {
+		Title          string             `json:"title"`
+		Artist         string             `json:"artist"`
+		Format         domain.LyricFormat `json:"format"`
+		LRC            string             `json:"lrc"`
+		TranslationLRC string             `json:"tlyric"`
+		Lines          []domain.LyricLine `json:"lines"`
+	}
+	if err := decodeExported(raw, &dto); err != nil {
+		return nil, fmt.Errorf("解析歌词结果失败：%w", err)
+	}
+	if strings.TrimSpace(dto.LRC) == "" && len(dto.Lines) == 0 {
+		return nil, nil
+	}
+	return &source.LyricPayload{
+		SourceID:       i.manifest.ID,
+		SourceName:     i.manifest.Name,
+		Title:          dto.Title,
+		Artist:         dto.Artist,
+		Format:         dto.Format,
+		RawLRC:         dto.LRC,
+		TranslationLRC: dto.TranslationLRC,
+		Lines:          dto.Lines,
+	}, nil
+}
+
+// SearchLyrics calls optional searchLyrics(query).
+func (i *Instance) SearchLyrics(ctx context.Context, query string) ([]domain.LyricSearchResult, error) {
+	if !i.manifest.HasCapability(domain.CapLyrics) {
+		return nil, nil
+	}
+	raw, err := i.callHook(ctx, "searchLyrics", query)
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	var list []domain.LyricSearchResult
+	if err := decodeExported(raw, &list); err != nil {
+		return nil, fmt.Errorf("解析歌词搜索结果失败：%w", err)
+	}
+	for idx := range list {
+		list[idx].SourceID = i.manifest.ID
+	}
+	return list, nil
+}
+
+// AuthStart initiates a plugin-defined QR or device-code login session and generates a native QR matrix when applicable.
+func (i *Instance) AuthStart(ctx context.Context) (domain.PluginAuthSession, error) {
+	if !i.manifest.HasCapability(domain.CapAuth) {
+		return domain.PluginAuthSession{}, fmt.Errorf("插件 %s 未声明 auth 登录能力", i.manifest.Name)
+	}
+	raw, err := i.callHook(ctx, "authStart")
+	if err != nil {
+		return domain.PluginAuthSession{}, err
+	}
+	var dto struct {
+		SessionID       string `json:"sessionId"`
+		QRText          string `json:"qrText"`
+		VerificationURL string `json:"verificationUrl"`
+		UserCode        string `json:"userCode"`
+		Message         string `json:"message"`
+		IntervalSec     int    `json:"intervalSec"`
+		ExpiresInSec    int64  `json:"expiresInSec"`
+	}
+	if err := decodeExported(raw, &dto); err != nil {
+		return domain.PluginAuthSession{}, fmt.Errorf("解析 authStart 返回值失败：%w", err)
+	}
+	if strings.TrimSpace(dto.SessionID) == "" {
+		return domain.PluginAuthSession{}, errors.New("authStart 缺少 sessionId")
+	}
+	interval := dto.IntervalSec
+	if interval < 1 {
+		interval = 2
+	} else if interval > 30 {
+		interval = 30
+	}
+	qrContent := strings.TrimSpace(dto.QRText)
+	if qrContent == "" {
+		qrContent = strings.TrimSpace(dto.VerificationURL)
+	}
+	var matrix [][]bool
+	if qrContent != "" && len(qrContent) <= 1024 {
+		if code, qerr := qrcode.New(qrContent, qrcode.Medium); qerr == nil {
+			code.DisableBorder = false
+			matrix = code.Bitmap()
+		}
+	}
+	var expiresAt int64
+	if dto.ExpiresInSec > 0 {
+		expiresAt = time.Now().Add(time.Duration(dto.ExpiresInSec) * time.Second).Unix()
+	}
+	return domain.PluginAuthSession{
+		PluginID:        i.manifest.ID,
+		SessionID:       strings.TrimSpace(dto.SessionID),
+		Status:          domain.AuthPending,
+		QRText:          qrContent,
+		QRMatrix:        matrix,
+		VerificationURL: strings.TrimSpace(dto.VerificationURL),
+		UserCode:        strings.TrimSpace(dto.UserCode),
+		Message:         strings.TrimSpace(dto.Message),
+		IntervalSec:     interval,
+		ExpiresAtUnix:   expiresAt,
+	}, nil
+}
+
+// AuthPoll checks the status of an ongoing QR / device-code login session.
+func (i *Instance) AuthPoll(ctx context.Context, sessionID string) (domain.PluginAuthSession, error) {
+	if !i.manifest.HasCapability(domain.CapAuth) {
+		return domain.PluginAuthSession{}, fmt.Errorf("插件 %s 未声明 auth 登录能力", i.manifest.Name)
+	}
+	raw, err := i.callHook(ctx, "authPoll", sessionID)
+	if err != nil {
+		return domain.PluginAuthSession{}, err
+	}
+	var dto struct {
+		Status       string `json:"status"`
+		Message      string `json:"message"`
+		AccountLabel string `json:"accountLabel"`
+	}
+	if err := decodeExported(raw, &dto); err != nil {
+		return domain.PluginAuthSession{}, fmt.Errorf("解析 authPoll 返回值失败：%w", err)
+	}
+	status := domain.PluginAuthStatus(strings.ToLower(strings.TrimSpace(dto.Status)))
+	switch status {
+	case domain.AuthPending, domain.AuthAuthorized, domain.AuthExpired, domain.AuthDenied, domain.AuthError:
+	default:
+		status = domain.AuthPending
+	}
+	return domain.PluginAuthSession{
+		PluginID:     i.manifest.ID,
+		SessionID:    sessionID,
+		Status:       status,
+		Message:      strings.TrimSpace(dto.Message),
+		AccountLabel: strings.TrimSpace(dto.AccountLabel),
+	}, nil
+}
+
+// AuthLogout asks the plugin to clear its authenticated state.
+func (i *Instance) AuthLogout(ctx context.Context) error {
+	if !i.manifest.HasCapability(domain.CapAuth) {
+		return nil
+	}
+	_, err := i.callHook(ctx, "authLogout")
+	return err
+}
+
+func decodeExported(val any, dst any) error {
+	raw, err := json.Marshal(val)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, dst)
+}
+
+func appendUnique(list []string, item string) []string {
+	for _, s := range list {
+		if s == item {
+			return list
+		}
+	}
+	return append(list, item)
+}

@@ -1,0 +1,344 @@
+package domain
+
+import (
+	"maps"
+	"slices"
+)
+
+const (
+	// PluginSchemaVersion is the current MusicForEV independent plugin manifest version.
+	PluginSchemaVersion = 1
+	// DefaultPluginKVQuotaBytes bounds each plugin's persistent non-secret KV storage (1 MiB).
+	DefaultPluginKVQuotaBytes = 1024 * 1024
+)
+
+// PluginCapability identifies an optional protocol contract exported by a plugin module.
+type PluginCapability string
+
+const (
+	CapBrowse PluginCapability = "browse"
+	CapSearch PluginCapability = "search"
+	CapStream PluginCapability = "stream"
+	CapLyrics PluginCapability = "lyrics"
+	CapAuth   PluginCapability = "auth"
+)
+
+// Valid reports whether c is a recognized MusicForEV v1 plugin capability.
+func (c PluginCapability) Valid() bool {
+	switch c {
+	case CapBrowse, CapSearch, CapStream, CapLyrics, CapAuth:
+		return true
+	default:
+		return false
+	}
+}
+
+// PluginPermissions declares the minimum host capabilities requested by a plugin manifest.
+type PluginPermissions struct {
+	Network      []string `json:"network,omitempty"`
+	LocalNetwork bool     `json:"localNetwork,omitempty"`
+	Secrets      bool     `json:"secrets,omitempty"`
+}
+
+// Clone returns a copy with detached Network slice storage.
+func (p PluginPermissions) Clone() PluginPermissions {
+	out := p
+	out.Network = slices.Clone(p.Network)
+	return out
+}
+
+// PluginSettingType classifies schema-driven plugin configuration fields.
+type PluginSettingType string
+
+const (
+	SettingText   PluginSettingType = "text"
+	SettingSecret PluginSettingType = "secret"
+	SettingSelect PluginSettingType = "select"
+	SettingNumber PluginSettingType = "number"
+	SettingBool   PluginSettingType = "bool"
+)
+
+// Valid reports whether t is a supported manifest setting field type.
+func (t PluginSettingType) Valid() bool {
+	switch t {
+	case SettingText, SettingSecret, SettingSelect, SettingNumber, SettingBool:
+		return true
+	default:
+		return false
+	}
+}
+
+// PluginSettingField describes one entry in the auto-generated plugin settings form.
+type PluginSettingField struct {
+	Key         string            `json:"key"`
+	Label       string            `json:"label"`
+	Type        PluginSettingType `json:"type"`
+	Description string            `json:"description,omitempty"`
+	Placeholder string            `json:"placeholder,omitempty"`
+	Default     string            `json:"default,omitempty"`
+	Required    bool              `json:"required,omitempty"`
+	Options     []string          `json:"options,omitempty"`
+}
+
+// Clone detaches Options storage.
+func (f PluginSettingField) Clone() PluginSettingField {
+	out := f
+	out.Options = slices.Clone(f.Options)
+	return out
+}
+
+// PluginManifest mirrors a validated plugin.json v1 descriptor.
+type PluginManifest struct {
+	SchemaVersion int                  `json:"schemaVersion"`
+	ID            string               `json:"id"`
+	Name          string               `json:"name"`
+	Version       string               `json:"version"`
+	MinAppVersion string               `json:"minAppVersion,omitempty"`
+	Description   string               `json:"description,omitempty"`
+	Author        string               `json:"author,omitempty"`
+	Main          string               `json:"main"`
+	Icon          string               `json:"icon,omitempty"`
+	Capabilities  []PluginCapability   `json:"capabilities"`
+	Permissions   PluginPermissions    `json:"permissions"`
+	Settings      []PluginSettingField `json:"settings,omitempty"`
+}
+
+// HasCapability reports whether cap is declared in the manifest.
+func (m PluginManifest) HasCapability(cap PluginCapability) bool {
+	return slices.Contains(m.Capabilities, cap)
+}
+
+// Clone returns a deep copy safe for immutable snapshot exposure.
+func (m PluginManifest) Clone() PluginManifest {
+	out := m
+	out.Capabilities = slices.Clone(m.Capabilities)
+	out.Permissions = m.Permissions.Clone()
+	if len(m.Settings) > 0 {
+		out.Settings = make([]PluginSettingField, len(m.Settings))
+		for i, f := range m.Settings {
+			out.Settings[i] = f.Clone()
+		}
+	}
+	return out
+}
+
+// PluginAuthStatus captures the lifecycle state of an optional QR / device-code login flow.
+type PluginAuthStatus string
+
+const (
+	AuthIdle       PluginAuthStatus = ""
+	AuthPending    PluginAuthStatus = "pending"
+	AuthAuthorized PluginAuthStatus = "authorized"
+	AuthExpired    PluginAuthStatus = "expired"
+	AuthDenied     PluginAuthStatus = "denied"
+	AuthError      PluginAuthStatus = "error"
+)
+
+// PluginAuthSession describes the active interactive login state rendered in the plugin management panel.
+type PluginAuthSession struct {
+	PluginID        string
+	SessionID       string
+	Status          PluginAuthStatus
+	QRText          string
+	QRMatrix        [][]bool
+	VerificationURL string
+	UserCode        string
+	Message         string
+	AccountLabel    string
+	IntervalSec     int
+	ExpiresAtUnix   int64
+}
+
+// Clone detaches the rendered QR matrix rows.
+func (a PluginAuthSession) Clone() PluginAuthSession {
+	out := a
+	if len(a.QRMatrix) > 0 {
+		out.QRMatrix = make([][]bool, len(a.QRMatrix))
+		for i, row := range a.QRMatrix {
+			out.QRMatrix[i] = slices.Clone(row)
+		}
+	}
+	return out
+}
+
+// PluginInfo summarizes an installed plugin for display and dynamic configuration in internal/ui.
+// Sensitive secret values are intentionally never copied into PluginInfo; only SecretSet presence flags are exposed.
+type PluginInfo struct {
+	Manifest   PluginManifest
+	Enabled    bool
+	Loaded     bool
+	Dir        string
+	LastError  string
+	Settings   map[string]string
+	SecretSet  map[string]bool
+	Auth       PluginAuthSession
+	GainDB     float64
+	LocalHosts []string
+}
+
+// Clone returns a deep copy safe for frame rendering.
+func (p PluginInfo) Clone() PluginInfo {
+	out := p
+	out.Manifest = p.Manifest.Clone()
+	if p.Settings != nil {
+		out.Settings = maps.Clone(p.Settings)
+	}
+	if p.SecretSet != nil {
+		out.SecretSet = maps.Clone(p.SecretSet)
+	}
+	out.Auth = p.Auth.Clone()
+	out.LocalHosts = slices.Clone(p.LocalHosts)
+	return out
+}
+
+// PluginImportPreview presents validated manifest metadata and requested permissions for explicit user approval.
+type PluginImportPreview struct {
+	SourcePath      string
+	IsZip           bool
+	FileCount       int
+	TotalBytes      int64
+	Replacing       bool
+	ExistingVersion string
+	Manifest        PluginManifest
+	Warnings        []string
+}
+
+// Clone detaches manifest and warnings slices.
+func (p *PluginImportPreview) Clone() *PluginImportPreview {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	cp.Manifest = p.Manifest.Clone()
+	cp.Warnings = slices.Clone(p.Warnings)
+	return &cp
+}
+
+// CatalogKind identifies the entity type searched or opened in Discover / Search.
+type CatalogKind string
+
+const (
+	CatalogTrack    CatalogKind = "track"
+	CatalogAlbum    CatalogKind = "album"
+	CatalogPlaylist CatalogKind = "playlist"
+	CatalogArtist   CatalogKind = "artist"
+)
+
+// Valid reports whether k is a supported catalog entity kind.
+func (k CatalogKind) Valid() bool {
+	switch k {
+	case CatalogTrack, CatalogAlbum, CatalogPlaylist, CatalogArtist:
+		return true
+	default:
+		return false
+	}
+}
+
+// CatalogSection describes a selectable feed tab exported by a plugin's browse() hook.
+type CatalogSection struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+// CatalogCollection summarizes an online album, playlist, or artist shelf card.
+type CatalogCollection struct {
+	SourceID    string      `json:"sourceId"`
+	ID          string      `json:"id"`
+	Kind        CatalogKind `json:"kind"`
+	Title       string      `json:"title"`
+	Subtitle    string      `json:"subtitle,omitempty"`
+	Description string      `json:"description,omitempty"`
+	CoverURL    string      `json:"coverUrl,omitempty"`
+	TrackCount  int         `json:"trackCount,omitempty"`
+}
+
+// BrowsePage holds one page returned from a plugin's browse(cursor, section) hook.
+type BrowsePage struct {
+	SourceID    string
+	Section     string
+	Sections    []CatalogSection
+	Title       string
+	Tracks      []Track
+	Collections []CatalogCollection
+	NextCursor  string
+	HasMore     bool
+}
+
+// Clone detaches slices for snapshot immutability.
+func (b BrowsePage) Clone() BrowsePage {
+	out := b
+	out.Sections = slices.Clone(b.Sections)
+	out.Tracks = slices.Clone(b.Tracks)
+	out.Collections = slices.Clone(b.Collections)
+	return out
+}
+
+// CollectionPage holds the detail view returned from getCollection(kind, id, page).
+type CollectionPage struct {
+	Collection CatalogCollection
+	Tracks     []Track
+	Page       int
+	HasMore    bool
+}
+
+// Clone detaches slice storage.
+func (c *CollectionPage) Clone() *CollectionPage {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	cp.Tracks = slices.Clone(c.Tracks)
+	return &cp
+}
+
+// SearchState captures the active Discover/Search tab query and results.
+type SearchState struct {
+	Query       string
+	SourceID    string // "" queries local library + all enabled search plugins
+	Kind        CatalogKind
+	Page        int
+	Busy        bool
+	Error       string
+	Tracks      []Track
+	Collections []CatalogCollection
+	HasMore     bool
+}
+
+// Clone detaches result slices.
+func (s SearchState) Clone() SearchState {
+	out := s
+	out.Tracks = slices.Clone(s.Tracks)
+	out.Collections = slices.Clone(s.Collections)
+	return out
+}
+
+// DiscoverState captures the active online Discover browsing view.
+type DiscoverState struct {
+	SourceID   string
+	Section    string
+	Busy       bool
+	Error      string
+	Page       BrowsePage
+	Collection *CollectionPage
+}
+
+// Clone detaches nested page and active collection pointers.
+func (d DiscoverState) Clone() DiscoverState {
+	out := d
+	out.Page = d.Page.Clone()
+	out.Collection = d.Collection.Clone()
+	return out
+}
+
+// StreamCandidate represents one candidate audio stream returned by resolveStream(itemId, quality).
+type StreamCandidate struct {
+	URL        string            `json:"url"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	Format     string            `json:"format,omitempty"`
+	Codec      string            `json:"codec,omitempty"`
+	Quality    string            `json:"quality,omitempty"`
+	Bitrate    int               `json:"bitrate,omitempty"`
+	TTLSec     int64             `json:"ttlSec,omitempty"`
+	ReplayGain float64           `json:"replayGainDb,omitempty"`
+	SizeBytes  int64             `json:"sizeBytes,omitempty"`
+}

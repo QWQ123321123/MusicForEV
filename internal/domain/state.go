@@ -47,10 +47,17 @@ type Snapshot struct {
 	Storage        StorageInfo
 	Wallpapers     []WallpaperItem
 	WallpaperBusy  bool
-	LibraryTracks  []Track
-	LibraryBusy    bool
-	Playback       PlaybackSnapshot
-	Cache          CacheStats
+	LibraryTracks    []Track
+	LibraryBusy      bool
+	Playback         PlaybackSnapshot
+	Cache            CacheStats
+	Plugins          []PluginInfo
+	SelectedPluginID string
+	ImportPreview    *PluginImportPreview
+	Discover         DiscoverState
+	Search           SearchState
+	CurrentLyrics    *LyricDocument
+	LyricsBusy       bool
 }
 
 // ActionKind enumerates discrete UI-to-controller commands.
@@ -105,6 +112,36 @@ const (
 	ActionResetCacheDir        ActionKind = "reset_cache_dir"
 	ActionSetCacheMaxBytes     ActionKind = "set_cache_max_bytes"
 	ActionClearAudioCache      ActionKind = "clear_audio_cache"
+	ActionSelectPlugin         ActionKind = "select_plugin"
+	ActionImportPluginFolder   ActionKind = "import_plugin_folder"
+	ActionImportPluginZip      ActionKind = "import_plugin_zip"
+	ActionConfirmPluginImport  ActionKind = "confirm_plugin_import"
+	ActionCancelPluginImport   ActionKind = "cancel_plugin_import"
+	ActionSetPluginEnabled     ActionKind = "set_plugin_enabled"
+	ActionReloadPlugin         ActionKind = "reload_plugin"
+	ActionReloadAllPlugins     ActionKind = "reload_all_plugins"
+	ActionUninstallPlugin      ActionKind = "uninstall_plugin"
+	ActionOpenPluginsDir       ActionKind = "open_plugins_dir"
+	ActionSavePluginConfig     ActionKind = "save_plugin_config"
+	ActionClearPluginSecret    ActionKind = "clear_plugin_secret"
+	ActionSetPluginGainDB      ActionKind = "set_plugin_gain_db"
+	ActionGrantLocalNetwork    ActionKind = "grant_local_network"
+	ActionRevokeLocalNetwork   ActionKind = "revoke_local_network"
+	ActionStartPluginAuth      ActionKind = "start_plugin_auth"
+	ActionCancelPluginAuth     ActionKind = "cancel_plugin_auth"
+	ActionLogoutPluginAuth     ActionKind = "logout_plugin_auth"
+	ActionOpenExternalURL      ActionKind = "open_external_url"
+	ActionMoveLyricsSource     ActionKind = "move_lyrics_source"
+	ActionSelectDiscoverSource ActionKind = "select_discover_source"
+	ActionSelectDiscoverTab    ActionKind = "select_discover_tab"
+	ActionLoadMoreDiscover     ActionKind = "load_more_discover"
+	ActionOpenCollection       ActionKind = "open_collection"
+	ActionCloseCollection      ActionKind = "close_collection"
+	ActionPlayTrackList        ActionKind = "play_track_list"
+	ActionRunSearch            ActionKind = "run_search"
+	ActionSetSearchSource      ActionKind = "set_search_source"
+	ActionSetSearchKind        ActionKind = "set_search_kind"
+	ActionRefreshLyrics        ActionKind = "refresh_lyrics"
 	ActionDismissNotice        ActionKind = "dismiss_notice"
 )
 
@@ -118,6 +155,12 @@ type Action struct {
 	WallpaperFit  WallpaperFit
 	TrackKey      TrackKey
 	Track         *Track
+	Tracks        []Track
+	CatalogKind   CatalogKind
+	Collection    *CatalogCollection
+	PluginID      string
+	SettingsMap   map[string]string
+	SecretMap     map[string]string
 	Index         int
 	Int64Value    int64
 	StringValue   string

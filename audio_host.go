@@ -67,12 +67,14 @@ type audioHost struct {
 	scanCancel context.CancelFunc
 
 	// Cover map and nowPlaying diff state are read/written exclusively on the UI main thread.
-	covers        map[string]*cachedCover
-	coverOrder    []string
-	coverInFlight map[string]bool
-	lastNP        nowPlayingState
-	offNowPlaying func()
-	closed        bool
+	covers         map[string]*cachedCover
+	coverOrder     []string
+	coverInFlight  map[string]bool
+	lastNP         nowPlayingState
+	lastTrackKey   domain.TrackKey
+	onTrackChanged func(*domain.Track)
+	offNowPlaying  func()
+	closed         bool
 }
 
 func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths store.Paths, settings domain.AppSettings, cacheMgr *cache.Manager) *audioHost {
@@ -110,6 +112,21 @@ func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths
 					h.prefetchCoverRefs([]string{pb.Current.CoverRef})
 				}
 				h.syncNowPlaying(pb)
+				var curKey domain.TrackKey
+				if pb.Current != nil {
+					curKey = pb.Current.Key
+				}
+				if curKey != h.lastTrackKey {
+					h.lastTrackKey = curKey
+					if h.onTrackChanged != nil {
+						var cp *domain.Track
+						if pb.Current != nil {
+							t := *pb.Current
+							cp = &t
+						}
+						h.onTrackChanged(cp)
+					}
+				}
 			})
 		},
 		OnError: func(msg string) {
@@ -160,6 +177,39 @@ func (h *audioHost) RestoreInitialState(tracks []domain.Track, byKey map[domain.
 		h.prefetchCoverRefs([]string{pb.Current.CoverRef})
 	}
 	h.syncNowPlaying(pb)
+	if pb.Current != nil {
+		h.lastTrackKey = pb.Current.Key
+		if h.onTrackChanged != nil {
+			cp := *pb.Current
+			h.onTrackChanged(&cp)
+		}
+	}
+}
+
+// SetPluginGains refreshes per-source loudness offsets on the live player engine.
+func (h *audioHost) SetPluginGains(gains map[string]float64) {
+	if h != nil && h.engine != nil {
+		h.engine.SetPluginGains(gains)
+	}
+}
+
+func (h *audioHost) cacheRemoteTracksAsync(tracks []domain.Track) {
+	remote := make([]domain.Track, 0, len(tracks))
+	for _, tr := range tracks {
+		if tr.SourceID != "" && tr.SourceID != source.LocalSourceID {
+			remote = append(remote, tr)
+		}
+	}
+	if len(remote) == 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := h.st.UpsertCachedTracks(ctx, remote); err != nil {
+			log.Printf("cache audition tracks: %v", err)
+		}
+	}()
 }
 
 // Cover performs a pure main-thread lookup for a previously prefetched album cover bitmap.
@@ -191,14 +241,21 @@ func (h *audioHost) HandlePlaybackAction(action domain.Action) {
 		if action.Index >= 0 && action.Index < len(tracks) {
 			h.engine.PlayTracks(tracks, action.Index)
 		}
+	case domain.ActionPlayTrackList:
+		if len(action.Tracks) > 0 {
+			h.cacheRemoteTracksAsync(action.Tracks)
+			h.engine.PlayTracks(action.Tracks, action.Index)
+		}
 	case domain.ActionPlayQueueIndex:
 		h.engine.PlayQueueIndex(action.Index)
 	case domain.ActionPlayNext:
 		if action.Track != nil {
+			h.cacheRemoteTracksAsync([]domain.Track{*action.Track})
 			h.engine.PlayNext(*action.Track)
 		}
 	case domain.ActionEnqueueTrack:
 		if action.Track != nil {
+			h.cacheRemoteTracksAsync([]domain.Track{*action.Track})
 			h.engine.Enqueue(*action.Track)
 		}
 	case domain.ActionRemoveQueueIndex:

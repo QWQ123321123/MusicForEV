@@ -623,3 +623,132 @@ func TestShellTransportButtonAnimationsSettleCleanly(t *testing.T) {
 		}
 	}
 }
+
+func TestShellPluginsDiscoverAndSearchFlow(t *testing.T) {
+	mockManifest := domain.PluginManifest{
+		SchemaVersion: 1,
+		ID:            "mock-catalog",
+		Name:          "Mock Catalog",
+		Version:       "1.0.0",
+		Main:          "index.js",
+		Capabilities:  []domain.PluginCapability{domain.CapBrowse, domain.CapSearch, domain.CapStream, domain.CapLyrics, domain.CapAuth},
+		Permissions:   domain.PluginPermissions{Network: []string{"api.example.com"}, LocalNetwork: true, Secrets: true},
+		Settings: []domain.PluginSettingField{
+			{Key: "endpoint", Label: "接口地址", Type: domain.SettingText, Default: "http://127.0.0.1:8787"},
+			{Key: "apiKey", Label: "访问密钥", Type: domain.SettingSecret},
+			{Key: "quality", Label: "偏好音质", Type: domain.SettingSelect, Default: "high", Options: []string{"lossless", "high"}},
+		},
+	}
+	sample := domain.Track{Key: "mock-catalog:1", SourceID: "mock-catalog", ItemID: "1", Title: "Washi Morning", Artist: "Paper Atelier", DurationMS: 184000, Available: true}
+	var actions []domain.Action
+	state, shell, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:          domain.NavPlugins,
+		Settings:         domain.DefaultSettings(),
+		SelectedPluginID: "mock-catalog",
+		ImportPreview: &domain.PluginImportPreview{
+			SourcePath: `D:\mock.zip`,
+			IsZip:      true,
+			FileCount:  2,
+			TotalBytes: 2048,
+			Manifest:   mockManifest,
+		},
+		Plugins: []domain.PluginInfo{
+			{
+				Manifest:   mockManifest,
+				Enabled:    true,
+				Loaded:     true,
+				Settings:   map[string]string{"endpoint": "http://127.0.0.1:8787", "quality": "high"},
+				SecretSet:  map[string]bool{"apiKey": true},
+				LocalHosts: []string{"127.0.0.1:8787"},
+				Auth: domain.PluginAuthSession{
+					PluginID: "mock-catalog",
+					Status:   domain.AuthPending,
+					UserCode: "EV-2048",
+					QRMatrix: [][]bool{{true, false, true}, {false, true, false}, {true, false, true}},
+				},
+			},
+		},
+		Discover: domain.DiscoverState{
+			SourceID: "mock-catalog",
+			Section:  "featured",
+			Page: domain.BrowsePage{
+				SourceID:    "mock-catalog",
+				Section:     "featured",
+				Sections:    []domain.CatalogSection{{ID: "featured", Title: "编辑精选"}},
+				Tracks:      []domain.Track{sample},
+				Collections: []domain.CatalogCollection{{SourceID: "mock-catalog", ID: "alb1", Kind: domain.CatalogAlbum, Title: "Quiet Rooms"}},
+			},
+		},
+		Search: domain.SearchState{
+			Query:  "Washi",
+			Kind:   domain.CatalogTrack,
+			Tracks: []domain.Track{sample},
+		},
+	}, nil, func(a domain.Action) {
+		actions = append(actions, a)
+	})
+	tt.SetSize(1120, 1800)
+	settleTransitions(tt)
+
+	if !tt.HasText("权限预览 · 待确认安装") || !tt.HasText("EV-2048") || !tt.HasText("127.0.0.1:8787") {
+		t.Fatalf("missing expected plugin preview/auth/grant content: %q", tt.Texts())
+	}
+	if err := tt.Click("确认安装并启用"); err != nil {
+		t.Fatalf("confirm import failed: %v", err)
+	}
+	state.ImportPreview = nil
+	shell.pluginDraftSecs[1] = "new-secret"
+	shell.localHostDraft = "192.168.1.9:4533"
+	tt.Frame()
+	if err := tt.Click("保存配置"); err != nil {
+		t.Fatalf("save plugin config failed: %v", err)
+	}
+	if shell.pluginDraftSecs[1] != "" {
+		t.Fatal("expected secret input draft to be cleared right after dispatch")
+	}
+	if err := tt.Click("授权地址"); err != nil {
+		t.Fatalf("grant local network failed: %v", err)
+	}
+
+	if err := tt.Click("发现"); err != nil {
+		t.Fatalf("navigate discover failed: %v", err)
+	}
+	settleTransitions(tt)
+	if err := tt.Click("试听 Washi Morning"); err != nil {
+		t.Fatalf("discover play click failed: %v", err)
+	}
+	if err := tt.Click("打开合集 Quiet Rooms"); err != nil {
+		t.Fatalf("open collection click failed: %v", err)
+	}
+
+	if err := tt.Click("搜索"); err != nil {
+		t.Fatalf("navigate search failed: %v", err)
+	}
+	settleTransitions(tt)
+	if !tt.HasText("Washi Morning") {
+		t.Fatalf("expected search result rendered: %q", tt.Texts())
+	}
+
+	var savedAction *domain.Action
+	seen := map[domain.ActionKind]bool{}
+	for i := range actions {
+		seen[actions[i].Kind] = true
+		if actions[i].Kind == domain.ActionSavePluginConfig {
+			savedAction = &actions[i]
+		}
+	}
+	if savedAction == nil || savedAction.SecretMap["apiKey"] != "new-secret" || savedAction.SettingsMap["apiKey"] != "" {
+		t.Fatalf("secret must be isolated in SecretMap: %+v", savedAction)
+	}
+	for _, want := range []domain.ActionKind{
+		domain.ActionConfirmPluginImport,
+		domain.ActionSavePluginConfig,
+		domain.ActionGrantLocalNetwork,
+		domain.ActionPlayTrackList,
+		domain.ActionOpenCollection,
+	} {
+		if !seen[want] {
+			t.Fatalf("missing dispatched action %q in %+v", want, actions)
+		}
+	}
+}

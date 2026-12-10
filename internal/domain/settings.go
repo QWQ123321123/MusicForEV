@@ -54,6 +54,7 @@ type AppSettings struct {
 	CrossfadeSec           float64             `json:"crossfade_sec"`
 	PlaybackSpeed          float64             `json:"playback_speed"`
 	PreservesPitch         bool                `json:"preserves_pitch"`
+	EnabledPlugins         map[string]bool     `json:"enabled_plugins,omitempty"`
 	PluginGainDB           map[string]float64  `json:"plugin_gain_db,omitempty"`
 	LyricsSourcePriority   []string            `json:"lyrics_source_priority,omitempty"`
 	LocalNetworkGrants     map[string][]string `json:"local_network_grants,omitempty"`
@@ -78,6 +79,7 @@ func DefaultSettings() AppSettings {
 		CrossfadeSec:           2.5,
 		PlaybackSpeed:          1.0,
 		PreservesPitch:         true,
+		EnabledPlugins:         map[string]bool{},
 		PluginGainDB:           map[string]float64{},
 		LyricsSourcePriority:   nil,
 		LocalNetworkGrants:     map[string][]string{},
@@ -87,6 +89,9 @@ func DefaultSettings() AppSettings {
 // Clone returns a deep copy so UI snapshots cannot alias mutable map/slice state.
 func (s AppSettings) Clone() AppSettings {
 	out := s
+	if s.EnabledPlugins != nil {
+		out.EnabledPlugins = maps.Clone(s.EnabledPlugins)
+	}
 	if s.PluginGainDB != nil {
 		out.PluginGainDB = maps.Clone(s.PluginGainDB)
 	}
@@ -167,6 +172,9 @@ func (s AppSettings) Normalize() (AppSettings, []string) {
 		out.PlaybackSpeed = def.PlaybackSpeed
 		warnings = append(warnings, "播放倍速超出范围，已回退为 1.0x")
 	}
+	if out.EnabledPlugins == nil {
+		out.EnabledPlugins = map[string]bool{}
+	}
 	if out.PluginGainDB == nil {
 		out.PluginGainDB = map[string]float64{}
 	} else {
@@ -180,8 +188,35 @@ func (s AppSettings) Normalize() (AppSettings, []string) {
 			}
 		}
 	}
+	if len(out.LyricsSourcePriority) > 0 {
+		seen := make(map[string]bool, len(out.LyricsSourcePriority))
+		clean := make([]string, 0, len(out.LyricsSourcePriority))
+		for _, id := range out.LyricsSourcePriority {
+			id = strings.TrimSpace(id)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			clean = append(clean, id)
+		}
+		out.LyricsSourcePriority = clean
+	}
 	if out.LocalNetworkGrants == nil {
 		out.LocalNetworkGrants = map[string][]string{}
+	} else {
+		for pid, hosts := range out.LocalNetworkGrants {
+			seen := make(map[string]bool, len(hosts))
+			clean := make([]string, 0, len(hosts))
+			for _, h := range hosts {
+				norm := strings.ToLower(strings.TrimSpace(h))
+				if norm == "" || seen[norm] {
+					continue
+				}
+				seen[norm] = true
+				clean = append(clean, norm)
+			}
+			out.LocalNetworkGrants[pid] = clean
+		}
 	}
 	return out, warnings
 }

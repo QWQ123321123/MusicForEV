@@ -32,6 +32,7 @@ type Hooks struct {
 	OnResetCacheDir     func()
 	OnCacheMaxBytes     func(maxBytes int64)
 	OnClearAudioCache   func()
+	OnPluginAction      func(action domain.Action)
 }
 
 // Options wires dependencies and host notification hooks into Controller.
@@ -68,9 +69,16 @@ type Controller struct {
 	systemDark     bool
 	nowPlayingOpen bool
 	queueOpen      bool
-	playback       domain.PlaybackSnapshot
-	cacheStats     domain.CacheStats
-	statusNotice   string
+	playback         domain.PlaybackSnapshot
+	cacheStats       domain.CacheStats
+	plugins          []domain.PluginInfo
+	selectedPluginID string
+	importPreview    *domain.PluginImportPreview
+	discover         domain.DiscoverState
+	search           domain.SearchState
+	currentLyrics    *domain.LyricDocument
+	lyricsBusy       bool
+	statusNotice     string
 	saveSeq        uint64
 	repo           SettingsRepository
 	hooks          Hooks
@@ -119,6 +127,7 @@ func New(opts Options) *Controller {
 		libraryTracks: slices.Clone(opts.LibraryTracks),
 		playback:      pb,
 		cacheStats:    cacheStats,
+		search:        domain.SearchState{Kind: domain.CatalogTrack, Page: 1},
 		systemDark:    opts.SystemDark,
 		statusNotice:  strings.Join(allWarnings, "；"),
 		repo:          opts.Repo,
@@ -177,20 +186,34 @@ func (c *Controller) SetHooks(hooks Hooks) {
 func (c *Controller) Snapshot() domain.Snapshot {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	var plugins []domain.PluginInfo
+	if len(c.plugins) > 0 {
+		plugins = make([]domain.PluginInfo, len(c.plugins))
+		for i, p := range c.plugins {
+			plugins[i] = p.Clone()
+		}
+	}
 	return domain.Snapshot{
-		Section:        c.section,
-		Settings:       c.settings.Clone(),
-		SystemDark:     c.systemDark,
-		NowPlayingOpen: c.nowPlayingOpen,
-		QueueOpen:      c.queueOpen,
-		StatusNotice:   c.statusNotice,
-		Storage:        c.storage,
-		Wallpapers:     slices.Clone(c.wallpapers),
-		WallpaperBusy:  c.wallpaperBusy,
-		LibraryTracks:  slices.Clone(c.libraryTracks),
-		LibraryBusy:    c.libraryBusy,
-		Playback:       c.playback.Clone(),
-		Cache:          c.cacheStats,
+		Section:          c.section,
+		Settings:         c.settings.Clone(),
+		SystemDark:       c.systemDark,
+		NowPlayingOpen:   c.nowPlayingOpen,
+		QueueOpen:        c.queueOpen,
+		StatusNotice:     c.statusNotice,
+		Storage:          c.storage,
+		Wallpapers:       slices.Clone(c.wallpapers),
+		WallpaperBusy:    c.wallpaperBusy,
+		LibraryTracks:    slices.Clone(c.libraryTracks),
+		LibraryBusy:      c.libraryBusy,
+		Playback:         c.playback.Clone(),
+		Cache:            c.cacheStats,
+		Plugins:          plugins,
+		SelectedPluginID: c.selectedPluginID,
+		ImportPreview:    c.importPreview.Clone(),
+		Discover:         c.discover.Clone(),
+		Search:           c.search.Clone(),
+		CurrentLyrics:    c.currentLyrics.Clone(),
+		LyricsBusy:       c.lyricsBusy,
 	}
 }
 
@@ -289,6 +312,144 @@ func (c *Controller) ApplyCacheDir(customDir string, storage domain.StorageInfo,
 func (c *Controller) SetNotice(msg string) {
 	c.mu.Lock()
 	c.statusNotice = msg
+	c.mu.Unlock()
+}
+
+// SetPlugins replaces the discovered plugin projection while preserving active auth session displays and selection.
+func (c *Controller) SetPlugins(list []domain.PluginInfo) {
+	c.mu.Lock()
+	prevAuth := make(map[string]domain.PluginAuthSession, len(c.plugins))
+	for _, p := range c.plugins {
+		if p.Auth.Status != domain.AuthIdle {
+			prevAuth[p.Manifest.ID] = p.Auth.Clone()
+		}
+	}
+	next := make([]domain.PluginInfo, len(list))
+	hasSelected := false
+	for i, p := range list {
+		cp := p.Clone()
+		if cp.Loaded {
+			if a, ok := prevAuth[cp.Manifest.ID]; ok {
+				cp.Auth = a
+			}
+		}
+		if cp.Manifest.ID == c.selectedPluginID {
+			hasSelected = true
+		}
+		next[i] = cp
+	}
+	c.plugins = next
+	if !hasSelected {
+		if len(next) > 0 {
+			c.selectedPluginID = next[0].Manifest.ID
+		} else {
+			c.selectedPluginID = ""
+		}
+	}
+	c.mu.Unlock()
+}
+
+// SelectPlugin focuses pluginID in the plugin management inspector.
+func (c *Controller) SelectPlugin(pluginID string) {
+	c.mu.Lock()
+	c.selectedPluginID = pluginID
+	c.mu.Unlock()
+}
+
+// SetPluginAuth updates the rendered QR/device-code login session for pluginID.
+func (c *Controller) SetPluginAuth(pluginID string, auth domain.PluginAuthSession) {
+	c.mu.Lock()
+	for i := range c.plugins {
+		if c.plugins[i].Manifest.ID == pluginID {
+			c.plugins[i].Auth = auth.Clone()
+			break
+		}
+	}
+	c.mu.Unlock()
+}
+
+// SetImportPreview stores or clears the pending plugin permission approval card.
+func (c *Controller) SetImportPreview(preview *domain.PluginImportPreview) {
+	c.mu.Lock()
+	c.importPreview = preview.Clone()
+	c.mu.Unlock()
+}
+
+// SetPluginEnabledSetting persists enabled state for pluginID in AppSettings.
+func (c *Controller) SetPluginEnabledSetting(pluginID string, on bool) {
+	c.mu.Lock()
+	if c.settings.EnabledPlugins == nil {
+		c.settings.EnabledPlugins = map[string]bool{}
+	}
+	c.settings.EnabledPlugins[pluginID] = on
+	c.saveSeq++
+	seq := c.saveSeq
+	snap := c.settings.Clone()
+	c.mu.Unlock()
+	c.enqueueSave(saveRequest{seq: seq, settings: snap})
+}
+
+// SetPluginLocalGrants persists validated local/LAN network host grants for pluginID.
+func (c *Controller) SetPluginLocalGrants(pluginID string, grants []string) {
+	c.mu.Lock()
+	if c.settings.LocalNetworkGrants == nil {
+		c.settings.LocalNetworkGrants = map[string][]string{}
+	}
+	c.settings.LocalNetworkGrants[pluginID] = slices.Clone(grants)
+	for i := range c.plugins {
+		if c.plugins[i].Manifest.ID == pluginID {
+			c.plugins[i].LocalHosts = slices.Clone(grants)
+			break
+		}
+	}
+	c.saveSeq++
+	seq := c.saveSeq
+	snap := c.settings.Clone()
+	c.mu.Unlock()
+	c.enqueueSave(saveRequest{seq: seq, settings: snap})
+}
+
+// RemovePluginSettings strips AppSettings entries belonging to an uninstalled plugin (never altering track user metadata).
+func (c *Controller) RemovePluginSettings(pluginID string) {
+	c.mu.Lock()
+	delete(c.settings.EnabledPlugins, pluginID)
+	delete(c.settings.PluginGainDB, pluginID)
+	delete(c.settings.LocalNetworkGrants, pluginID)
+	if len(c.settings.LyricsSourcePriority) > 0 {
+		filtered := c.settings.LyricsSourcePriority[:0]
+		for _, id := range c.settings.LyricsSourcePriority {
+			if id != pluginID {
+				filtered = append(filtered, id)
+			}
+		}
+		c.settings.LyricsSourcePriority = slices.Clone(filtered)
+	}
+	c.saveSeq++
+	seq := c.saveSeq
+	snap := c.settings.Clone()
+	c.mu.Unlock()
+	c.enqueueSave(saveRequest{seq: seq, settings: snap})
+}
+
+// SetDiscover replaces the Discover view state snapshot.
+func (c *Controller) SetDiscover(state domain.DiscoverState) {
+	c.mu.Lock()
+	c.discover = state.Clone()
+	c.mu.Unlock()
+}
+
+// SetSearch replaces the Search view state snapshot.
+func (c *Controller) SetSearch(state domain.SearchState) {
+	c.mu.Lock()
+	c.search = state.Clone()
+	c.mu.Unlock()
+}
+
+// SetLyrics publishes the active track's resolved lyric document and loading flag.
+func (c *Controller) SetLyrics(doc *domain.LyricDocument, busy bool) {
+	c.mu.Lock()
+	c.currentLyrics = doc.Clone()
+	c.lyricsBusy = busy
 	c.mu.Unlock()
 }
 
@@ -396,6 +557,8 @@ func (c *Controller) Dispatch(action domain.Action) {
 		cacheMaxHook      func(int64)
 		cacheMaxVal       int64
 		clearCacheHook    func()
+		pluginHook        func(domain.Action)
+		forwardedPlugin   domain.Action
 	)
 
 	c.mu.Lock()
@@ -598,6 +761,7 @@ func (c *Controller) Dispatch(action domain.Action) {
 	case domain.ActionClearAudioCache:
 		clearCacheHook = c.hooks.OnClearAudioCache
 	case domain.ActionPlayLibraryIndex,
+		domain.ActionPlayTrackList,
 		domain.ActionPlayQueueIndex,
 		domain.ActionPlayNext,
 		domain.ActionEnqueueTrack,
@@ -618,6 +782,82 @@ func (c *Controller) Dispatch(action domain.Action) {
 		domain.ActionClearLoopRange:
 		forwardedPlayback = action
 		playbackHook = c.hooks.OnPlaybackAction
+	case domain.ActionSelectPlugin:
+		c.selectedPluginID = action.PluginID
+	case domain.ActionCancelPluginImport:
+		c.importPreview = nil
+	case domain.ActionSetPluginGainDB:
+		v := action.FloatValue
+		if action.PluginID != "" && !math.IsNaN(v) && !math.IsInf(v, 0) {
+			v = min(max(math.Round(v*10)/10, -24), 24)
+			if c.settings.PluginGainDB == nil {
+				c.settings.PluginGainDB = map[string]float64{}
+			}
+			c.settings.PluginGainDB[action.PluginID] = v
+			for i := range c.plugins {
+				if c.plugins[i].Manifest.ID == action.PluginID {
+					c.plugins[i].GainDB = v
+					break
+				}
+			}
+			shouldSave = true
+			forwardedPlugin = action
+			forwardedPlugin.FloatValue = v
+			pluginHook = c.hooks.OnPluginAction
+		}
+	case domain.ActionMoveLyricsSource:
+		if action.PluginID != "" && action.Index != 0 {
+			order := c.resolvedLyricsOrderLocked()
+			idx := slices.Index(order, action.PluginID)
+			target := idx + action.Index
+			if idx >= 0 && target >= 0 && target < len(order) {
+				order[idx], order[target] = order[target], order[idx]
+				c.settings.LyricsSourcePriority = order
+				shouldSave = true
+			}
+		}
+	case domain.ActionCloseCollection:
+		c.discover.Collection = nil
+	case domain.ActionSetSearchSource:
+		if c.search.SourceID != action.PluginID {
+			c.search.SourceID = action.PluginID
+			if strings.TrimSpace(c.search.Query) != "" {
+				forwardedPlugin = domain.Action{Kind: domain.ActionRunSearch, StringValue: c.search.Query, PluginID: c.search.SourceID, CatalogKind: c.search.Kind}
+				pluginHook = c.hooks.OnPluginAction
+			}
+		}
+	case domain.ActionSetSearchKind:
+		if action.CatalogKind.Valid() && c.search.Kind != action.CatalogKind {
+			c.search.Kind = action.CatalogKind
+			if strings.TrimSpace(c.search.Query) != "" {
+				forwardedPlugin = domain.Action{Kind: domain.ActionRunSearch, StringValue: c.search.Query, PluginID: c.search.SourceID, CatalogKind: c.search.Kind}
+				pluginHook = c.hooks.OnPluginAction
+			}
+		}
+	case domain.ActionImportPluginFolder,
+		domain.ActionImportPluginZip,
+		domain.ActionConfirmPluginImport,
+		domain.ActionSetPluginEnabled,
+		domain.ActionReloadPlugin,
+		domain.ActionReloadAllPlugins,
+		domain.ActionUninstallPlugin,
+		domain.ActionOpenPluginsDir,
+		domain.ActionSavePluginConfig,
+		domain.ActionClearPluginSecret,
+		domain.ActionGrantLocalNetwork,
+		domain.ActionRevokeLocalNetwork,
+		domain.ActionStartPluginAuth,
+		domain.ActionCancelPluginAuth,
+		domain.ActionLogoutPluginAuth,
+		domain.ActionOpenExternalURL,
+		domain.ActionSelectDiscoverSource,
+		domain.ActionSelectDiscoverTab,
+		domain.ActionLoadMoreDiscover,
+		domain.ActionOpenCollection,
+		domain.ActionRunSearch,
+		domain.ActionRefreshLyrics:
+		forwardedPlugin = action
+		pluginHook = c.hooks.OnPluginAction
 	case domain.ActionDismissNotice:
 		c.statusNotice = ""
 	}
@@ -670,6 +910,33 @@ func (c *Controller) Dispatch(action domain.Action) {
 	if clearCacheHook != nil {
 		clearCacheHook()
 	}
+	if pluginHook != nil {
+		pluginHook(forwardedPlugin)
+	}
+}
+
+func (c *Controller) resolvedLyricsOrderLocked() []string {
+	var available []string
+	for _, p := range c.plugins {
+		if p.Loaded && p.Manifest.HasCapability(domain.CapLyrics) {
+			available = append(available, p.Manifest.ID)
+		}
+	}
+	seen := make(map[string]bool, len(available))
+	out := make([]string, 0, len(available))
+	for _, id := range c.settings.LyricsSourcePriority {
+		if slices.Contains(available, id) && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, id := range available {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func (c *Controller) wallpaperExistsOrEmpty(id string) bool {

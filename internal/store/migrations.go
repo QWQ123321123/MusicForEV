@@ -156,6 +156,30 @@ var migrations = []migration{
 			)`,
 		},
 	},
+	{
+		version: 2,
+		name:    "plugin_storage",
+		statements: []string{
+			// Per-plugin isolated non-secret KV storage governed by an application-enforced byte quota.
+			`CREATE TABLE IF NOT EXISTS plugin_kv (
+				plugin_id  TEXT NOT NULL,
+				key        TEXT NOT NULL,
+				value      TEXT NOT NULL,
+				size_bytes INTEGER NOT NULL DEFAULT 0,
+				updated_at INTEGER NOT NULL DEFAULT 0,
+				PRIMARY KEY (plugin_id, key)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_plugin_kv_plugin ON plugin_kv(plugin_id)`,
+			// Non-secret schema-driven plugin configuration values (type="secret" fields live strictly in OS keyring).
+			`CREATE TABLE IF NOT EXISTS plugin_settings (
+				plugin_id  TEXT NOT NULL,
+				key        TEXT NOT NULL,
+				value      TEXT NOT NULL,
+				updated_at INTEGER NOT NULL DEFAULT 0,
+				PRIMARY KEY (plugin_id, key)
+			)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
