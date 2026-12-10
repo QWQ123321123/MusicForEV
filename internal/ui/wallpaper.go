@@ -169,7 +169,7 @@ func (s *Shell) renderWallpaperBackdrop(c *mygoui.Context, tok theme.Tokens, mp 
 		})
 }
 
-func (s *Shell) renderWallpaperSettingsCard(c *mygoui.Context, tok theme.Tokens, mp motionProfile, snap domain.Snapshot, cardBg theme.Color) {
+func (s *Shell) renderWallpaperSettingsCard(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	wp := snap.Settings.Wallpaper
 	slot := s.activeEditSlot(tok)
 	slotID := wp.IDForSlot(slot)
@@ -178,13 +178,13 @@ func (s *Shell) renderWallpaperSettingsCard(c *mygoui.Context, tok theme.Tokens,
 		currentSlot = domain.WallpaperSlotDark
 	}
 
-	s.renderSettingsCard(c, tok, mp, "settings-wallpaper", "自定义壁纸", cardBg, func() {
-		s.renderSettingRow(c, tok, "row-wp-slot", "当前编辑槽位", "和纸浅色与墨韵深色可分别绑定不同壁纸，切换主题时自动平滑交叉过渡。", func() {
+	s.renderSettingsCard(c, tok, pal, mp, "settings-wallpaper", "自定义壁纸", func() {
+		s.renderSettingRow(c, tok, pal, "row-wp-slot", "当前编辑槽位", "和纸浅色与墨韵深色可分别绑定不同壁纸，切换主题时自动平滑交叉过渡。", func() {
 			mygoui.Row(c.Key("wp-slot-group")).Gap(6).Children(func() {
-				s.renderChoiceChip(c, tok, mp, "wp-slot", "slot-light", "浅色壁纸", slot == domain.WallpaperSlotLight, func() {
+				s.renderChoiceChip(c, tok, pal, mp, "wp-slot", "slot-light", "浅色壁纸", slot == domain.WallpaperSlotLight, func() {
 					s.editSlot = domain.WallpaperSlotLight
 				})
-				s.renderChoiceChip(c, tok, mp, "wp-slot", "slot-dark", "深色壁纸", slot == domain.WallpaperSlotDark, func() {
+				s.renderChoiceChip(c, tok, pal, mp, "wp-slot", "slot-dark", "深色壁纸", slot == domain.WallpaperSlotDark, func() {
 					s.editSlot = domain.WallpaperSlotDark
 				})
 			})
@@ -205,44 +205,45 @@ func (s *Shell) renderWallpaperSettingsCard(c *mygoui.Context, tok theme.Tokens,
 				Gap(10).
 				AlignItems(mygoui.Center).
 				Radius(tok.Metrics.RadiusSM).
-				Background(toColor(tok.Colors.AccentSoft)).
+				Background(toColor(pal.accentSoft)).
+				Border(1, toColor(pal.accentBorder.WithAlpha(0.36))).
 				Children(func() {
 					mygoui.Text(c.Key("wp-slot-hint"), tip).
 						Grow(1).
 						FontSize(tok.Metrics.FontXS).
-						TextColor(toColor(tok.Colors.Accent))
-					s.renderGhostButton(c, tok, mp, "btn-preview-slot", previewBtn, previewBtn, func() {
+						TextColor(toColor(pal.textPrimary))
+					s.renderGhostButton(c, tok, pal, mp, "btn-preview-slot", previewBtn, previewBtn, func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSetThemeMode, ThemeMode: targetMode})
 					})
 				})
 		}
 
-		s.renderSettingRow(c, tok, "row-wp-actions", "壁纸文件", "支持 PNG / JPG / WebP / BMP、GIF / APNG 动图与 MP4 / MOV / MKV / WebM 静音循环视频（导入后复制到数据目录）。", func() {
+		s.renderSettingRow(c, tok, pal, "row-wp-actions", "壁纸文件", "支持 PNG / JPG / WebP / BMP、GIF / APNG 动图与 MP4 / MOV / MKV / WebM 静音循环视频（导入后复制到数据目录）。", func() {
 			mygoui.Row(c.Key("wp-action-buttons")).Gap(8).AlignItems(mygoui.Center).Children(func() {
 				pickLabel := "选择并导入"
 				if snap.WallpaperBusy {
 					pickLabel = "处理中…"
 				}
-				s.renderChoiceChip(c, tok, mp, "", "btn-pick-wallpaper", pickLabel, true, func() {
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-pick-wallpaper", pickLabel, true, func() {
 					if !snap.WallpaperBusy {
 						s.dispatch(domain.Action{Kind: domain.ActionPickWallpaper, WallpaperSlot: slot})
 					}
 				})
 				if slotID != "" {
-					s.renderGhostButton(c, tok, mp, "btn-sync-both-wallpaper", "双主题共用", "将该壁纸同时用于浅色和深色", func() {
+					s.renderGhostButton(c, tok, pal, mp, "btn-sync-both-wallpaper", "双主题共用", "将该壁纸同时用于浅色和深色", func() {
 						s.dispatch(domain.Action{Kind: domain.ActionApplyWallpaperBoth, StringValue: slotID})
 					})
-					s.renderGhostButton(c, tok, mp, "btn-clear-wallpaper", "清除", "清除当前槽位壁纸", func() {
+					s.renderGhostButton(c, tok, pal, mp, "btn-clear-wallpaper", "清除", "清除当前槽位壁纸", func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSelectWallpaper, WallpaperSlot: slot, StringValue: ""})
 					})
 				}
 			})
 		})
 
-		mygoui.Box(c).FillWidth().Height(1).Background(toColor(tok.Colors.BorderSubtle)).Transition(mp.surfaceColors)
+		mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
 
-		s.renderSettingRow(c, tok, "row-wp-scrim", "遮罩浓度", "自动随浅色/深色叠加和纸暖白或墨韵暗色柔光层（0% 为无遮罩原图，默认 38%）。", func() {
-			mygoui.Row(c.Key("wp-scrim-control")).Width(224).Gap(12).AlignItems(mygoui.Center).Children(func() {
+		s.renderSettingRow(c, tok, pal, "row-wp-scrim", "遮罩浓度", "自动随浅色/深色叠加和纸暖白或墨韵暗色柔光层（0% 为无遮罩原图，默认 38%）。", func() {
+			mygoui.Row(c.Key("wp-scrim-control")).Width(228).Gap(12).AlignItems(mygoui.Center).Children(func() {
 				mygoui.Slider(c.Key("slider-wp-scrim"), &s.scrimVal, domain.MinWallpaperScrimOpacity, domain.MaxWallpaperScrimOpacity).
 					Step(0.01).
 					Grow(1).
@@ -253,15 +254,15 @@ func (s *Shell) renderWallpaperSettingsCard(c *mygoui.Context, tok theme.Tokens,
 						s.dispatch(domain.Action{Kind: domain.ActionSetWallpaperScrim, FloatValue: val})
 					})
 				mygoui.Textf(c, "%d%%", int(math.Round(s.scrimVal*100))).
-					Width(40).
+					Width(44).
 					TextAlign(mygoui.End).
 					FontSize(tok.Metrics.FontSM).
-					TextColor(toColor(tok.Colors.TextSecondary))
+					TextColor(toColor(pal.textSecondary))
 			})
 		})
 
-		s.renderSettingRow(c, tok, "row-wp-blur", "高斯模糊", "从清晰原图平滑过渡到雾感宣纸质感（0–32 px，边缘已自动外扩裁切）。", func() {
-			mygoui.Row(c.Key("wp-blur-control")).Width(224).Gap(12).AlignItems(mygoui.Center).Children(func() {
+		s.renderSettingRow(c, tok, pal, "row-wp-blur", "高斯模糊", "从清晰原图平滑过渡到雾感宣纸质感（0–32 px，边缘已自动外扩裁切）。", func() {
+			mygoui.Row(c.Key("wp-blur-control")).Width(228).Gap(12).AlignItems(mygoui.Center).Children(func() {
 				mygoui.Slider(c.Key("slider-wp-blur"), &s.blurVal, domain.MinWallpaperBlur, domain.MaxWallpaperBlur).
 					Step(1).
 					Grow(1).
@@ -272,37 +273,37 @@ func (s *Shell) renderWallpaperSettingsCard(c *mygoui.Context, tok theme.Tokens,
 						s.dispatch(domain.Action{Kind: domain.ActionSetWallpaperBlur, FloatValue: val})
 					})
 				mygoui.Textf(c, "%d px", int(math.Round(s.blurVal))).
-					Width(40).
+					Width(44).
 					TextAlign(mygoui.End).
 					FontSize(tok.Metrics.FontSM).
-					TextColor(toColor(tok.Colors.TextSecondary))
+					TextColor(toColor(pal.textSecondary))
 			})
 		})
 
-		mygoui.Box(c).FillWidth().Height(1).Background(toColor(tok.Colors.BorderSubtle)).Transition(mp.surfaceColors)
+		mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
 
-		s.renderSettingRow(c, tok, "row-wp-fit", "填充方式", "铺满裁剪适合横竖比接近的画面，完整适应保留整幅构图。", func() {
+		s.renderSettingRow(c, tok, pal, "row-wp-fit", "填充方式", "铺满裁剪适合横竖比接近的画面，完整适应保留整幅构图。", func() {
 			mygoui.Row(c.Key("wp-fit-group")).Gap(6).Children(func() {
-				s.renderChoiceChip(c, tok, mp, "wp-fit", "fit-cover", "铺满裁剪", wp.Fit == domain.WallpaperFitCover, func() {
+				s.renderChoiceChip(c, tok, pal, mp, "wp-fit", "fit-cover", "铺满裁剪", wp.Fit == domain.WallpaperFitCover, func() {
 					s.dispatch(domain.Action{Kind: domain.ActionSetWallpaperFit, WallpaperFit: domain.WallpaperFitCover})
 				})
-				s.renderChoiceChip(c, tok, mp, "wp-fit", "fit-contain", "完整适应", wp.Fit == domain.WallpaperFitContain, func() {
+				s.renderChoiceChip(c, tok, pal, mp, "wp-fit", "fit-contain", "完整适应", wp.Fit == domain.WallpaperFitContain, func() {
 					s.dispatch(domain.Action{Kind: domain.ActionSetWallpaperFit, WallpaperFit: domain.WallpaperFitContain})
 				})
 			})
 		})
 
-		s.renderSettingRow(c, tok, "row-wp-anchor", "焦点位置", "控制裁剪或留白时的对齐锚点，例如选择“上中”避免裁掉人物头部。", func() {
+		s.renderSettingRow(c, tok, pal, "row-wp-anchor", "焦点位置", "控制裁剪或留白时的对齐锚点，例如选择“上中”避免裁掉人物头部。", func() {
 			mygoui.Row(c.Key("wp-anchor-wrap")).Gap(12).AlignItems(mygoui.Center).Children(func() {
 				mygoui.Text(c, anchorLabel(wp.AnchorX, wp.AnchorY)).
 					FontSize(tok.Metrics.FontSM).
-					TextColor(toColor(tok.Colors.TextSecondary))
+					TextColor(toColor(pal.textSecondary))
 				mygoui.Column(c.Key("wp-anchor-grid")).
 					Padding(5, 5, 5, 5).
 					Gap(4).
 					Radius(tok.Metrics.RadiusSM).
-					Background(toColor(tok.Colors.WindowBg.WithAlpha(0.75))).
-					Border(1, toColor(tok.Colors.BorderSubtle)).
+					Background(toColor(pal.controlBg)).
+					Border(1, toColor(pal.controlBorder)).
 					Children(func() {
 						for rIdx, row := range anchorGrid {
 							mygoui.Row(c.Key(fmt.Sprintf("anchor-row-%d", rIdx))).Gap(4).Children(func() {
@@ -310,32 +311,32 @@ func (s *Shell) renderWallpaperSettingsCard(c *mygoui.Context, tok theme.Tokens,
 									targetX, targetY := cell.x, cell.y
 									selected := math.Abs(wp.AnchorX-targetX) < 0.1 && math.Abs(wp.AnchorY-targetY) < 0.1
 									dot := mygoui.Box(c.Key("anchor-" + cell.key)).
-										Width(18).
-										Height(18).
+										Width(19).
+										Height(19).
 										Radius(4).
 										Cursor(mygoui.CursorPointer).
 										Role(mygoui.RoleButton).
 										Label(cell.label).
 										Focusable().
 										Center()
-									bg := tok.Colors.Surface
-									border := tok.Colors.BorderSubtle
+									bg := pal.controlBg
+									border := pal.controlBorder
 									if selected {
-										bg = tok.Colors.AccentSoft
-										border = tok.Colors.Accent
+										bg = pal.accentSoft
+										border = pal.accentBorder
 									} else if dot.Hovered() {
-										bg = tok.Colors.SurfaceHover
-										border = tok.Colors.BorderStrong
+										bg = pal.controlHoverBg
+										border = pal.borderStrong
 									}
 									dot.Background(toColor(bg)).Border(1, toColor(border)).Transition(mp.hoverColors)
 									dot.OnClick(func() {
 										s.dispatch(domain.Action{Kind: domain.ActionSetWallpaperAnchor, FloatX: targetX, FloatY: targetY})
 									})
 									dot.Children(func() {
-										pipColor := tok.Colors.TextMuted.WithAlpha(0.45)
+										pipColor := pal.textMuted.WithAlpha(0.70)
 										pipSize := float32(4)
 										if selected {
-											pipColor = tok.Colors.Accent
+											pipColor = pal.accent
 											pipSize = 6
 										}
 										mygoui.Box(c).Width(pipSize).Height(pipSize).Radius(tok.Metrics.RadiusPill).Background(toColor(pipColor))
@@ -347,24 +348,24 @@ func (s *Shell) renderWallpaperSettingsCard(c *mygoui.Context, tok theme.Tokens,
 			})
 		})
 
-		s.renderSettingRow(c, tok, "row-wp-overlay", "同步用于正在播放浮层", "默认关闭以保留播放浮层的独立纸感与未来流体背景。", func() {
+		s.renderSettingRow(c, tok, pal, "row-wp-overlay", "同步用于正在播放浮层", "默认关闭以保留播放浮层的独立纸感与未来流体背景。", func() {
 			label := "仅主界面"
 			if wp.ApplyToNowPlaying {
 				label = "已同步浮层"
 			}
 			next := !wp.ApplyToNowPlaying
-			s.renderChoiceChip(c, tok, mp, "", "toggle-wp-overlay", label, wp.ApplyToNowPlaying, func() {
+			s.renderChoiceChip(c, tok, pal, mp, "", "toggle-wp-overlay", label, wp.ApplyToNowPlaying, func() {
 				s.dispatch(domain.Action{Kind: domain.ActionSetWallpaperOverlay, BoolValue: next})
 			})
 		})
 
-		mygoui.Box(c).FillWidth().Height(1).Background(toColor(tok.Colors.BorderSubtle)).Transition(mp.surfaceColors)
+		mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
 
-		s.renderWallpaperHistory(c, tok, mp, snap, slot, slotID)
+		s.renderWallpaperHistory(c, tok, pal, mp, snap, slot, slotID)
 	})
 }
 
-func (s *Shell) renderWallpaperHistory(c *mygoui.Context, tok theme.Tokens, mp motionProfile, snap domain.Snapshot, slot domain.WallpaperSlot, activeSlotID string) {
+func (s *Shell) renderWallpaperHistory(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, slot domain.WallpaperSlot, activeSlotID string) {
 	slotName := "浅色壁纸"
 	if slot == domain.WallpaperSlotDark {
 		slotName = "深色壁纸"
@@ -373,39 +374,39 @@ func (s *Shell) renderWallpaperHistory(c *mygoui.Context, tok theme.Tokens, mp m
 		mygoui.Row(c.Key("wp-history-header")).FillWidth().AlignItems(mygoui.Center).Gap(8).Children(func() {
 			mygoui.Text(c, "历史壁纸").
 				FontSize(tok.Metrics.FontSM).
-				FontWeight(500).
-				TextColor(toColor(tok.Colors.TextPrimary))
+				FontWeight(600).
+				TextColor(toColor(pal.textPrimary))
 			mygoui.Text(c, "点击应用到："+slotName).
 				FontSize(tok.Metrics.FontXS).
-				TextColor(toColor(tok.Colors.Accent))
+				TextColor(toColor(pal.accent))
 			mygoui.Spacer(c)
 			mygoui.Textf(c, "%d 项", len(snap.Wallpapers)).
 				FontSize(tok.Metrics.FontXS).
-				TextColor(toColor(tok.Colors.TextMuted))
+				TextColor(toColor(pal.textMuted))
 		})
 
 		if len(snap.Wallpapers) == 0 {
 			mygoui.Text(c.Key("wp-history-empty"), "尚未导入壁纸。点击上方“选择并导入”添加本地图片、动图或视频。").
 				FontSize(tok.Metrics.FontSM).
-				TextColor(toColor(tok.Colors.TextMuted)).
+				TextColor(toColor(pal.textMuted)).
 				Padding(4, 0, 2, 0)
 			return
 		}
 
 		mygoui.Row(c.Key("wp-history-grid")).FillWidth().Wrap().Gap(12).Children(func() {
 			for _, item := range snap.Wallpapers {
-				s.renderWallpaperCard(c, tok, mp, snap.Settings.Wallpaper, item, slot, item.ID == activeSlotID, snap.WallpaperBusy)
+				s.renderWallpaperCard(c, tok, pal, mp, snap.Settings.Wallpaper, item, slot, item.ID == activeSlotID, snap.WallpaperBusy)
 			}
 		})
 	})
 }
 
-func (s *Shell) renderWallpaperCard(c *mygoui.Context, tok theme.Tokens, mp motionProfile, wp domain.WallpaperSettings, item domain.WallpaperItem, slot domain.WallpaperSlot, selectedForSlot, busy bool) {
+func (s *Shell) renderWallpaperCard(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, wp domain.WallpaperSettings, item domain.WallpaperItem, slot domain.WallpaperSlot, selectedForSlot, busy bool) {
 	itemID := item.ID
 	itemName := item.Name
-	border := tok.Colors.BorderSubtle
+	border := pal.controlBorder
 	if selectedForSlot {
-		border = tok.Colors.Accent
+		border = pal.accentBorder
 	}
 
 	var thumb mygoui.ImageSource
@@ -434,17 +435,17 @@ func (s *Shell) renderWallpaperCard(c *mygoui.Context, tok theme.Tokens, mp moti
 	}
 
 	mygoui.Column(c.Key("wp-card-" + itemID)).
-		Width(156).
+		Width(160).
 		Radius(tok.Metrics.RadiusMD).
-		Background(toColor(tok.Colors.WindowBg.WithAlpha(0.78))).
+		Background(toColor(pal.controlBg)).
 		Border(1, toColor(border)).
 		Clip().
 		Transition(mp.hoverColors).
 		Children(func() {
 			preview := mygoui.Box(c.Key("wp-card-select-" + itemID)).
 				FillWidth().
-				Height(86).
-				Background(toColor(tok.Colors.ArtworkPlaceholder)).
+				Height(88).
+				Background(toColor(pal.artworkBg)).
 				Clip().
 				Cursor(mygoui.CursorPointer).
 				Role(mygoui.RoleButton).
@@ -470,7 +471,7 @@ func (s *Shell) renderWallpaperCard(c *mygoui.Context, tok theme.Tokens, mp moti
 						mygoui.Text(c, label).
 							FontSize(tok.Metrics.FontXS).
 							FontWeight(600).
-							TextColor(toColor(tok.Colors.TextSecondary))
+							TextColor(toColor(pal.textSecondary))
 					})
 				}
 
@@ -479,11 +480,11 @@ func (s *Shell) renderWallpaperCard(c *mygoui.Context, tok theme.Tokens, mp moti
 						Absolute().
 						Top(6).
 						Left(6).
-						Padding(2, 6, 2, 6).
+						Padding(2, 7, 2, 7).
 						Radius(4).
-						Background(toColor(tok.Colors.Accent.WithAlpha(0.88))).
+						Background(toColor(pal.accent.WithAlpha(0.92))).
 						Children(func() {
-							mygoui.Text(c, slotBadge).FontSize(10).TextColor(toColor(tok.Colors.TextOnAccent))
+							mygoui.Text(c, slotBadge).FontSize(11).FontWeight(600).TextColor(toColor(pal.textOnAccent))
 						})
 				}
 				if kindBadge != "" {
@@ -491,18 +492,18 @@ func (s *Shell) renderWallpaperCard(c *mygoui.Context, tok theme.Tokens, mp moti
 						Absolute().
 						Top(6).
 						Right(6).
-						Padding(2, 6, 2, 6).
+						Padding(2, 7, 2, 7).
 						Radius(4).
-						Background(toColor(tok.Colors.WindowBg.WithAlpha(0.82))).
+						Background(toColor(tok.Colors.WindowBg.WithAlpha(0.84))).
 						Children(func() {
-							mygoui.Text(c, kindBadge).FontSize(10).TextColor(toColor(tok.Colors.TextPrimary))
+							mygoui.Text(c, kindBadge).FontSize(11).FontWeight(500).TextColor(toColor(pal.textPrimary))
 						})
 				}
 			})
 
 			mygoui.Row(c.Key("wp-card-meta-"+itemID)).
 				FillWidth().
-				Height(30).
+				Height(32).
 				Padding(0, 6, 0, 8).
 				Gap(4).
 				AlignItems(mygoui.Center).
@@ -513,19 +514,19 @@ func (s *Shell) renderWallpaperCard(c *mygoui.Context, tok theme.Tokens, mp moti
 							NoWrap().
 							Ellipsis("…").
 							FontSize(tok.Metrics.FontXS).
-							TextColor(toColor(tok.Colors.TextSecondary))
+							TextColor(toColor(pal.textSecondary))
 					})
 					delBtn := mygoui.Box(c.Key("wp-card-del-" + itemID)).
 						Shrink(0).
-						Padding(2, 5, 2, 5).
+						Padding(2, 6, 2, 6).
 						Radius(4).
 						Cursor(mygoui.CursorPointer).
 						Role(mygoui.RoleButton).
 						Label("删除壁纸 " + itemName).
 						Focusable()
-					delColor := tok.Colors.TextMuted
+					delColor := pal.textMuted
 					if delBtn.Hovered() {
-						delBtn.Background(toColor(tok.Colors.SurfaceHover))
+						delBtn.Background(toColor(pal.controlHoverBg))
 						delColor = tok.Colors.Danger
 					}
 					delBtn.OnClick(func() {
@@ -534,7 +535,7 @@ func (s *Shell) renderWallpaperCard(c *mygoui.Context, tok theme.Tokens, mp moti
 						}
 					})
 					delBtn.Children(func() {
-						mygoui.Text(c, "删").FontSize(10.5).TextColor(toColor(delColor))
+						mygoui.Text(c, "删").FontSize(11.5).TextColor(toColor(delColor))
 					})
 				})
 		})

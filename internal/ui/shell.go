@@ -185,6 +185,7 @@ func (s *Shell) View(c *mygoui.Context) {
 
 	activeWPID, wpMedia := s.resolveActiveWallpaper(tok, snap)
 	hasWallpaper := wpMedia.Ready()
+	pal := resolvePalette(tok, hasWallpaper, c.Vibrancy())
 
 	if c.Vibrancy() && !hasWallpaper {
 		c.Root().Background(mygoui.Transparent)
@@ -219,95 +220,94 @@ func (s *Shell) View(c *mygoui.Context) {
 		}
 		workspace.Children(func() {
 			mygoui.Row(c.Key("workspace-body")).Grow(1).AlignItems(mygoui.Stretch).Children(func() {
-				s.renderSidebar(c, tok, mp, snap, hasWallpaper)
+				s.renderSidebar(c, tok, pal, mp, snap)
 				mygoui.Box(c.Key("sidebar-divider")).
 					Width(1).
 					FillHeight().
-					Background(toColor(tok.Colors.BorderSubtle)).
+					Background(toColor(pal.divider)).
 					Transition(mp.surfaceColors)
-				s.renderMainPane(c, tok, mp, dir, snap, hasWallpaper)
+				s.renderMainPane(c, tok, pal, mp, dir, snap)
 			})
-			s.renderPlayerBar(c, tok, mp, snap, hasWallpaper)
+			s.renderPlayerBar(c, tok, pal, mp, snap)
 		})
 
 		if snap.NowPlayingOpen {
-			s.renderNowPlayingOverlay(c, tok, mp, snap, hasWallpaper)
+			s.renderNowPlayingOverlay(c, tok, pal, mp, snap)
 		}
 	})
 }
 
-func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, mp motionProfile, snap domain.Snapshot, hasWallpaper bool) {
+func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	bar := c.TitleBar()
 	topPad := max(bar.Bottom, 18) + tok.Metrics.SpaceSM
-	sideBg := tok.Colors.SidebarBg
-	switch {
-	case hasWallpaper:
-		sideBg = tok.Colors.SidebarBg.WithAlpha(0.34)
-	case c.Vibrancy():
-		sideBg = tok.Colors.SidebarVibrancyBg
-	}
 
-	mygoui.Column(c.Key("sidebar")).
+	side := mygoui.Column(c.Key("sidebar")).
 		Width(tok.Metrics.SidebarWidth).
 		FillHeight().
-		Background(toColor(sideBg)).
-		Transition(mp.surfaceColors).
-		Padding(topPad, tok.Metrics.SpaceSM, tok.Metrics.SpaceMD, tok.Metrics.SpaceSM).
-		Children(func() {
-			mygoui.Column(c.Key("brand-header")).
-				Padding(0, tok.Metrics.SpaceSM, tok.Metrics.SpaceMD, tok.Metrics.SpaceSM).
-				Gap(2).
-				DragWindow().
-				Children(func() {
-					brand := mygoui.Text(c, domain.AppName).FontSize(tok.Metrics.FontBrand).FontWeight(600)
-					brand.TextColor(brand.AnimateColor("fg", toColor(tok.Colors.TextPrimary), mp.surfaceColor))
-					sub := mygoui.Text(c, "quiet listening").FontSize(tok.Metrics.FontXS)
-					sub.TextColor(sub.AnimateColor("fg", toColor(tok.Colors.TextMuted), mp.surfaceColor))
-				})
-
-			mygoui.Scroll(c.Key("sidebar-scroll")).Grow(1).FillWidth().Children(func() {
-				mygoui.Column(c.Key("nav-groups")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
-					for _, group := range navGroups {
-						mygoui.Column(c.Key("nav-group-"+group.id)).FillWidth().Gap(3).Children(func() {
-							mygoui.Text(c, group.title).
-								FontSize(tok.Metrics.FontXS).
-								FontWeight(500).
-								TextColor(toColor(tok.Colors.TextMuted)).
-								Padding(0, tok.Metrics.SpaceSM, 4, tok.Metrics.SpaceSM)
-							for _, item := range group.items {
-								s.renderNavItem(c, tok, mp, item, snap.Section == item.section)
-							}
-						})
-					}
-				})
+		Padding(topPad, tok.Metrics.SpaceSM, tok.Metrics.SpaceMD, tok.Metrics.SpaceSM)
+	if pal.hasWallpaper {
+		side.Background(mygoui.Transparent)
+	} else {
+		side.Background(toColor(pal.sidebarBg)).Transition(mp.surfaceColors)
+	}
+	side.Children(func() {
+		if pal.hasWallpaper {
+			renderFrostLayer(c, "sidebar-frost", pal.sidebarBg, 0, 16)
+		}
+		mygoui.Column(c.Key("brand-header")).
+			Padding(0, tok.Metrics.SpaceSM, tok.Metrics.SpaceMD, tok.Metrics.SpaceSM).
+			Gap(3).
+			DragWindow().
+			Children(func() {
+				brand := mygoui.Text(c, domain.AppName).FontSize(tok.Metrics.FontBrand).FontWeight(600)
+				brand.TextColor(brand.AnimateColor("fg", toColor(pal.textPrimary), mp.surfaceColor))
+				sub := mygoui.Text(c, "quiet listening").FontSize(tok.Metrics.FontXS)
+				sub.TextColor(sub.AnimateColor("fg", toColor(pal.textMuted), mp.surfaceColor))
 			})
 
-			modeLabel := "标准模式"
-			if snap.Storage.Portable {
-				modeLabel = "便携模式"
-			}
-			mygoui.Row(c.Key("sidebar-footer")).
-				FillWidth().
-				Padding(tok.Metrics.SpaceSM, tok.Metrics.SpaceSM, 0, tok.Metrics.SpaceSM).
-				AlignItems(mygoui.Center).
-				Children(func() {
-					mygoui.Text(c, tok.Name).
-						FontSize(tok.Metrics.FontXS).
-						TextColor(toColor(tok.Colors.TextMuted))
-					mygoui.Spacer(c)
-					mygoui.Text(c, modeLabel).
-						FontSize(tok.Metrics.FontXS).
-						TextColor(toColor(tok.Colors.TextMuted))
-				})
+		mygoui.Scroll(c.Key("sidebar-scroll")).Grow(1).FillWidth().Children(func() {
+			mygoui.Column(c.Key("nav-groups")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
+				for _, group := range navGroups {
+					mygoui.Column(c.Key("nav-group-"+group.id)).FillWidth().Gap(4).Children(func() {
+						mygoui.Text(c, group.title).
+							FontSize(tok.Metrics.FontXS).
+							FontWeight(600).
+							TextColor(toColor(pal.textMuted)).
+							Padding(0, tok.Metrics.SpaceSM, 4, tok.Metrics.SpaceSM)
+						for _, item := range group.items {
+							s.renderNavItem(c, tok, pal, mp, item, snap.Section == item.section)
+						}
+					})
+				}
+			})
 		})
+
+		modeLabel := "标准模式"
+		if snap.Storage.Portable {
+			modeLabel = "便携模式"
+		}
+		mygoui.Row(c.Key("sidebar-footer")).
+			FillWidth().
+			Padding(tok.Metrics.SpaceSM, tok.Metrics.SpaceSM, 0, tok.Metrics.SpaceSM).
+			AlignItems(mygoui.Center).
+			Children(func() {
+				mygoui.Text(c, tok.Name).
+					FontSize(tok.Metrics.FontXS).
+					TextColor(toColor(pal.textMuted))
+				mygoui.Spacer(c)
+				mygoui.Text(c, modeLabel).
+					FontSize(tok.Metrics.FontXS).
+					TextColor(toColor(pal.textMuted))
+			})
+	})
 }
 
-func (s *Shell) renderNavItem(c *mygoui.Context, tok theme.Tokens, mp motionProfile, item navItemSpec, active bool) {
+func (s *Shell) renderNavItem(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, item navItemSpec, active bool) {
 	section := item.section
 	keySuffix := string(section)
 	row := mygoui.Row(c.Key("nav-" + keySuffix)).
 		FillWidth().
-		Height(34).
+		Height(36).
 		Padding(0, tok.Metrics.SpaceSM, 0, 10).
 		Gap(10).
 		AlignItems(mygoui.Center).
@@ -318,14 +318,17 @@ func (s *Shell) renderNavItem(c *mygoui.Context, tok theme.Tokens, mp motionProf
 		Focusable()
 
 	hoverBg := mygoui.Transparent
-	textColor := tok.Colors.TextSecondary
+	textColor := pal.textSecondary
 	fontWeight := 400
 	if active {
-		textColor = tok.Colors.Accent
+		textColor = pal.accent
+		if tok.IsDark() && pal.hasWallpaper {
+			textColor = pal.textPrimary
+		}
 		fontWeight = 600
 	} else if row.Hovered() {
 		hoverBg = toColor(tok.Colors.SurfaceHover)
-		textColor = tok.Colors.TextPrimary
+		textColor = pal.textPrimary
 	}
 	row.Background(hoverBg).Transition(mp.hoverColors)
 
@@ -341,16 +344,18 @@ func (s *Shell) renderNavItem(c *mygoui.Context, tok theme.Tokens, mp motionProf
 				Right(0).
 				Bottom(0).
 				Left(0).
+				ZIndex(-1).
+				IgnoreInput(true).
 				Radius(tok.Metrics.RadiusSM).
-				Background(toColor(tok.Colors.AccentSoft)).
+				Background(toColor(pal.accentSoft)).
 				Transition(mp.navBgTransition())
 		}
-		mygoui.Box(c.Key("nav-bar-slot-" + keySuffix)).Width(2).Height(14).Children(func() {
+		mygoui.Box(c.Key("nav-bar-slot-" + keySuffix)).Width(2.5).Height(15).Children(func() {
 			if active {
 				mygoui.Box(c.Key("nav-bar-" + keySuffix)).
 					Fill().
 					Radius(tok.Metrics.RadiusPill).
-					Background(toColor(tok.Colors.Accent)).
+					Background(toColor(pal.accent)).
 					Transition(mp.navBarTransition())
 			}
 		})
@@ -361,21 +366,17 @@ func (s *Shell) renderNavItem(c *mygoui.Context, tok theme.Tokens, mp motionProf
 	})
 }
 
-func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, mp motionProfile, dir float32, snap domain.Snapshot, hasWallpaper bool) {
+func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, dir float32, snap domain.Snapshot) {
 	bar := c.TitleBar()
 	barHeight := max(bar.Height, tok.Metrics.TitleBarMinHeight)
 	rightInset := bar.Right + tok.Metrics.SpaceMD
 	eyebrowTr, eyebrowExit := mp.eyebrowTransition(dir)
 	pageTr, pageExit := mp.pageTransition(dir)
-	paneBg := tok.Colors.WindowBg
-	if hasWallpaper {
-		paneBg = tok.Colors.WindowBg.WithAlpha(0)
-	}
 
 	mygoui.Column(c.Key("main-pane")).
 		Grow(1).
 		FillHeight().
-		Background(toColor(paneBg)).
+		Background(toColor(pal.paneBg)).
 		Transition(mp.surfaceColors).
 		AlignItems(mygoui.Stretch).
 		Children(func() {
@@ -389,7 +390,7 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, mp motionPro
 				Children(func() {
 					mygoui.Box(c.Key("eyebrow-stage")).
 						Grow(1).
-						Height(18).
+						Height(20).
 						Clip().
 						ChildExit(eyebrowExit).
 						Children(func() {
@@ -400,15 +401,17 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, mp motionPro
 								AlignItems(mygoui.Center).
 								Transition(eyebrowTr).
 								Children(func() {
-									mygoui.Text(c, meta.eyebrow).
+									eyebrow := mygoui.Text(c, meta.eyebrow).
 										FontSize(tok.Metrics.FontXS).
-										TextColor(toColor(tok.Colors.TextMuted))
+										FontWeight(600).
+										TextColor(toColor(pal.textSecondary))
+									applyBackdropTextShadow(eyebrow, pal, 6)
 								})
 						})
 				})
 
 			if snap.StatusNotice != "" {
-				s.renderNoticeBanner(c, tok, mp, snap.StatusNotice)
+				s.renderNoticeBanner(c, tok, pal, mp, snap.StatusNotice)
 			}
 
 			mygoui.Box(c.Key("main-stage")).
@@ -431,11 +434,11 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, mp motionPro
 										MaxWidth(tok.Metrics.ContentMaxWidth).
 										Gap(tok.Metrics.SpaceLG).
 										Children(func() {
-											s.renderPageHeader(c, tok, mp, sectionMeta[snap.Section])
+											s.renderPageHeader(c, tok, pal, mp, sectionMeta[snap.Section])
 											if snap.Section == domain.NavSettings {
-												s.renderSettingsPage(c, tok, mp, snap, hasWallpaper)
+												s.renderSettingsPage(c, tok, pal, mp, snap)
 											} else {
-												s.renderEmptyStateCard(c, tok, mp, sectionMeta[snap.Section], hasWallpaper)
+												s.renderEmptyStateCard(c, tok, pal, mp, sectionMeta[snap.Section])
 											}
 										})
 								})
@@ -444,7 +447,7 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, mp motionPro
 		})
 }
 
-func (s *Shell) renderNoticeBanner(c *mygoui.Context, tok theme.Tokens, mp motionProfile, notice string) {
+func (s *Shell) renderNoticeBanner(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, notice string) {
 	mygoui.Row(c.Key("notice-banner")).
 		Margin(0, tok.Metrics.SpaceXL, tok.Metrics.SpaceSM, tok.Metrics.SpaceXL).
 		Padding(10, 14, 10, 16).
@@ -458,191 +461,207 @@ func (s *Shell) renderNoticeBanner(c *mygoui.Context, tok theme.Tokens, mp motio
 			mygoui.Text(c, notice).
 				Grow(1).
 				FontSize(tok.Metrics.FontSM).
-				TextColor(toColor(tok.Colors.TextPrimary))
-			s.renderGhostButton(c, tok, mp, "dismiss-notice", "知道了", "关闭提示", func() {
+				TextColor(toColor(pal.textPrimary))
+			s.renderGhostButton(c, tok, pal, mp, "dismiss-notice", "知道了", "关闭提示", func() {
 				s.dispatch(domain.Action{Kind: domain.ActionDismissNotice})
 			})
 		})
 }
 
-func (s *Shell) renderPageHeader(c *mygoui.Context, tok theme.Tokens, mp motionProfile, meta pageMeta) {
+func (s *Shell) renderPageHeader(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, meta pageMeta) {
 	mygoui.Column(c.Key("page-header")).FillWidth().Gap(8).Children(func() {
-		title := mygoui.Text(c, meta.title).FontSize(tok.Metrics.FontTitle).FontWeight(500)
-		title.TextColor(title.AnimateColor("fg", toColor(tok.Colors.TextPrimary), mp.surfaceColor))
+		title := mygoui.Text(c, meta.title).FontSize(tok.Metrics.FontTitle).FontWeight(600)
+		title.TextColor(title.AnimateColor("fg", toColor(pal.textPrimary), mp.surfaceColor))
+		applyBackdropTextShadow(title, pal, 10)
 		summary := mygoui.Text(c, meta.summary).FontSize(tok.Metrics.FontBody).LineHeight(1.6)
-		summary.TextColor(summary.AnimateColor("fg", toColor(tok.Colors.TextSecondary), mp.surfaceColor))
+		summary.TextColor(summary.AnimateColor("fg", toColor(pal.textSecondary), mp.surfaceColor))
+		applyBackdropTextShadow(summary, pal, 8)
 	})
 }
 
-func (s *Shell) renderEmptyStateCard(c *mygoui.Context, tok theme.Tokens, mp motionProfile, meta pageMeta, hasWallpaper bool) {
-	cardBg := tok.Colors.Surface
-	if hasWallpaper {
-		cardBg = tok.Colors.Surface.WithAlpha(0.56)
-	}
-	mygoui.Column(c.Key("empty-card")).
+func (s *Shell) renderEmptyStateCard(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, meta pageMeta) {
+	card := mygoui.Column(c.Key("empty-card")).
 		FillWidth().
 		Padding(tok.Metrics.SpaceLG, tok.Metrics.SpaceLG, tok.Metrics.SpaceLG, tok.Metrics.SpaceLG).
 		Gap(tok.Metrics.SpaceSM).
-		Background(toColor(cardBg)).
-		Border(1, toColor(tok.Colors.BorderSubtle)).
-		Radius(tok.Metrics.RadiusLG).
-		Transition(mp.surfaceColors).
-		Children(func() {
-			mygoui.Text(c, meta.eyebrow).
-				FontSize(tok.Metrics.FontXS).
-				TextColor(toColor(tok.Colors.Accent))
-			mygoui.Text(c, meta.detail).
-				FontSize(tok.Metrics.FontBody).
-				TextColor(toColor(tok.Colors.TextSecondary)).
-				LineHeight(1.75)
-		})
+		Border(1, toColor(pal.border)).
+		Radius(tok.Metrics.RadiusLG)
+	if pal.hasWallpaper {
+		card.Background(mygoui.Transparent).Shadow(0, 8, 28, 0, toColor(pal.cardShadow))
+	} else {
+		card.Background(toColor(pal.cardBg)).Transition(mp.surfaceColors)
+	}
+	card.Children(func() {
+		if pal.hasWallpaper {
+			renderFrostLayer(c, "empty-card-frost", pal.cardBg, tok.Metrics.RadiusLG, 14)
+		}
+		mygoui.Text(c, meta.eyebrow).
+			FontSize(tok.Metrics.FontXS).
+			FontWeight(600).
+			TextColor(toColor(pal.accent))
+		mygoui.Text(c, meta.detail).
+			FontSize(tok.Metrics.FontBody).
+			TextColor(toColor(pal.textSecondary)).
+			LineHeight(1.75)
+	})
 }
 
-func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, mp motionProfile, snap domain.Snapshot, hasWallpaper bool) {
-	cardBg := tok.Colors.Surface
-	if hasWallpaper {
-		cardBg = tok.Colors.Surface.WithAlpha(0.56)
-	}
+func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	mygoui.Column(c.Key("settings-sections")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
-		s.renderSettingsCard(c, tok, mp, "settings-appearance", "外观与氛围", cardBg, func() {
-			s.renderSettingRow(c, tok, "row-theme-mode", "主题基调", "默认采用和纸暖白浅色，可随时切换墨韵深色或跟随系统。", func() {
+		s.renderSettingsCard(c, tok, pal, mp, "settings-appearance", "外观与氛围", func() {
+			s.renderSettingRow(c, tok, pal, "row-theme-mode", "主题基调", "默认采用和纸暖白浅色，可随时切换墨韵深色或跟随系统。", func() {
 				mygoui.Row(c.Key("theme-mode-group")).Gap(6).Children(func() {
-					s.renderChoiceChip(c, tok, mp, "theme-mode", "mode-light", "和纸浅色", snap.Settings.ThemeMode == domain.ThemeModeLight, func() {
+					s.renderChoiceChip(c, tok, pal, mp, "theme-mode", "mode-light", "和纸浅色", snap.Settings.ThemeMode == domain.ThemeModeLight, func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSetThemeMode, ThemeMode: domain.ThemeModeLight})
 					})
-					s.renderChoiceChip(c, tok, mp, "theme-mode", "mode-dark", "墨韵深色", snap.Settings.ThemeMode == domain.ThemeModeDark, func() {
+					s.renderChoiceChip(c, tok, pal, mp, "theme-mode", "mode-dark", "墨韵深色", snap.Settings.ThemeMode == domain.ThemeModeDark, func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSetThemeMode, ThemeMode: domain.ThemeModeDark})
 					})
-					s.renderChoiceChip(c, tok, mp, "theme-mode", "mode-system", "跟随系统", snap.Settings.ThemeMode == domain.ThemeModeSystem, func() {
+					s.renderChoiceChip(c, tok, pal, mp, "theme-mode", "mode-system", "跟随系统", snap.Settings.ThemeMode == domain.ThemeModeSystem, func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSetThemeMode, ThemeMode: domain.ThemeModeSystem})
 					})
 				})
 			})
-			mygoui.Box(c).FillWidth().Height(1).Background(toColor(tok.Colors.BorderSubtle)).Transition(mp.surfaceColors)
-			s.renderSettingRow(c, tok, "row-fluid-main", "主窗口微弱流体背景", "默认仅在展开正在播放浮层时渲染雾感流体着色器以保持纸感纯净与低功耗。", func() {
+			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
+			s.renderSettingRow(c, tok, pal, "row-fluid-main", "主窗口微弱流体背景", "默认仅在展开正在播放浮层时渲染雾感流体着色器以保持纸感纯净与低功耗。", func() {
 				fluidLabel := "仅播放页"
 				if snap.Settings.FluidInMainWindow {
 					fluidLabel = "已延展"
 				}
 				next := !snap.Settings.FluidInMainWindow
-				s.renderChoiceChip(c, tok, mp, "", "toggle-fluid-main", fluidLabel, snap.Settings.FluidInMainWindow, func() {
+				s.renderChoiceChip(c, tok, pal, mp, "", "toggle-fluid-main", fluidLabel, snap.Settings.FluidInMainWindow, func() {
 					s.dispatch(domain.Action{Kind: domain.ActionSetFluidInMain, BoolValue: next})
 				})
 			})
-			mygoui.Box(c).FillWidth().Height(1).Background(toColor(tok.Colors.BorderSubtle)).Transition(mp.surfaceColors)
-			s.renderSettingRow(c, tok, "row-reduced-motion", "减弱动态效果", "关闭页面滑移、缩放与共享元素过渡，仅保留极轻淡入淡出（同时跟随系统设置）。", func() {
+			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
+			s.renderSettingRow(c, tok, pal, "row-reduced-motion", "减弱动态效果", "关闭页面滑移、缩放与共享元素过渡，仅保留极轻淡入淡出（同时跟随系统设置）。", func() {
 				motionLabel := "标准动效"
 				if snap.Settings.ReducedMotion {
 					motionLabel = "已减弱"
 				}
 				next := !snap.Settings.ReducedMotion
-				s.renderChoiceChip(c, tok, mp, "", "toggle-reduced-motion", motionLabel, snap.Settings.ReducedMotion, func() {
+				s.renderChoiceChip(c, tok, pal, mp, "", "toggle-reduced-motion", motionLabel, snap.Settings.ReducedMotion, func() {
 					s.dispatch(domain.Action{Kind: domain.ActionSetReducedMotion, BoolValue: next})
 				})
 			})
 		})
 
-		s.renderWallpaperSettingsCard(c, tok, mp, snap, cardBg)
+		s.renderWallpaperSettingsCard(c, tok, pal, mp, snap)
 
-		s.renderSettingsCard(c, tok, mp, "settings-window", "窗口与托盘", cardBg, func() {
-			s.renderSettingRow(c, tok, "row-close-action", "关闭主窗口时", "选择隐藏到系统托盘继续播放，或直接结束程序。", func() {
+		s.renderSettingsCard(c, tok, pal, mp, "settings-window", "窗口与托盘", func() {
+			s.renderSettingRow(c, tok, pal, "row-close-action", "关闭主窗口时", "选择隐藏到系统托盘继续播放，或直接结束程序。", func() {
 				mygoui.Row(c.Key("close-action-group")).Gap(6).Children(func() {
-					s.renderChoiceChip(c, tok, mp, "close-action", "close-tray", "最小化到托盘", snap.Settings.CloseAction == domain.CloseActionTray, func() {
+					s.renderChoiceChip(c, tok, pal, mp, "close-action", "close-tray", "最小化到托盘", snap.Settings.CloseAction == domain.CloseActionTray, func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSetCloseAction, CloseAction: domain.CloseActionTray})
 					})
-					s.renderChoiceChip(c, tok, mp, "close-action", "close-quit", "直接退出", snap.Settings.CloseAction == domain.CloseActionQuit, func() {
+					s.renderChoiceChip(c, tok, pal, mp, "close-action", "close-quit", "直接退出", snap.Settings.CloseAction == domain.CloseActionQuit, func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSetCloseAction, CloseAction: domain.CloseActionQuit})
 					})
 				})
 			})
 		})
 
-		s.renderSettingsCard(c, tok, mp, "settings-storage", "存储路径", cardBg, func() {
+		s.renderSettingsCard(c, tok, pal, mp, "settings-storage", "存储路径", func() {
 			modeText := "标准系统目录（可在程序同级放置 portable.flag 切换便携模式）"
 			if snap.Storage.Portable {
 				modeText = "便携模式（portable.flag 已生效）"
 			}
-			s.renderPathRow(c, tok, "path-mode", "运行模式", modeText)
-			s.renderPathRow(c, tok, "path-data", "数据目录", snap.Storage.DataDir)
-			s.renderPathRow(c, tok, "path-db", "数据库", snap.Storage.DBPath)
-			s.renderPathRow(c, tok, "path-plugins", "插件目录", snap.Storage.PluginsDir)
-			s.renderPathRow(c, tok, "path-themes", "主题目录", snap.Storage.ThemesDir)
-			s.renderPathRow(c, tok, "path-wallpapers", "壁纸目录", snap.Storage.WallpapersDir)
-			s.renderPathRow(c, tok, "path-cache", "音频缓存", snap.Storage.CacheDir)
+			s.renderPathRow(c, tok, pal, "path-mode", "运行模式", modeText)
+			s.renderPathRow(c, tok, pal, "path-data", "数据目录", snap.Storage.DataDir)
+			s.renderPathRow(c, tok, pal, "path-db", "数据库", snap.Storage.DBPath)
+			s.renderPathRow(c, tok, pal, "path-plugins", "插件目录", snap.Storage.PluginsDir)
+			s.renderPathRow(c, tok, pal, "path-themes", "主题目录", snap.Storage.ThemesDir)
+			s.renderPathRow(c, tok, pal, "path-wallpapers", "壁纸目录", snap.Storage.WallpapersDir)
+			s.renderPathRow(c, tok, pal, "path-cache", "音频缓存", snap.Storage.CacheDir)
 		})
 	})
 }
 
-func (s *Shell) renderSettingsCard(c *mygoui.Context, tok theme.Tokens, mp motionProfile, key, title string, cardBg theme.Color, body func()) {
-	mygoui.Column(c.Key(key)).
+func (s *Shell) renderSettingsCard(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, key, title string, body func()) {
+	card := mygoui.Column(c.Key(key)).
 		FillWidth().
-		Padding(tok.Metrics.SpaceMD, 24, tok.Metrics.SpaceMD, 24).
+		Padding(22, 24, 22, 24).
 		Gap(16).
-		Background(toColor(cardBg)).
-		Border(1, toColor(tok.Colors.BorderSubtle)).
-		Radius(tok.Metrics.RadiusLG).
-		Transition(mp.surfaceColors).
-		Children(func() {
-			mygoui.Text(c, title).
-				FontSize(tok.Metrics.FontSM).
-				FontWeight(600).
-				TextColor(toColor(tok.Colors.TextPrimary))
-			body()
-		})
+		Border(1, toColor(pal.border)).
+		Radius(tok.Metrics.RadiusLG)
+	if pal.hasWallpaper {
+		card.Background(mygoui.Transparent).Shadow(0, 8, 28, 0, toColor(pal.cardShadow))
+	} else {
+		card.Background(toColor(pal.cardBg)).Transition(mp.surfaceColors)
+	}
+	card.Children(func() {
+		if pal.hasWallpaper {
+			renderFrostLayer(c, key+"-frost", pal.cardBg, tok.Metrics.RadiusLG, 14)
+		}
+		mygoui.Text(c, title).
+			FontSize(tok.Metrics.FontSM).
+			FontWeight(600).
+			TextColor(toColor(pal.textPrimary))
+		body()
+	})
 }
 
-func (s *Shell) renderSettingRow(c *mygoui.Context, tok theme.Tokens, key, title, desc string, control func()) {
+func (s *Shell) renderSettingRow(c *mygoui.Context, tok theme.Tokens, pal uiPalette, key, title, desc string, control func()) {
 	mygoui.Row(c.Key(key)).FillWidth().Gap(tok.Metrics.SpaceMD).AlignItems(mygoui.Center).Children(func() {
-		mygoui.Column(c).Grow(1).Gap(3).Children(func() {
+		mygoui.Column(c).Grow(1).Gap(4).Children(func() {
 			mygoui.Text(c, title).
 				FontSize(tok.Metrics.FontBody).
-				TextColor(toColor(tok.Colors.TextPrimary))
+				FontWeight(500).
+				TextColor(toColor(pal.textPrimary))
 			mygoui.Text(c, desc).
 				FontSize(tok.Metrics.FontSM).
-				TextColor(toColor(tok.Colors.TextMuted)).
-				LineHeight(1.5)
+				TextColor(toColor(pal.textMuted)).
+				LineHeight(1.55)
 		})
 		control()
 	})
 }
 
-func (s *Shell) renderPathRow(c *mygoui.Context, tok theme.Tokens, key, label, value string) {
+func (s *Shell) renderPathRow(c *mygoui.Context, tok theme.Tokens, pal uiPalette, key, label, value string) {
 	if value == "" {
 		value = "—"
 	}
 	mygoui.Row(c.Key(key)).FillWidth().Gap(tok.Metrics.SpaceMD).AlignItems(mygoui.Start).Children(func() {
 		mygoui.Text(c, label).
-			Width(84).
+			Width(86).
 			FontSize(tok.Metrics.FontSM).
-			TextColor(toColor(tok.Colors.TextMuted))
+			TextColor(toColor(pal.textMuted))
 		mygoui.Text(c, value).
 			Grow(1).
 			FontSize(tok.Metrics.FontSM).
-			TextColor(toColor(tok.Colors.TextSecondary))
+			TextColor(toColor(pal.textSecondary))
 	})
 }
 
-func (s *Shell) renderChoiceChip(c *mygoui.Context, tok theme.Tokens, mp motionProfile, group, key, label string, selected bool, onClick func()) {
+func (s *Shell) renderChoiceChip(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, group, key, label string, selected bool, onClick func()) {
 	chip := mygoui.Box(c.Key(key)).
-		Padding(6, 12, 6, 12).
+		Padding(6, 13, 6, 13).
 		Radius(tok.Metrics.RadiusSM).
 		Cursor(mygoui.CursorPointer).
 		Role(mygoui.RoleButton).
 		Label(label).
 		Focusable()
 
-	textColor := tok.Colors.TextSecondary
-	baseBg := tok.Colors.WindowBg
-	baseBorder := tok.Colors.BorderSubtle
+	textColor := pal.textSecondary
+	baseBg := pal.controlBg
+	baseBorder := pal.controlBorder
+	fontWeight := 400
 	if selected {
-		textColor = tok.Colors.Accent
+		textColor = pal.accent
+		if tok.IsDark() {
+			textColor = pal.textPrimary
+		}
+		fontWeight = 500
 		if group == "" {
-			baseBg = tok.Colors.AccentSoft
-			baseBorder = tok.Colors.Accent
+			baseBg = pal.accentSoft
+			baseBorder = pal.accentBorder
+		} else {
+			baseBg = theme.Color{}
+			baseBorder = theme.Color{}
 		}
 	} else if chip.Hovered() {
-		baseBg = tok.Colors.SurfaceHover
-		textColor = tok.Colors.TextPrimary
+		baseBg = pal.controlHoverBg
+		textColor = pal.textPrimary
 	}
 	chip.Background(toColor(baseBg)).Border(1, toColor(baseBorder)).Transition(mp.hoverColors)
 	chip.OnClick(onClick)
@@ -654,17 +673,19 @@ func (s *Shell) renderChoiceChip(c *mygoui.Context, tok theme.Tokens, mp motionP
 				Right(0).
 				Bottom(0).
 				Left(0).
+				ZIndex(-1).
+				IgnoreInput(true).
 				Radius(tok.Metrics.RadiusSM).
-				Background(toColor(tok.Colors.AccentSoft)).
-				Border(1, toColor(tok.Colors.Accent)).
+				Background(toColor(pal.accentSoft)).
+				Border(1, toColor(pal.accentBorder)).
 				Transition(mp.choiceIndicatorTransition(group))
 		}
-		txt := mygoui.Text(c.Key("chip-label-"+key), label).FontSize(tok.Metrics.FontSM).NoWrap()
+		txt := mygoui.Text(c.Key("chip-label-"+key), label).FontSize(tok.Metrics.FontSM).FontWeight(fontWeight).NoWrap()
 		txt.TextColor(txt.AnimateColor("fg", toColor(textColor), mp.hoverColor))
 	})
 }
 
-func (s *Shell) renderGhostButton(c *mygoui.Context, tok theme.Tokens, mp motionProfile, key, text, label string, onClick func()) mygoui.Element {
+func (s *Shell) renderGhostButton(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, key, text, label string, onClick func()) mygoui.Element {
 	btn := mygoui.Box(c.Key(key)).
 		Padding(6, 12, 6, 12).
 		Radius(tok.Metrics.RadiusSM).
@@ -674,10 +695,10 @@ func (s *Shell) renderGhostButton(c *mygoui.Context, tok theme.Tokens, mp motion
 		Focusable()
 
 	bg := mygoui.Transparent
-	textColor := tok.Colors.TextSecondary
+	textColor := pal.textSecondary
 	if btn.Hovered() {
-		bg = toColor(tok.Colors.SurfaceHover)
-		textColor = tok.Colors.TextPrimary
+		bg = toColor(pal.controlHoverBg)
+		textColor = pal.textPrimary
 	}
 	btn.Background(bg).Transition(mp.hoverColors)
 	btn.OnClick(onClick)
@@ -688,142 +709,152 @@ func (s *Shell) renderGhostButton(c *mygoui.Context, tok theme.Tokens, mp motion
 	return btn
 }
 
-func (s *Shell) renderPlayerBar(c *mygoui.Context, tok theme.Tokens, mp motionProfile, _ domain.Snapshot, hasWallpaper bool) {
-	barBg := tok.Colors.PlayerBarBg
-	if hasWallpaper {
-		barBg = tok.Colors.PlayerBarBg.WithAlpha(0.48)
-	}
-	mygoui.Column(c.Key("player-bar")).
+func (s *Shell) renderPlayerBar(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, _ domain.Snapshot) {
+	bar := mygoui.Column(c.Key("player-bar")).
 		FillWidth().
 		Height(tok.Metrics.PlayerBarHeight).
-		Background(toColor(barBg)).
-		Transition(mp.surfaceColors).
-		AlignItems(mygoui.Stretch).
-		Children(func() {
-			// Minimal hairline progress track (buffered and played segments will animate starting in Phase 1).
-			mygoui.Box(c.Key("progress-rail")).
-				FillWidth().
-				Height(2).
-				Background(toColor(tok.Colors.TrackRail)).
-				Transition(mp.surfaceColors)
+		AlignItems(mygoui.Stretch)
+	if pal.hasWallpaper {
+		bar.Background(mygoui.Transparent)
+	} else {
+		bar.Background(toColor(pal.playerBarBg)).Transition(mp.surfaceColors)
+	}
+	bar.Children(func() {
+		if pal.hasWallpaper {
+			renderFrostLayer(c, "player-bar-frost", pal.playerBarBg, 0, 18)
+		}
+		// Minimal hairline progress track (buffered and played segments will animate starting in Phase 1).
+		mygoui.Box(c.Key("progress-rail")).
+			FillWidth().
+			Height(2).
+			Background(toColor(pal.trackRail)).
+			Transition(mp.surfaceColors)
 
-			mygoui.Row(c.Key("player-bar-inner")).
-				Grow(1).
-				FillWidth().
-				Padding(0, 24, 0, 20).
-				Gap(tok.Metrics.SpaceMD).
-				AlignItems(mygoui.Center).
-				Children(func() {
-					trackTrigger := mygoui.Row(c.Key("open-now-playing")).
-						Bind(&s.openOverlayHandle).
-						Width(260).
-						Gap(12).
-						AlignItems(mygoui.Center).
-						Padding(6, 8, 6, 6).
+		mygoui.Row(c.Key("player-bar-inner")).
+			Grow(1).
+			FillWidth().
+			Padding(0, 24, 0, 20).
+			Gap(tok.Metrics.SpaceMD).
+			AlignItems(mygoui.Center).
+			Children(func() {
+				trackTrigger := mygoui.Row(c.Key("open-now-playing")).
+					Bind(&s.openOverlayHandle).
+					Width(264).
+					Gap(12).
+					AlignItems(mygoui.Center).
+					Padding(6, 8, 6, 6).
+					Radius(tok.Metrics.RadiusSM).
+					Cursor(mygoui.CursorPointer).
+					Role(mygoui.RoleButton).
+					Label("展开正在播放").
+					Focusable()
+				hovered := trackTrigger.Hovered()
+				triggerBg := mygoui.Transparent
+				if hovered {
+					triggerBg = toColor(tok.Colors.SurfaceHover)
+				}
+				trackTrigger.Background(triggerBg).Transition(mp.hoverColors)
+				trackTrigger.OnClick(func() {
+					s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: true})
+				})
+				trackTrigger.Children(func() {
+					cover := mygoui.Box(c.Key("cover-placeholder")).
+						Width(44).
+						Height(44).
 						Radius(tok.Metrics.RadiusSM).
-						Cursor(mygoui.CursorPointer).
-						Role(mygoui.RoleButton).
-						Label("展开正在播放").
-						Focusable()
-					hovered := trackTrigger.Hovered()
-					triggerBg := mygoui.Transparent
-					if hovered {
-						triggerBg = toColor(tok.Colors.SurfaceHover)
+						Background(toColor(pal.artworkBg)).
+						Border(1, toColor(pal.controlBorder)).
+						Transition(mp.surfaceColors)
+					if !mp.reduced {
+						coverPose := mygoui.Pose{}
+						if hovered {
+							coverPose = mygoui.Pose{Y: -1, Scale: 1.04}
+						}
+						cover.AnimatePose(coverPose, mp.hoverPose)
 					}
-					trackTrigger.Background(triggerBg).Transition(mp.hoverColors)
-					trackTrigger.OnClick(func() {
-						s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: true})
-					})
-					trackTrigger.Children(func() {
-						cover := mygoui.Box(c.Key("cover-placeholder")).
-							Width(44).
-							Height(44).
-							Radius(tok.Metrics.RadiusSM).
-							Background(toColor(tok.Colors.ArtworkPlaceholder)).
-							Border(1, toColor(tok.Colors.BorderSubtle)).
-							Transition(mp.surfaceColors)
-						if !mp.reduced {
-							coverPose := mygoui.Pose{}
-							if hovered {
-								coverPose = mygoui.Pose{Y: -1, Scale: 1.04}
-							}
-							cover.AnimatePose(coverPose, mp.hoverPose)
-						}
-						mygoui.Column(c).Gap(2).Children(func() {
-							mygoui.Text(c, "尚未播放").
-								FontSize(tok.Metrics.FontBody).
-								FontWeight(500).
-								TextColor(toColor(tok.Colors.TextPrimary))
-							mygoui.Text(c, "点击展开播放浮层").
-								FontSize(tok.Metrics.FontXS).
-								TextColor(toColor(tok.Colors.TextMuted))
-						})
-					})
-
-					mygoui.Spacer(c)
-
-					mygoui.Row(c.Key("transport-placeholder")).Gap(18).AlignItems(mygoui.Center).Children(func() {
-						mygoui.Text(c, "‹‹").FontSize(13).TextColor(toColor(tok.Colors.TextMuted))
-						playCircle := mygoui.Box(c.Key("play-circle")).
-							Width(36).
-							Height(36).
-							Radius(tok.Metrics.RadiusPill).
-							Border(1, toColor(tok.Colors.BorderStrong)).
-							Background(toColor(tok.Colors.Surface)).
-							Transition(mp.surfaceColors).
-							Center()
-						if !mp.reduced {
-							playPose := mygoui.Pose{}
-							if playCircle.Hovered() {
-								playPose = mygoui.Pose{Scale: 1.05}
-							}
-							playCircle.AnimatePose(playPose, mp.hoverPose)
-						}
-						playCircle.Children(func() {
-							mygoui.Text(c, "▷").FontSize(12).TextColor(toColor(tok.Colors.TextSecondary))
-						})
-						mygoui.Text(c, "››").FontSize(13).TextColor(toColor(tok.Colors.TextMuted))
-					})
-
-					mygoui.Spacer(c)
-
-					mygoui.Row(c.Key("player-bar-actions")).Width(260).Justify(mygoui.End).AlignItems(mygoui.Center).Gap(10).Children(func() {
-						mygoui.Text(c, "00:00 / 00:00").
+					mygoui.Column(c).Gap(2).Children(func() {
+						mygoui.Text(c, "尚未播放").
+							FontSize(tok.Metrics.FontBody).
+							FontWeight(500).
+							TextColor(toColor(pal.textPrimary))
+						mygoui.Text(c, "点击展开播放浮层").
 							FontSize(tok.Metrics.FontXS).
-							TextColor(toColor(tok.Colors.TextMuted))
-						s.renderGhostButton(c, tok, mp, "btn-expand-np", "播放页", "打开播放页", func() {
-							s.dispatch(domain.Action{Kind: domain.ActionToggleNowPlaying})
-						})
+							TextColor(toColor(pal.textMuted))
 					})
 				})
-		})
+
+				mygoui.Spacer(c)
+
+				mygoui.Row(c.Key("transport-placeholder")).Gap(20).AlignItems(mygoui.Center).Children(func() {
+					mygoui.Text(c, "‹‹").FontSize(15).TextColor(toColor(pal.textSecondary))
+					playCircle := mygoui.Box(c.Key("play-circle")).
+						Width(38).
+						Height(38).
+						Radius(tok.Metrics.RadiusPill).
+						Border(1, toColor(pal.borderStrong)).
+						Background(toColor(pal.controlBg)).
+						Transition(mp.surfaceColors).
+						Center()
+					if !mp.reduced {
+						playPose := mygoui.Pose{}
+						if playCircle.Hovered() {
+							playPose = mygoui.Pose{Scale: 1.05}
+						}
+						playCircle.AnimatePose(playPose, mp.hoverPose)
+					}
+					playCircle.Children(func() {
+						mygoui.Text(c, "▷").FontSize(13).TextColor(toColor(pal.textPrimary))
+					})
+					mygoui.Text(c, "››").FontSize(15).TextColor(toColor(pal.textSecondary))
+				})
+
+				mygoui.Spacer(c)
+
+				mygoui.Row(c.Key("player-bar-actions")).Width(264).Justify(mygoui.End).AlignItems(mygoui.Center).Gap(10).Children(func() {
+					mygoui.Text(c, "00:00 / 00:00").
+						FontSize(tok.Metrics.FontXS).
+						TextColor(toColor(pal.textSecondary))
+					s.renderGhostButton(c, tok, pal, mp, "btn-expand-np", "播放页", "打开播放页", func() {
+						s.dispatch(domain.Action{Kind: domain.ActionToggleNowPlaying})
+					})
+				})
+			})
+	})
 }
 
-func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, mp motionProfile, snap domain.Snapshot, hasWallpaper bool) {
+func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	bar := c.TitleBar()
 	topHeight := max(bar.Height, tok.Metrics.TitleBarMinHeight) + 12
 	discColor := toColor(tok.Colors.VinylDisc)
 	grooveColor := toColor(tok.Colors.VinylGroove)
 	labelColor := toColor(tok.Colors.ArtworkPlaceholder)
 	spindleColor := toColor(tok.Colors.OverlayBg)
-	borderColor := toColor(tok.Colors.BorderSubtle)
+	borderColor := toColor(pal.borderStrong)
 	overlayBg := tok.Colors.OverlayBg
-	if hasWallpaper && snap.Settings.Wallpaper.ApplyToNowPlaying {
-		overlayAlpha := min(float32(snap.Settings.Wallpaper.ScrimOpacity)+0.14, 0.88)
+	syncedOverlay := pal.hasWallpaper && snap.Settings.Wallpaper.ApplyToNowPlaying
+	if syncedOverlay {
+		overlayAlpha := min(max(float32(snap.Settings.Wallpaper.ScrimOpacity)+0.24, 0.48), 0.88)
 		overlayBg = tok.Colors.OverlayBg.WithAlpha(overlayAlpha)
 	}
 
-	mygoui.Column(c.Key("now-playing-overlay")).
+	overlay := mygoui.Column(c.Key("now-playing-overlay")).
 		Absolute().
 		Top(0).
 		Right(0).
 		Bottom(0).
 		Left(0).
 		ZIndex(20).
-		Background(toColor(overlayBg)).
 		Transition(mp.overlay).
-		AlignItems(mygoui.Stretch).
-		Children(func() {
+		AlignItems(mygoui.Stretch)
+	if syncedOverlay {
+		overlay.Background(mygoui.Transparent)
+	} else {
+		overlay.Background(toColor(overlayBg))
+	}
+	overlay.Children(func() {
+			if syncedOverlay {
+				renderFrostLayer(c, "np-overlay-frost", overlayBg, 0, 22)
+			}
 			mygoui.Row(c.Key("np-header")).
 				FillWidth().
 				Height(topHeight).
@@ -833,9 +864,10 @@ func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, mp 
 				Children(func() {
 					mygoui.Text(c, "NOW PLAYING · "+snap.Settings.NowPlayingSkin).
 						FontSize(tok.Metrics.FontXS).
-						TextColor(toColor(tok.Colors.TextMuted))
+						FontWeight(600).
+						TextColor(toColor(pal.textSecondary))
 					mygoui.Spacer(c)
-					s.renderGhostButton(c, tok, mp, "close-now-playing", "收起", "收起正在播放", func() {
+					s.renderGhostButton(c, tok, pal, mp, "close-now-playing", "收起", "收起正在播放", func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: false})
 					}).Bind(&s.closeOverlayHandle)
 				})
@@ -893,10 +925,10 @@ func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, mp 
 						mygoui.Text(c, "暂未播放曲目").
 							FontSize(22).
 							FontWeight(500).
-							TextColor(toColor(tok.Colors.TextPrimary))
+							TextColor(toColor(pal.textPrimary))
 						mygoui.Text(c, "Phase 4 将在此呈现雾感流体背景与可切换的黑胶 / 沉浸歌词 / 极简皮肤（按 Esc 收起）").
 							FontSize(tok.Metrics.FontSM).
-							TextColor(toColor(tok.Colors.TextMuted))
+							TextColor(toColor(pal.textSecondary))
 					})
 				})
 		})

@@ -39,34 +39,52 @@ const (
 
 // Colors gathers every semantic color consumed by internal/ui.
 type Colors struct {
-	WindowBg           Color `json:"window_bg"`
-	SidebarBg          Color `json:"sidebar_bg"`
-	SidebarVibrancyBg  Color `json:"sidebar_vibrancy_bg"`
-	Surface            Color `json:"surface"`
-	SurfaceHover       Color `json:"surface_hover"`
-	SurfaceActive      Color `json:"surface_active"`
-	PlayerBarBg        Color `json:"player_bar_bg"`
-	OverlayBg          Color `json:"overlay_bg"`
-	OverlayCardBg      Color `json:"overlay_card_bg"`
-	TextPrimary        Color `json:"text_primary"`
-	TextSecondary      Color `json:"text_secondary"`
-	TextMuted          Color `json:"text_muted"`
-	TextOnAccent       Color `json:"text_on_accent"`
-	BorderSubtle       Color `json:"border_subtle"`
-	BorderStrong       Color `json:"border_strong"`
-	Accent             Color `json:"accent"`
-	AccentHover        Color `json:"accent_hover"`
-	AccentPressed      Color `json:"accent_pressed"`
-	AccentSoft         Color `json:"accent_soft"`
-	NoticeBg           Color `json:"notice_bg"`
-	NoticeBorder       Color `json:"notice_border"`
-	Danger             Color `json:"danger"`
-	TrackRail          Color `json:"track_rail"`
-	TrackBuffer        Color `json:"track_buffer"`
-	TrackFill          Color `json:"track_fill"`
-	ArtworkPlaceholder Color `json:"artwork_placeholder"`
-	VinylDisc          Color `json:"vinyl_disc"`
-	VinylGroove        Color `json:"vinyl_groove"`
+	WindowBg               Color `json:"window_bg"`
+	SidebarBg              Color `json:"sidebar_bg"`
+	SidebarVibrancyBg      Color `json:"sidebar_vibrancy_bg"`
+	Surface                Color `json:"surface"`
+	SurfaceHover           Color `json:"surface_hover"`
+	SurfaceActive          Color `json:"surface_active"`
+	ControlBg              Color `json:"control_bg"`
+	ControlHoverBg         Color `json:"control_hover_bg"`
+	ControlBorder          Color `json:"control_border"`
+	PlayerBarBg            Color `json:"player_bar_bg"`
+	OverlayBg              Color `json:"overlay_bg"`
+	OverlayCardBg          Color `json:"overlay_card_bg"`
+	GlassSidebarBg         Color `json:"glass_sidebar_bg"`
+	GlassCardBg            Color `json:"glass_card_bg"`
+	GlassPlayerBarBg       Color `json:"glass_player_bar_bg"`
+	GlassControlBg         Color `json:"glass_control_bg"`
+	GlassControlHoverBg    Color `json:"glass_control_hover_bg"`
+	GlassControlBorder     Color `json:"glass_control_border"`
+	GlassBorder            Color `json:"glass_border"`
+	GlassDivider           Color `json:"glass_divider"`
+	GlassShadow            Color `json:"glass_shadow"`
+	GlassArtworkBg         Color `json:"glass_artwork_bg"`
+	GlassTrackRail         Color `json:"glass_track_rail"`
+	TextPrimary            Color `json:"text_primary"`
+	TextSecondary          Color `json:"text_secondary"`
+	TextMuted              Color `json:"text_muted"`
+	WallpaperTextSecondary Color `json:"wallpaper_text_secondary"`
+	WallpaperTextMuted     Color `json:"wallpaper_text_muted"`
+	WallpaperTextShadow    Color `json:"wallpaper_text_shadow"`
+	TextOnAccent           Color `json:"text_on_accent"`
+	BorderSubtle           Color `json:"border_subtle"`
+	BorderStrong           Color `json:"border_strong"`
+	Accent                 Color `json:"accent"`
+	AccentHover            Color `json:"accent_hover"`
+	AccentPressed          Color `json:"accent_pressed"`
+	AccentSoft             Color `json:"accent_soft"`
+	AccentBorder           Color `json:"accent_border"`
+	NoticeBg               Color `json:"notice_bg"`
+	NoticeBorder           Color `json:"notice_border"`
+	Danger                 Color `json:"danger"`
+	TrackRail              Color `json:"track_rail"`
+	TrackBuffer            Color `json:"track_buffer"`
+	TrackFill              Color `json:"track_fill"`
+	ArtworkPlaceholder     Color `json:"artwork_placeholder"`
+	VinylDisc              Color `json:"vinyl_disc"`
+	VinylGroove            Color `json:"vinyl_groove"`
 }
 
 // Metrics defines spacing, corner radius, typography scale, and shell dimensions.
@@ -118,16 +136,16 @@ func defaultMetrics() Metrics {
 		RadiusMD:          10,
 		RadiusLG:          14,
 		RadiusPill:        999,
-		FontXS:            11,
-		FontSM:            12.5,
-		FontBody:          13.5,
-		FontBrand:         15,
-		FontHeading:       16,
-		FontTitle:         26,
-		SidebarWidth:      220,
+		FontXS:            12,
+		FontSM:            13,
+		FontBody:          14,
+		FontBrand:         16,
+		FontHeading:       17,
+		FontTitle:         28,
+		SidebarWidth:      224,
 		PlayerBarHeight:   76,
-		TitleBarMinHeight: 40,
-		ContentMaxWidth:   820,
+		TitleBarMinHeight: 42,
+		ContentMaxWidth:   840,
 	}
 }
 
@@ -139,40 +157,58 @@ func WashiLight() Tokens {
 		Name:          "和纸浅色",
 		Variant:       VariantLight,
 		Colors: Colors{
-			WindowBg:           rgb(247, 245, 240),
-			SidebarBg:          rgb(241, 238, 231),
-			SidebarVibrancyBg:  rgba(245, 242, 236, 0.72),
-			Surface:            rgb(252, 251, 248),
-			SurfaceHover:       rgb(239, 235, 227),
-			SurfaceActive:      rgb(231, 226, 216),
-			PlayerBarBg:        rgb(244, 241, 234),
-			OverlayBg:          rgb(245, 242, 235),
-			OverlayCardBg:      rgba(252, 251, 248, 0.86),
-			TextPrimary:        rgb(34, 32, 29),
-			TextSecondary:      rgb(95, 90, 82),
-			TextMuted:          rgb(142, 136, 126),
-			TextOnAccent:       rgb(250, 248, 244),
-			BorderSubtle:       rgb(228, 223, 213),
-			BorderStrong:       rgb(206, 199, 185),
-			Accent:             rgb(63, 90, 103),
-			AccentHover:        rgb(52, 76, 87),
-			AccentPressed:      rgb(42, 62, 71),
-			AccentSoft:         rgba(63, 90, 103, 0.10),
-			NoticeBg:           rgb(239, 235, 226),
-			NoticeBorder:       rgb(214, 206, 191),
-			Danger:             rgb(158, 71, 66),
-			TrackRail:          rgb(226, 221, 210),
-			TrackBuffer:        rgb(207, 200, 185),
-			TrackFill:          rgb(63, 90, 103),
-			ArtworkPlaceholder: rgb(233, 228, 218),
-			VinylDisc:          rgb(36, 34, 31),
-			VinylGroove:        rgba(247, 245, 240, 0.08),
+			WindowBg:               rgb(247, 245, 240),
+			SidebarBg:              rgb(241, 238, 231),
+			SidebarVibrancyBg:      rgba(246, 243, 237, 0.74),
+			Surface:                rgb(252, 251, 248),
+			SurfaceHover:           rgba(36, 32, 26, 0.06),
+			SurfaceActive:          rgba(36, 32, 26, 0.11),
+			ControlBg:              rgb(243, 240, 233),
+			ControlHoverBg:         rgb(235, 231, 222),
+			ControlBorder:          rgba(36, 32, 26, 0.14),
+			PlayerBarBg:            rgb(243, 240, 233),
+			OverlayBg:              rgb(245, 242, 235),
+			OverlayCardBg:          rgba(252, 251, 248, 0.88),
+			GlassSidebarBg:         rgba(249, 247, 243, 0.68),
+			GlassCardBg:            rgba(253, 252, 249, 0.78),
+			GlassPlayerBarBg:       rgba(248, 246, 241, 0.78),
+			GlassControlBg:         rgba(255, 254, 252, 0.68),
+			GlassControlHoverBg:    rgba(255, 255, 255, 0.90),
+			GlassControlBorder:     rgba(36, 32, 26, 0.16),
+			GlassBorder:            rgba(255, 255, 255, 0.76),
+			GlassDivider:           rgba(34, 31, 26, 0.12),
+			GlassShadow:            rgba(28, 24, 18, 0.09),
+			GlassArtworkBg:         rgba(232, 227, 217, 0.82),
+			GlassTrackRail:         rgba(34, 31, 26, 0.14),
+			TextPrimary:            rgb(26, 24, 21),
+			TextSecondary:          rgb(64, 59, 52),
+			TextMuted:              rgb(96, 90, 81),
+			WallpaperTextSecondary: rgb(42, 38, 33),
+			WallpaperTextMuted:     rgb(68, 63, 56),
+			WallpaperTextShadow:    rgba(252, 250, 246, 0.90),
+			TextOnAccent:           rgb(250, 248, 244),
+			BorderSubtle:           rgba(36, 32, 26, 0.11),
+			BorderStrong:           rgba(36, 32, 26, 0.24),
+			Accent:                 rgb(41, 72, 87),
+			AccentHover:            rgb(33, 59, 72),
+			AccentPressed:          rgb(26, 47, 58),
+			AccentSoft:             rgba(41, 72, 87, 0.13),
+			AccentBorder:           rgba(41, 72, 87, 0.56),
+			NoticeBg:               rgba(244, 240, 231, 0.92),
+			NoticeBorder:           rgba(36, 32, 26, 0.16),
+			Danger:                 rgb(158, 62, 57),
+			TrackRail:              rgb(224, 219, 208),
+			TrackBuffer:            rgb(202, 195, 181),
+			TrackFill:              rgb(41, 72, 87),
+			ArtworkPlaceholder:     rgb(233, 228, 218),
+			VinylDisc:              rgb(36, 34, 31),
+			VinylGroove:            rgba(247, 245, 240, 0.08),
 		},
 		Metrics: defaultMetrics(),
 	}
 }
 
-// SumiDark is the paired muted ink minimal dark preset.
+// SumiDark is the paired muted ink minimal dark preset with soft luminous hairlines for layered surfaces.
 func SumiDark() Tokens {
 	return Tokens{
 		SchemaVersion: domain.ThemeSchemaVersion,
@@ -180,34 +216,52 @@ func SumiDark() Tokens {
 		Name:          "墨韵深色",
 		Variant:       VariantDark,
 		Colors: Colors{
-			WindowBg:           rgb(22, 21, 19),
-			SidebarBg:          rgb(27, 25, 23),
-			SidebarVibrancyBg:  rgba(24, 22, 20, 0.72),
-			Surface:            rgb(32, 30, 27),
-			SurfaceHover:       rgb(40, 37, 33),
-			SurfaceActive:      rgb(49, 45, 40),
-			PlayerBarBg:        rgb(25, 24, 21),
-			OverlayBg:          rgb(20, 19, 17),
-			OverlayCardBg:      rgba(34, 32, 28, 0.86),
-			TextPrimary:        rgb(234, 229, 220),
-			TextSecondary:      rgb(167, 160, 149),
-			TextMuted:          rgb(117, 111, 102),
-			TextOnAccent:       rgb(21, 20, 18),
-			BorderSubtle:       rgb(44, 41, 36),
-			BorderStrong:       rgb(65, 60, 52),
-			Accent:             rgb(143, 170, 184),
-			AccentHover:        rgb(162, 187, 200),
-			AccentPressed:      rgb(123, 151, 166),
-			AccentSoft:         rgba(143, 170, 184, 0.14),
-			NoticeBg:           rgb(37, 34, 29),
-			NoticeBorder:       rgb(62, 56, 47),
-			Danger:             rgb(200, 117, 111),
-			TrackRail:          rgb(47, 44, 39),
-			TrackBuffer:        rgb(72, 67, 59),
-			TrackFill:          rgb(143, 170, 184),
-			ArtworkPlaceholder: rgb(37, 35, 31),
-			VinylDisc:          rgb(14, 13, 12),
-			VinylGroove:        rgba(234, 229, 220, 0.08),
+			WindowBg:               rgb(20, 20, 22),
+			SidebarBg:              rgb(26, 26, 29),
+			SidebarVibrancyBg:      rgba(24, 24, 27, 0.72),
+			Surface:                rgb(33, 33, 37),
+			SurfaceHover:           rgba(255, 255, 255, 0.08),
+			SurfaceActive:          rgba(255, 255, 255, 0.14),
+			ControlBg:              rgba(255, 255, 255, 0.07),
+			ControlHoverBg:         rgba(255, 255, 255, 0.14),
+			ControlBorder:          rgba(255, 255, 255, 0.14),
+			PlayerBarBg:            rgb(24, 24, 27),
+			OverlayBg:              rgb(18, 18, 20),
+			OverlayCardBg:          rgba(30, 30, 34, 0.88),
+			GlassSidebarBg:         rgba(18, 18, 22, 0.66),
+			GlassCardBg:            rgba(20, 20, 24, 0.74),
+			GlassPlayerBarBg:       rgba(17, 17, 21, 0.76),
+			GlassControlBg:         rgba(255, 255, 255, 0.10),
+			GlassControlHoverBg:    rgba(255, 255, 255, 0.18),
+			GlassControlBorder:     rgba(255, 255, 255, 0.18),
+			GlassBorder:            rgba(255, 255, 255, 0.16),
+			GlassDivider:           rgba(255, 255, 255, 0.11),
+			GlassShadow:            rgba(0, 0, 0, 0.30),
+			GlassArtworkBg:         rgba(255, 255, 255, 0.10),
+			GlassTrackRail:         rgba(255, 255, 255, 0.16),
+			TextPrimary:            rgb(245, 243, 239),
+			TextSecondary:          rgb(214, 210, 204),
+			TextMuted:              rgb(182, 177, 170),
+			WallpaperTextSecondary: rgb(232, 229, 224),
+			WallpaperTextMuted:     rgb(204, 200, 194),
+			WallpaperTextShadow:    rgba(8, 8, 11, 0.82),
+			TextOnAccent:           rgb(19, 21, 24),
+			BorderSubtle:           rgba(255, 255, 255, 0.10),
+			BorderStrong:           rgba(255, 255, 255, 0.24),
+			Accent:                 rgb(164, 198, 216),
+			AccentHover:            rgb(184, 214, 230),
+			AccentPressed:          rgb(142, 179, 199),
+			AccentSoft:             rgba(164, 198, 216, 0.22),
+			AccentBorder:           rgba(164, 198, 216, 0.64),
+			NoticeBg:               rgba(34, 34, 40, 0.90),
+			NoticeBorder:           rgba(255, 255, 255, 0.16),
+			Danger:                 rgb(228, 126, 120),
+			TrackRail:              rgba(255, 255, 255, 0.14),
+			TrackBuffer:            rgba(255, 255, 255, 0.26),
+			TrackFill:              rgb(164, 198, 216),
+			ArtworkPlaceholder:     rgba(255, 255, 255, 0.08),
+			VinylDisc:              rgb(14, 14, 16),
+			VinylGroove:            rgba(245, 243, 239, 0.09),
 		},
 		Metrics: defaultMetrics(),
 	}
@@ -234,7 +288,6 @@ func Resolve(themeID string, mode domain.ThemeMode, systemDark bool) Tokens {
 		}
 		return WashiLight()
 	default:
-		// Unknown or removed external theme IDs fall back safely to the matching polarity preset.
 		if wantDark {
 			return SumiDark()
 		}

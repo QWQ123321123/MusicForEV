@@ -362,11 +362,29 @@ func TestShellWallpaperBackdropActuallyRenders(t *testing.T) {
 		if int(mainBlank.B)-int(mainBlank.R) < 80 {
 			t.Fatalf("blur=%.0f mainBlank pixel %+v shows wallpaper is too faint", blur, mainBlank)
 		}
-		if int(cardPx.B)-int(cardPx.R) < 30 {
-			t.Fatalf("blur=%.0f card pixel %+v shows card surface hides wallpaper excessively", blur, cardPx)
+		if int(cardPx.B)-int(cardPx.R) < 20 {
+			t.Fatalf("blur=%.0f card pixel %+v shows frosted card lost wallpaper tint", blur, cardPx)
 		}
 		if int(cornerPx.B)-int(cornerPx.R) < 80 {
 			t.Fatalf("blur=%.0f corner pixel %+v shows wallpaper is NOT filling edges", blur, cornerPx)
 		}
+	}
+
+	// Dark theme with very low scrim (11%) over a pure white wallpaper must keep frosted cards dark and legible.
+	white := solidBitmap(color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	s := domain.DefaultSettings()
+	s.ThemeMode = domain.ThemeModeDark
+	s.Wallpaper.DarkID = "white.png"
+	s.Wallpaper.ScrimOpacity = 0.11
+	_, _, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:    domain.NavLibrary,
+		Settings:   s,
+		Wallpapers: []domain.WallpaperItem{{ID: "white.png", Name: "white", Kind: domain.WallpaperKindImage}},
+	}, stubWallpaperMedia{bitmaps: map[string]*mygoui.Bitmap{"white.png": white}}, nil)
+	settleTransitions(tt)
+	darkCard := tt.Image().RGBAAt(500, 220)
+	t.Logf("dark card over white wallpaper (11%% scrim) = %+v", darkCard)
+	if darkCard.R > 90 || darkCard.G > 90 || darkCard.B > 90 {
+		t.Fatalf("dark frosted card washed out over white wallpaper: %+v", darkCard)
 	}
 }
