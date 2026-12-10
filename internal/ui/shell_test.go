@@ -845,3 +845,209 @@ func TestShellMarketplaceTabsPreviewAndEscalation(t *testing.T) {
 		}
 	}
 }
+
+func TestShellPlaylistsTagsSmartAndStatsFlow(t *testing.T) {
+	liveTrack := domain.Track{
+		Key:        "local:1",
+		SourceID:   "local",
+		ItemID:     "1",
+		Title:      "Night Rain",
+		Artist:     "Aoi",
+		Album:      "Quiet",
+		DurationMS: 205_000,
+		Available:  true,
+	}
+	missingEntry := domain.PlaylistEntry{
+		Item: domain.PlaylistItem{
+			ID:             7,
+			PlaylistID:     1,
+			Position:       0,
+			TrackKey:       "oldplug:9",
+			SnapTitle:      "Lost Echo",
+			SnapArtist:     "Sora",
+			SnapDurationMS: 180_000,
+		},
+		Available: false,
+	}
+	var actions []domain.Action
+	var state *domain.Snapshot
+	state, shell, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:       domain.NavLibrary,
+		Settings:      domain.DefaultSettings(),
+		LibraryTracks: []domain.Track{liveTrack},
+		TrackMeta: map[domain.TrackKey]domain.TrackUserSummary{
+			liveTrack.Key: {InLibrary: true, Liked: true, Rating: 4, PlayCount: 3},
+		},
+		Playlists: domain.PlaylistsState{
+			Items:      []domain.PlaylistSummary{{Playlist: domain.Playlist{ID: 1, Name: "Late Night"}, TrackCount: 1, TotalDurationMS: 180_000}},
+			SelectedID: 1,
+			Entries:    []domain.PlaylistEntry{missingEntry},
+		},
+		Tags: domain.TagsState{
+			All: []domain.TagWithCount{
+				{Tag: domain.Tag{ID: 11, Name: "mood/night"}, Namespace: "mood", ShortName: "night", TrackCount: 2},
+			},
+			Tracks: []domain.Track{liveTrack},
+		},
+		SmartPlaylists: domain.SmartPlaylistsState{
+			Items: []domain.SmartPlaylist{
+				{ID: 1, Name: "红心收藏", RuleJSON: `{"schema_version":1,"logic":"all","conditions":[{"field":"liked","op":"is_true"}]}`, SortBy: "added_at", SortDir: "desc"},
+			},
+			SelectedID:   1,
+			PreviewCount: 1,
+			Tracks:       []domain.Track{liveTrack},
+		},
+		Stats: domain.StatsReport{
+			Window:         domain.StatsWindow7Days,
+			TotalListenMS:  3_900_000,
+			TotalEvents:    12,
+			CompletedCount: 10,
+			SkippedCount:   2,
+			UniqueTracks:   6,
+			HourlyMS:       [24]int64{22: 1_800_000, 23: 2_100_000},
+			TopTracks:      []domain.StatsRankItem{{Key: "local:1", Title: "Night Rain", Subtitle: "Aoi", PlayCount: 5, ListenMS: 1_200_000}},
+			Recent: []domain.StatsRecentEvent{
+				{Event: domain.PlayEvent{ID: 1, TrackKey: "local:1", SourceID: "local", StartedAt: time.Unix(1_700_000_000, 0), ListenedMS: 120_000, Outcome: domain.PlayOutcomeCompleted}, Title: "Night Rain", Artist: "Aoi"},
+			},
+		},
+	}, nil, func(a domain.Action) {
+		actions = append(actions, a)
+		switch a.Kind {
+		case domain.ActionInspectTrack:
+			if state.InspectedKey == a.TrackKey {
+				state.InspectedKey = ""
+			} else {
+				state.InspectedKey = a.TrackKey
+			}
+		case domain.ActionOpenRelink:
+			if a.Track != nil {
+				state.Relink = &domain.RelinkState{OldTrack: *a.Track, Query: a.Track.Title, Candidates: []domain.Track{liveTrack}}
+			}
+		case domain.ActionCloseRelink:
+			state.Relink = nil
+		case domain.ActionSetStatsWindow:
+			state.Stats.Window = a.StatsWindow
+		}
+	})
+	tt.SetSize(1180, 1400)
+	settleTransitions(tt)
+
+	// Library inspector open/close toggle (disappear/reappear verification).
+	if err := tt.Click("曲目详情 Night Rain"); err != nil {
+		t.Fatalf("open track inspector failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("保存备注") {
+		t.Fatalf("expected inline track inspector after click: %q", tt.Texts())
+	}
+	if err := tt.Click("收起曲目详情"); err != nil {
+		t.Fatalf("close track inspector failed: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("保存备注") {
+		t.Fatalf("expected inline track inspector hidden after close")
+	}
+
+	// Playlists page showing unavailable snapshot badge + Relink modal flow.
+	if err := tt.Click("歌单"); err != nil {
+		t.Fatalf("navigate to playlists failed: %v", err)
+	}
+	settleTransitions(tt)
+	if !tt.HasText("缺源") || !tt.HasText("Lost Echo") {
+		t.Fatalf("expected unavailable playlist snapshot placeholder: %q", tt.Texts())
+	}
+	if err := tt.Click("换源"); err != nil {
+		t.Fatalf("open relink overlay failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("手动跨源换源") {
+		t.Fatalf("expected relink overlay dialog: %q", tt.Texts())
+	}
+	if err := tt.Click("确认换源"); err != nil {
+		t.Fatalf("confirm relink click failed: %v", err)
+	}
+	tt.Key(0, mygoui.KeyEscape)
+	tt.Frame()
+	if state.Relink != nil {
+		t.Fatalf("expected Escape key to close relink overlay")
+	}
+
+	// Tags page: namespace heading, create tag, cycle tag filter.
+	if err := tt.Click("标签"); err != nil {
+		t.Fatalf("navigate to tags failed: %v", err)
+	}
+	settleTransitions(tt)
+	if !tt.HasText("mood") {
+		t.Fatalf("expected namespace group heading 'mood': %q", tt.Texts())
+	}
+	shell.tagNewName = "lang/jp"
+	tt.Frame()
+	if err := tt.Click("新建标签"); err != nil {
+		t.Fatalf("create tag click failed: %v", err)
+	}
+	if err := tt.Click("筛选标签 mood/night"); err != nil {
+		t.Fatalf("cycle tag filter click failed: %v", err)
+	}
+
+	// Smart playlists page: nested visual builder add-subgroup, save & preview dispatch.
+	if err := tt.Click("智能歌单"); err != nil {
+		t.Fatalf("navigate to smart playlists failed: %v", err)
+	}
+	settleTransitions(tt)
+	if !tt.HasText("实时命中 1 首") {
+		t.Fatalf("expected live hit count preview text: %q", tt.Texts())
+	}
+	if err := tt.Click("添加嵌套条件分组"); err != nil {
+		t.Fatalf("add nested rule group failed: %v", err)
+	}
+	if err := tt.Click("保存规则"); err != nil {
+		t.Fatalf("save smart playlist failed: %v", err)
+	}
+
+	// Stats page: KPI overview, 24h chart heading, window switch.
+	if err := tt.Click("听歌统计"); err != nil {
+		t.Fatalf("navigate to stats failed: %v", err)
+	}
+	settleTransitions(tt)
+	if !tt.HasText("24 小时时段分布") || !tt.HasText("1 小时 5 分") {
+		t.Fatalf("expected stats chart and duration KPI: %q", tt.Texts())
+	}
+	if err := tt.Click("近 30 天"); err != nil {
+		t.Fatalf("switch stats window failed: %v", err)
+	}
+
+	// Settings page: sanitized backup export/import actions.
+	if err := tt.Click("外观与设置"); err != nil {
+		t.Fatalf("navigate to settings failed: %v", err)
+	}
+	tt.SetSize(1180, 2100)
+	settleTransitions(tt)
+	if err := tt.Click("导出脱敏 JSON 备份"); err != nil {
+		t.Fatalf("click export backup failed: %v", err)
+	}
+	if err := tt.Click("导入 JSON 备份"); err != nil {
+		t.Fatalf("click import backup failed: %v", err)
+	}
+
+	seen := map[domain.ActionKind]bool{}
+	for _, a := range actions {
+		seen[a.Kind] = true
+	}
+	for _, want := range []domain.ActionKind{
+		domain.ActionInspectTrack,
+		domain.ActionOpenRelink,
+		domain.ActionConfirmRelink,
+		domain.ActionCloseRelink,
+		domain.ActionCreateTag,
+		domain.ActionCycleTagFilter,
+		domain.ActionPreviewSmartPlaylist,
+		domain.ActionSaveSmartPlaylist,
+		domain.ActionSetStatsWindow,
+		domain.ActionExportBackup,
+		domain.ActionImportBackup,
+	} {
+		if !seen[want] {
+			t.Fatalf("missing Phase 3 action %q in %+v", want, actions)
+		}
+	}
+}

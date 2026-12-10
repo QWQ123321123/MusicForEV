@@ -376,7 +376,24 @@ func (s *Shell) renderCatalogTrackList(c *mygoui.Context, tok theme.Tokens, pal 
 					}
 				})
 
+				um := snap.TrackMeta[item.Key]
+				heart := "♡"
+				if um.Liked {
+					heart = "♥"
+				}
 				mygoui.Text(c, formatDurationMS(item.DurationMS)).Shrink(0).Width(48).TextAlign(mygoui.End).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+				s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("%s-like-%d", prefix, idx), heart, "红心并收藏 "+title, func() {
+					cp := item
+					s.dispatch(domain.Action{Kind: domain.ActionSetTrackLiked, Track: &cp, BoolValue: !um.Liked})
+				})
+				if !um.InLibrary {
+					s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("%s-collect-%d", prefix, idx), "+曲库", "收藏 "+title+" 到曲库", func() {
+						cp := item
+						s.dispatch(domain.Action{Kind: domain.ActionCollectTrack, Track: &cp})
+					})
+				} else {
+					mygoui.Text(c, "已入库").Shrink(0).FontSize(11).TextColor(toColor(pal.accent)).NoWrap()
+				}
 				s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("%s-next-%d", prefix, idx), "下一首", "下一首试听 "+title, func() {
 					cp := item
 					s.dispatch(domain.Action{Kind: domain.ActionPlayNext, Track: &cp})

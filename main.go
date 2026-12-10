@@ -60,6 +60,7 @@ func main() {
 		audHost     *audioHost
 		plgHost     *pluginHost
 		mktHost     *marketHost
+		libHost     *libraryHost
 		tray        *mygo.Tray
 		offThemeSub func()
 		quitting    atomic.Bool
@@ -69,6 +70,9 @@ func main() {
 
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		quitting.Store(true)
+		if libHost != nil {
+			libHost.FlushStats()
+		}
 		if audHost != nil {
 			audHost.SaveSession()
 		}
@@ -83,6 +87,9 @@ func main() {
 		}
 		if audHost != nil {
 			audHost.Close()
+		}
+		if libHost != nil {
+			libHost.Close()
 		}
 		if mktHost != nil {
 			mktHost.Close()
@@ -206,12 +213,17 @@ func main() {
 			log.Printf("load embedded demo catalog fs: %v", demoErr)
 		}
 		mktHost = newMarketHost(win, st, ctrl, plgHost, paths, demoFS)
+		libHost = newLibraryHost(win, st, ctrl, audHost)
 		plgHost.onPluginsChanged = func() {
 			mktHost.ReloadCached()
+			libHost.RefreshAll()
 		}
 		audHost.onTrackChanged = func(tr *domain.Track) {
 			plgHost.LoadLyrics(tr, false)
 		}
+		audHost.onPlaybackSnapshot = libHost.OnPlaybackSnapshot
+		audHost.onPlaybackContext = libHost.SetPlaybackContext
+		audHost.onLibraryScanned = libHost.RefreshAll
 
 		ctrl.SetHooks(app.Hooks{
 			PostUpdate: func(fn func()) {
@@ -259,11 +271,15 @@ func main() {
 			OnMarketAction: func(action domain.Action) {
 				mktHost.HandleAction(action)
 			},
+			OnLibraryAction: func(action domain.Action) {
+				libHost.HandleAction(action)
+			},
 		})
 		wpHost.Sync()
 		audHost.RestoreInitialState(libraryTracks, sessionTracks, session)
 		plgHost.Start()
 		mktHost.Start()
+		libHost.Start()
 
 		win.OnHide(func() {
 			wpHost.SetWindowHidden(true)

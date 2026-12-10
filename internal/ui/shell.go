@@ -60,15 +60,15 @@ var sectionMeta = map[domain.NavSection]pageMeta{
 		displayHeader: "Discover",
 		eyebrow:       "DISCOVER",
 		title:         "发现",
-		summary:       "尚未启用在线音源插件。",
-		detail:        "Phase 2 将接入 MusicForEV 插件宿主，用于浏览第三方插件提供的首页推荐与分区榜单。",
+		summary:       "浏览第三方在线音源插件提供的首页推荐与分区榜单。",
+		detail:        "启用支持发现能力的音源插件后即可在此试听；试听不会自动写入个人曲库。",
 	},
 	domain.NavSearch: {
 		displayHeader: "Search",
 		eyebrow:       "SEARCH",
 		title:         "搜索",
-		summary:       "跨音源与本地曲库检索入口已就绪。",
-		detail:        "后续将在这里聚合在线插件搜索结果与本地 SQLite FTS5 全文检索；试听不会自动写入个人曲库。",
+		summary:       "跨音源与本地曲库全文检索，试听不自动污染个人曲库。",
+		detail:        "聚合本地 SQLite FTS5 与已启用在线插件的检索结果，收藏、点红心或打标后自动沉淀入库。",
 	},
 	domain.NavLibrary: {
 		displayHeader: "Library",
@@ -81,29 +81,29 @@ var sectionMeta = map[domain.NavSection]pageMeta{
 		displayHeader: "Playlists",
 		eyebrow:       "PLAYLISTS",
 		title:         "歌单",
-		summary:       "尚未创建歌单。",
-		detail:        "支持混排来自不同插件与本地目录的曲目，并在原音源失效时保留曲目快照以便手动重新匹配。",
+		summary:       "跨音源与本地曲目自由混排，失效曲目自动保留快照以便手动换源。",
+		detail:        "在左侧输入名称即可新建歌单，随后在“全部曲库”中展开任意曲目的“详情”快速加入。",
 	},
 	domain.NavSmartPlaylists: {
 		displayHeader: "Smart Playlists",
 		eyebrow:       "SMART PLAYLISTS",
 		title:         "智能歌单",
-		summary:       "用克制的条件组合整理常听与遗忘的歌。",
-		detail:        "Phase 3 将提供嵌套 且 / 或 / 非 可视化条件构造器与实时命中数预览，底层统一编译为参数化 SQL。",
+		summary:       "用嵌套 且 / 或 / 非 可视化条件组合整理常听与遗忘的歌，实时预览命中数。",
+		detail:        "所有字段、运算符与排序键均经白名单校验并编译为参数化 SQL 查询。",
 	},
 	domain.NavTags: {
 		displayHeader: "Tags",
 		eyebrow:       "TAGS",
 		title:         "标签",
-		summary:       "尚未建立个人标签。",
-		detail:        "支持命名空间分组（如 mood/night、lang/jp、scene/focus）、批量打标以及交集 / 并集 / 排除筛选。",
+		summary:       "支持命名空间分组、且 / 或 / 非 多维组合筛选与批量打标。",
+		detail:        "使用斜杠建立分层标签（如 mood/night、lang/jp、scene/focus），点击标签芯片循环切换筛选模式。",
 	},
 	domain.NavStats: {
 		displayHeader: "Statistics",
 		eyebrow:       "STATISTICS",
 		title:         "听歌统计",
-		summary:       "暂无听歌记录。",
-		detail:        "全部有效播放（含未入库的在线试听）都会记入本地流水，按 7 天、30 天、今年与全部汇总时长、常听排行与时段分布。",
+		summary:       "按近 7 天、30 天、今年与全部汇总累计时长、时段分布与常听排行。",
+		detail:        "全部有效播放（含未入库的在线试听）都会记入本地流水，切歌或退出前自动刷盘保存。",
 	},
 	domain.NavPlugins: {
 		displayHeader: "Plugins",
@@ -176,6 +176,16 @@ type Shell struct {
 	marketQueryEdited   bool
 	marketURLDraft      string
 	marketNameDraft     string
+	playlistNewName     string
+	playlistRenameID    int64
+	playlistRenameText  string
+	tagNewName          string
+	libraryBatchOpen    bool
+	inspectedDraftKey   domain.TrackKey
+	inspectedNoteDraft  string
+	relinkQueryKey      domain.TrackKey
+	relinkQueryDraft    string
+	smartDraft          smartEditorDraft
 }
 
 // NewShell wires snapshot lookup, action dispatch, and optional media lookup for the main window shell.
@@ -233,7 +243,11 @@ func (s *Shell) View(c *mygoui.Context) {
 	c.OnWindowShortcut(mygoui.Ctrl, mygoui.KeyComma, func() {
 		s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavSettings})
 	})
-	if snap.NowPlayingOpen {
+	if snap.Relink != nil {
+		c.OnWindowShortcut(0, mygoui.KeyEscape, func() {
+			s.dispatch(domain.Action{Kind: domain.ActionCloseRelink})
+		})
+	} else if snap.NowPlayingOpen {
 		c.OnWindowShortcut(0, mygoui.KeyEscape, func() {
 			s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: false})
 		})
@@ -273,6 +287,10 @@ func (s *Shell) View(c *mygoui.Context) {
 
 		if snap.NowPlayingOpen {
 			s.renderNowPlayingOverlay(c, tok, pal, mp, snap)
+		}
+
+		if snap.Relink != nil {
+			s.renderRelinkOverlay(c, tok, pal, mp, *snap.Relink)
 		}
 	})
 }
@@ -493,6 +511,14 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 												s.renderDiscoverPage(c, tok, pal, mp, snap)
 											case domain.NavSearch:
 												s.renderSearchPage(c, tok, pal, mp, snap)
+											case domain.NavPlaylists:
+												s.renderPlaylistsPage(c, tok, pal, mp, snap)
+											case domain.NavSmartPlaylists:
+												s.renderSmartPlaylistsPage(c, tok, pal, mp, snap)
+											case domain.NavTags:
+												s.renderTagsPage(c, tok, pal, mp, snap)
+											case domain.NavStats:
+												s.renderStatsPage(c, tok, pal, mp, snap)
 											case domain.NavPlugins:
 												s.renderPluginsPage(c, tok, pal, mp, snap)
 											case domain.NavSettings:
@@ -615,6 +641,19 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 					})
 					s.renderChoiceChip(c, tok, pal, mp, "close-action", "close-quit", "直接退出", snap.Settings.CloseAction == domain.CloseActionQuit, func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSetCloseAction, CloseAction: domain.CloseActionQuit})
+					})
+				})
+			})
+		})
+
+		s.renderSettingsCard(c, tok, pal, mp, "settings-backup", "数据备份与恢复", func() {
+			s.renderSettingRow(c, tok, pal, "row-library-backup", "脱敏 JSON 整库备份", "导出或幂等合并导入曲目缓存、个人红心/评分/备注、标签、歌单、智能歌单、手动歌词与听歌流水；严格排除插件 Token、Cookie 与密钥环凭据。", func() {
+				mygoui.Row(c.Key("backup-actions")).Gap(6).Children(func() {
+					s.renderChoiceChip(c, tok, pal, mp, "", "btn-export-backup", "导出脱敏 JSON 备份", false, func() {
+						s.dispatch(domain.Action{Kind: domain.ActionExportBackup})
+					})
+					s.renderChoiceChip(c, tok, pal, mp, "", "btn-import-backup", "导入 JSON 备份", false, func() {
+						s.dispatch(domain.Action{Kind: domain.ActionImportBackup})
 					})
 				})
 			})

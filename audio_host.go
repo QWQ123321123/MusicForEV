@@ -71,10 +71,13 @@ type audioHost struct {
 	coverOrder     []string
 	coverInFlight  map[string]bool
 	lastNP         nowPlayingState
-	lastTrackKey   domain.TrackKey
-	onTrackChanged func(*domain.Track)
-	offNowPlaying  func()
-	closed         bool
+	lastTrackKey       domain.TrackKey
+	onTrackChanged     func(*domain.Track)
+	onPlaybackSnapshot func(domain.PlaybackSnapshot)
+	onPlaybackContext  func(string)
+	onLibraryScanned   func()
+	offNowPlaying      func()
+	closed             bool
 }
 
 func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths store.Paths, settings domain.AppSettings, cacheMgr *cache.Manager) *audioHost {
@@ -103,6 +106,9 @@ func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths
 		CrossfadeSec:   settings.CrossfadeSec,
 		PluginGains:    settings.PluginGainDB,
 		OnChange: func(pb domain.PlaybackSnapshot) {
+			if h.onPlaybackSnapshot != nil {
+				h.onPlaybackSnapshot(pb)
+			}
 			h.win.Update(func() {
 				if h.closed {
 					return
@@ -239,10 +245,20 @@ func (h *audioHost) HandlePlaybackAction(action domain.Action) {
 	case domain.ActionPlayLibraryIndex:
 		tracks := h.ctrl.Snapshot().LibraryTracks
 		if action.Index >= 0 && action.Index < len(tracks) {
+			if h.onPlaybackContext != nil {
+				h.onPlaybackContext("library")
+			}
 			h.engine.PlayTracks(tracks, action.Index)
 		}
 	case domain.ActionPlayTrackList:
 		if len(action.Tracks) > 0 {
+			if h.onPlaybackContext != nil {
+				ctxType := action.SecondaryText
+				if ctxType == "" {
+					ctxType = string(h.ctrl.Snapshot().Section)
+				}
+				h.onPlaybackContext(ctxType)
+			}
 			h.cacheRemoteTracksAsync(action.Tracks)
 			h.engine.PlayTracks(action.Tracks, action.Index)
 		}
@@ -380,8 +396,12 @@ func (h *audioHost) RescanLocal() {
 				h.ctrl.SetNotice("同步本地曲库失败：" + err.Error())
 				return
 			}
-			h.ctrl.SetLibraryTracks(tracks)
-			h.prefetchTrackCovers(tracks, initialCoverPrefetch)
+			if h.onLibraryScanned != nil {
+				h.onLibraryScanned()
+			} else {
+				h.ctrl.SetLibraryTracks(tracks)
+				h.prefetchTrackCovers(tracks, initialCoverPrefetch)
+			}
 			if res.SkippedUnok > 0 {
 				h.ctrl.SetNotice(fmt.Sprintf("本地扫描完成，共 %d 首可播放曲目（已跳过 %d 个暂不支持或损坏的文件）", len(tracks), res.SkippedUnok))
 			}

@@ -49,6 +49,14 @@ type Snapshot struct {
 	WallpaperBusy  bool
 	LibraryTracks    []Track
 	LibraryBusy      bool
+	LibraryFilter    LibraryFilter
+	TrackMeta        map[TrackKey]TrackUserSummary
+	InspectedKey     TrackKey
+	Playlists        PlaylistsState
+	Tags             TagsState
+	SmartPlaylists   SmartPlaylistsState
+	Relink           *RelinkState
+	Stats            StatsReport
 	Playback         PlaybackSnapshot
 	Cache            CacheStats
 	Plugins          []PluginInfo
@@ -155,6 +163,38 @@ const (
 	ActionSetSearchSource      ActionKind = "set_search_source"
 	ActionSetSearchKind        ActionKind = "set_search_kind"
 	ActionRefreshLyrics        ActionKind = "refresh_lyrics"
+	ActionSetLibraryFilter     ActionKind = "set_library_filter"
+	ActionInspectTrack         ActionKind = "inspect_track"
+	ActionCollectTrack         ActionKind = "collect_track"
+	ActionRemoveFromLibrary    ActionKind = "remove_from_library"
+	ActionSetTrackLiked        ActionKind = "set_track_liked"
+	ActionSetTrackRating       ActionKind = "set_track_rating"
+	ActionSetTrackNote         ActionKind = "set_track_note"
+	ActionCreateTag            ActionKind = "create_tag"
+	ActionDeleteTag            ActionKind = "delete_tag"
+	ActionToggleTrackTag       ActionKind = "toggle_track_tag"
+	ActionBatchApplyTag        ActionKind = "batch_apply_tag"
+	ActionCycleTagFilter       ActionKind = "cycle_tag_filter"
+	ActionClearTagFilter       ActionKind = "clear_tag_filter"
+	ActionCreatePlaylist       ActionKind = "create_playlist"
+	ActionRenamePlaylist       ActionKind = "rename_playlist"
+	ActionDeletePlaylist       ActionKind = "delete_playlist"
+	ActionSelectPlaylist       ActionKind = "select_playlist"
+	ActionAddTrackToPlaylist   ActionKind = "add_track_to_playlist"
+	ActionRemovePlaylistItem   ActionKind = "remove_playlist_item"
+	ActionMovePlaylistItem     ActionKind = "move_playlist_item"
+	ActionSelectSmartPlaylist  ActionKind = "select_smart_playlist"
+	ActionPreviewSmartPlaylist ActionKind = "preview_smart_playlist"
+	ActionSaveSmartPlaylist    ActionKind = "save_smart_playlist"
+	ActionDeleteSmartPlaylist  ActionKind = "delete_smart_playlist"
+	ActionOpenRelink           ActionKind = "open_relink"
+	ActionCloseRelink          ActionKind = "close_relink"
+	ActionSearchRelink         ActionKind = "search_relink"
+	ActionConfirmRelink        ActionKind = "confirm_relink"
+	ActionSetStatsWindow       ActionKind = "set_stats_window"
+	ActionRefreshStats         ActionKind = "refresh_stats"
+	ActionExportBackup         ActionKind = "export_backup"
+	ActionImportBackup         ActionKind = "import_backup"
 	ActionDismissNotice        ActionKind = "dismiss_notice"
 )
 
@@ -179,6 +219,10 @@ type Action struct {
 	SecretMap     map[string]string
 	Index         int
 	Int64Value    int64
+	SecondaryID   int64
+	LibraryFilter *LibraryFilter
+	SmartPlaylist *SmartPlaylist
+	StatsWindow   StatsWindow
 	StringValue   string
 	FloatValue    float64
 	FloatX        float64

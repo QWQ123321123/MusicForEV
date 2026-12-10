@@ -76,9 +76,12 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 		activeKey = snap.Playback.Current.Key
 	}
 
+	filter := snap.LibraryFilter
 	meta := sectionMeta[domain.NavLibrary]
 	if len(tracks) > 0 {
-		meta.summary = fmt.Sprintf("已收录 %d 首本地曲目。", len(tracks))
+		meta.summary = fmt.Sprintf("已收录 %d 首曲目。", len(tracks))
+	} else if filter.LikedOnly || filter.IncludeUnavailable || filter.MinRating > 0 || strings.TrimSpace(filter.Query) != "" {
+		meta.summary = "当前筛选条件下暂无匹配曲目。"
 	} else if len(folders) > 0 && !snap.LibraryBusy {
 		meta.summary = "已关联本地目录，暂未发现可解码音频文件。"
 	}
@@ -122,8 +125,23 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 								})
 							}
 							if len(tracks) > 0 {
-								s.renderGhostButton(c, tok, pal, mp, "btn-play-all", "全部播放", "播放全部本地曲目", func() {
+								s.renderGhostButton(c, tok, pal, mp, "btn-play-all", "全部播放", "播放全部曲库曲目", func() {
 									s.dispatch(domain.Action{Kind: domain.ActionPlayLibraryIndex, Index: 0})
+								})
+							}
+							s.renderChoiceChip(c, tok, pal, mp, "", "btn-lib-liked-only", "只看红心", filter.LikedOnly, func() {
+								next := filter.Clone()
+								next.LikedOnly = !next.LikedOnly
+								s.dispatch(domain.Action{Kind: domain.ActionSetLibraryFilter, LibraryFilter: &next})
+							})
+							s.renderChoiceChip(c, tok, pal, mp, "", "btn-lib-show-missing", "显示缺源", filter.IncludeUnavailable, func() {
+								next := filter.Clone()
+								next.IncludeUnavailable = !next.IncludeUnavailable
+								s.dispatch(domain.Action{Kind: domain.ActionSetLibraryFilter, LibraryFilter: &next})
+							})
+							if len(snap.Tags.All) > 0 && len(tracks) > 0 {
+								s.renderChoiceChip(c, tok, pal, mp, "", "btn-lib-batch-tag", "批量打标", s.libraryBatchOpen, func() {
+									s.libraryBatchOpen = !s.libraryBatchOpen
 								})
 							}
 							mygoui.Spacer(c)
@@ -185,6 +203,19 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 							})
 					}
 
+					if s.libraryBatchOpen && len(snap.Tags.All) > 0 && len(tracks) > 0 {
+						s.renderBatchTagStrip(c, tok, pal, mp, "lib-batch", snap.Tags.All, tracks)
+					}
+
+					if snap.InspectedKey != "" {
+						for _, candidate := range tracks {
+							if candidate.Key == snap.InspectedKey {
+								s.renderTrackInspector(c, tok, pal, mp, snap, candidate)
+								break
+							}
+						}
+					}
+
 					if len(tracks) == 0 {
 						s.renderEmptyStateCard(c, tok, pal, mp, meta)
 						return
@@ -214,7 +245,7 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 								mygoui.Text(c, "标题 / 艺人").Grow(3).MinWidth(0).FontSize(tok.Metrics.FontXS).FontWeight(600).TextColor(toColor(pal.textMuted))
 								mygoui.Text(c, "专辑").Grow(2).MinWidth(0).FontSize(tok.Metrics.FontXS).FontWeight(600).TextColor(toColor(pal.textMuted))
 								mygoui.Text(c, "时长").Width(52).TextAlign(mygoui.End).FontSize(tok.Metrics.FontXS).FontWeight(600).TextColor(toColor(pal.textMuted))
-								mygoui.Box(c).Width(112)
+								mygoui.Box(c).Width(188)
 							})
 						mygoui.Box(c).Shrink(0).FillWidth().Height(1).Background(toColor(pal.divider))
 
@@ -290,7 +321,12 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 										AlignItems(mygoui.Center).
 										Cursor(mygoui.CursorPointer)
 									if mainArea.RowClicked() {
-										s.dispatch(domain.Action{Kind: domain.ActionPlayLibraryIndex, Index: idx})
+										if tr.Available {
+											s.dispatch(domain.Action{Kind: domain.ActionPlayLibraryIndex, Index: idx})
+										} else {
+											cp := tr
+											s.dispatch(domain.Action{Kind: domain.ActionOpenRelink, Track: &cp})
+										}
 									}
 									mainArea.Children(func() {
 										coverImg := s.coverImage(tr.CoverRef)
@@ -354,7 +390,67 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 										TextColor(toColor(pal.textMuted))
 
 									trackCopy := tr
-									mygoui.Row(rc.Key("lib-row-actions")).Shrink(0).Width(112).Justify(mygoui.End).Gap(4).AlignItems(mygoui.Center).Children(func() {
+									um := snap.TrackMeta[tr.Key]
+									heartGlyph := "♡"
+									heartColor := pal.textMuted
+									if um.Liked {
+										heartGlyph = "♥"
+										heartColor = pal.accent
+									}
+									inspectLabel := "详情"
+									inspectColor := pal.textSecondary
+									if snap.InspectedKey == tr.Key {
+										inspectLabel = "收起"
+										inspectColor = pal.accent
+									}
+									mygoui.Row(rc.Key("lib-row-actions")).Shrink(0).Width(188).Justify(mygoui.End).Gap(4).AlignItems(mygoui.Center).Children(func() {
+										likeBtn := mygoui.Box(rc.Key("lib-like")).
+											Padding(4, 6, 4, 6).
+											Radius(tok.Metrics.RadiusSM).
+											Cursor(mygoui.CursorPointer).
+											Role(mygoui.RoleButton).
+											Label("切换红心 " + title).
+											Focusable()
+										likeBtn.OnClick(func() {
+											cp := trackCopy
+											s.dispatch(domain.Action{Kind: domain.ActionSetTrackLiked, Track: &cp, BoolValue: !um.Liked})
+										})
+										likeBtn.Children(func() {
+											mygoui.Text(rc, heartGlyph).FontSize(12).TextColor(toColor(heartColor)).NoWrap()
+										})
+
+										inspBtn := mygoui.Box(rc.Key("lib-inspect")).
+											Padding(4, 6, 4, 6).
+											Radius(tok.Metrics.RadiusSM).
+											Cursor(mygoui.CursorPointer).
+											Role(mygoui.RoleButton).
+											Label("曲目详情 " + title).
+											Focusable()
+										inspBtn.OnClick(func() {
+											s.dispatch(domain.Action{Kind: domain.ActionInspectTrack, TrackKey: trackCopy.Key})
+										})
+										inspBtn.Children(func() {
+											mygoui.Text(rc, inspectLabel).FontSize(11.5).TextColor(toColor(inspectColor)).NoWrap()
+										})
+
+										if !trackCopy.Available {
+											relBtn := mygoui.Box(rc.Key("lib-relink")).
+												Padding(4, 7, 4, 7).
+												Radius(tok.Metrics.RadiusSM).
+												Cursor(mygoui.CursorPointer).
+												Role(mygoui.RoleButton).
+												Label("缺源换源 " + title).
+												Focusable()
+											relBtn.OnClick(func() {
+												cp := trackCopy
+												s.dispatch(domain.Action{Kind: domain.ActionOpenRelink, Track: &cp})
+											})
+											relBtn.Children(func() {
+												mygoui.Text(rc, "缺源·换源").FontSize(11.5).TextColor(toColor(tok.Colors.Danger)).NoWrap()
+											})
+											return
+										}
+
 										nextBtn := mygoui.Box(rc.Key("lib-next")).
 											Padding(4, 7, 4, 7).
 											Radius(tok.Metrics.RadiusSM).

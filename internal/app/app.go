@@ -34,6 +34,7 @@ type Hooks struct {
 	OnClearAudioCache   func()
 	OnPluginAction      func(action domain.Action)
 	OnMarketAction      func(action domain.Action)
+	OnLibraryAction     func(action domain.Action)
 }
 
 // Options wires dependencies and host notification hooks into Controller.
@@ -67,6 +68,14 @@ type Controller struct {
 	wallpaperBusy  bool
 	libraryTracks  []domain.Track
 	libraryBusy    bool
+	libraryFilter  domain.LibraryFilter
+	trackMeta      map[domain.TrackKey]domain.TrackUserSummary
+	inspectedKey   domain.TrackKey
+	playlists      domain.PlaylistsState
+	tags           domain.TagsState
+	smartPlaylists domain.SmartPlaylistsState
+	relink         *domain.RelinkState
+	stats          domain.StatsReport
 	systemDark     bool
 	nowPlayingOpen bool
 	queueOpen      bool
@@ -128,6 +137,8 @@ func New(opts Options) *Controller {
 		storage:       opts.Storage,
 		wallpapers:    live,
 		libraryTracks: slices.Clone(opts.LibraryTracks),
+		trackMeta:     map[domain.TrackKey]domain.TrackUserSummary{},
+		stats:         domain.StatsReport{Window: domain.StatsWindow7Days},
 		playback:      pb,
 		cacheStats:    cacheStats,
 		market:        domain.MarketState{Tab: domain.PluginsTabInstalled},
@@ -198,6 +209,13 @@ func (c *Controller) Snapshot() domain.Snapshot {
 			plugins[i] = p.Clone()
 		}
 	}
+	var trackMeta map[domain.TrackKey]domain.TrackUserSummary
+	if len(c.trackMeta) > 0 {
+		trackMeta = make(map[domain.TrackKey]domain.TrackUserSummary, len(c.trackMeta))
+		for k, v := range c.trackMeta {
+			trackMeta[k] = v.Clone()
+		}
+	}
 	return domain.Snapshot{
 		Section:          c.section,
 		Settings:         c.settings.Clone(),
@@ -210,6 +228,14 @@ func (c *Controller) Snapshot() domain.Snapshot {
 		WallpaperBusy:    c.wallpaperBusy,
 		LibraryTracks:    slices.Clone(c.libraryTracks),
 		LibraryBusy:      c.libraryBusy,
+		LibraryFilter:    c.libraryFilter.Clone(),
+		TrackMeta:        trackMeta,
+		InspectedKey:     c.inspectedKey,
+		Playlists:        c.playlists.Clone(),
+		Tags:             c.tags.Clone(),
+		SmartPlaylists:   c.smartPlaylists.Clone(),
+		Relink:           c.relink.Clone(),
+		Stats:            c.stats.Clone(),
 		Playback:         c.playback.Clone(),
 		Cache:            c.cacheStats,
 		Plugins:          plugins,
@@ -259,6 +285,76 @@ func (c *Controller) SetLibraryBusy(busy bool) {
 func (c *Controller) SetLibraryTracks(tracks []domain.Track) {
 	c.mu.Lock()
 	c.libraryTracks = slices.Clone(tracks)
+	c.mu.Unlock()
+}
+
+// SetTrackMeta replaces the lightweight per-track user metadata summary map.
+func (c *Controller) SetTrackMeta(meta map[domain.TrackKey]domain.TrackUserSummary) {
+	c.mu.Lock()
+	next := make(map[domain.TrackKey]domain.TrackUserSummary, len(meta))
+	for k, v := range meta {
+		next[k] = v.Clone()
+	}
+	c.trackMeta = next
+	c.mu.Unlock()
+}
+
+// SetInspectedKey updates which track's inline metadata inspector is expanded in NavLibrary.
+func (c *Controller) SetInspectedKey(key domain.TrackKey) {
+	c.mu.Lock()
+	c.inspectedKey = key
+	c.mu.Unlock()
+}
+
+// SetPlaylists replaces the active standard playlists snapshot while keeping SelectedID sensible.
+func (c *Controller) SetPlaylists(items []domain.PlaylistSummary, selectedID int64, entries []domain.PlaylistEntry) {
+	c.mu.Lock()
+	c.playlists = domain.PlaylistsState{
+		Items:      items,
+		SelectedID: selectedID,
+		Entries:    entries,
+	}.Clone()
+	c.mu.Unlock()
+}
+
+// SetTagsState replaces the tags catalog and active tag-filtered track projection.
+func (c *Controller) SetTagsState(all []domain.TagWithCount, filter domain.LibraryFilter, tracks []domain.Track) {
+	c.mu.Lock()
+	c.tags = domain.TagsState{
+		All:    all,
+		Filter: filter,
+		Tracks: tracks,
+	}.Clone()
+	c.mu.Unlock()
+}
+
+// SetSmartPlaylists replaces saved smart playlists and the active selection's preview result.
+func (c *Controller) SetSmartPlaylists(state domain.SmartPlaylistsState) {
+	c.mu.Lock()
+	c.smartPlaylists = state.Clone()
+	c.mu.Unlock()
+}
+
+// SetSmartPreview updates only the live hit-count, validation message, and matching rows of the active smart playlist draft.
+func (c *Controller) SetSmartPreview(count int, errMsg string, tracks []domain.Track) {
+	c.mu.Lock()
+	c.smartPlaylists.PreviewCount = count
+	c.smartPlaylists.PreviewError = errMsg
+	c.smartPlaylists.Tracks = slices.Clone(tracks)
+	c.mu.Unlock()
+}
+
+// SetRelink displays or dismisses the cross-source track relink modal snapshot.
+func (c *Controller) SetRelink(state *domain.RelinkState) {
+	c.mu.Lock()
+	c.relink = state.Clone()
+	c.mu.Unlock()
+}
+
+// SetStats replaces the listening statistics report snapshot.
+func (c *Controller) SetStats(report domain.StatsReport) {
+	c.mu.Lock()
+	c.stats = report.Clone()
 	c.mu.Unlock()
 }
 
@@ -638,6 +734,8 @@ func (c *Controller) Dispatch(action domain.Action) {
 		forwardedPlugin   domain.Action
 		marketHook        func(domain.Action)
 		forwardedMarket   domain.Action
+		libraryHook       func(domain.Action)
+		forwardedLibrary  domain.Action
 	)
 
 	c.mu.Lock()
@@ -646,6 +744,10 @@ func (c *Controller) Dispatch(action domain.Action) {
 		if action.Section.Valid() {
 			c.section = action.Section
 			c.nowPlayingOpen = false
+			if action.Section == domain.NavStats {
+				forwardedLibrary = domain.Action{Kind: domain.ActionRefreshStats}
+				libraryHook = c.hooks.OnLibraryAction
+			}
 		}
 	case domain.ActionSetThemeMode:
 		if action.ThemeMode.Valid() && c.settings.ThemeMode != action.ThemeMode {
@@ -961,6 +1063,87 @@ func (c *Controller) Dispatch(action domain.Action) {
 		domain.ActionRefreshLyrics:
 		forwardedPlugin = action
 		pluginHook = c.hooks.OnPluginAction
+	case domain.ActionSetLibraryFilter:
+		if action.LibraryFilter != nil {
+			c.libraryFilter = action.LibraryFilter.Clone()
+			forwardedLibrary = action
+			cp := c.libraryFilter.Clone()
+			forwardedLibrary.LibraryFilter = &cp
+			libraryHook = c.hooks.OnLibraryAction
+		}
+	case domain.ActionInspectTrack:
+		if action.TrackKey == "" || c.inspectedKey == action.TrackKey {
+			c.inspectedKey = ""
+		} else {
+			c.inspectedKey = action.TrackKey
+		}
+	case domain.ActionCycleTagFilter:
+		nextMode := c.tags.Filter.ModeFor(action.Int64Value).Next()
+		c.tags.Filter = c.tags.Filter.WithTagMode(action.Int64Value, nextMode)
+		cp := c.tags.Filter.Clone()
+		forwardedLibrary = domain.Action{Kind: domain.ActionCycleTagFilter, Int64Value: action.Int64Value, LibraryFilter: &cp}
+		libraryHook = c.hooks.OnLibraryAction
+	case domain.ActionClearTagFilter:
+		c.tags.Filter = domain.LibraryFilter{}
+		forwardedLibrary = action
+		libraryHook = c.hooks.OnLibraryAction
+	case domain.ActionSelectPlaylist:
+		c.playlists.SelectedID = action.Int64Value
+		forwardedLibrary = action
+		libraryHook = c.hooks.OnLibraryAction
+	case domain.ActionSelectSmartPlaylist:
+		c.smartPlaylists.SelectedID = action.Int64Value
+		c.smartPlaylists.PreviewError = ""
+		forwardedLibrary = action
+		libraryHook = c.hooks.OnLibraryAction
+	case domain.ActionOpenRelink:
+		if action.Track != nil {
+			tr := *action.Track
+			c.relink = &domain.RelinkState{OldTrack: tr, Query: tr.Title}
+			forwardedLibrary = domain.Action{Kind: domain.ActionOpenRelink, Track: &tr, StringValue: tr.Title}
+			libraryHook = c.hooks.OnLibraryAction
+		}
+	case domain.ActionCloseRelink:
+		c.relink = nil
+		forwardedLibrary = action
+		libraryHook = c.hooks.OnLibraryAction
+	case domain.ActionSearchRelink:
+		if c.relink != nil {
+			c.relink.Query = action.StringValue
+			tr := c.relink.OldTrack
+			forwardedLibrary = domain.Action{Kind: domain.ActionSearchRelink, Track: &tr, StringValue: action.StringValue}
+			libraryHook = c.hooks.OnLibraryAction
+		}
+	case domain.ActionSetStatsWindow:
+		if action.StatsWindow.Valid() {
+			c.stats.Window = action.StatsWindow
+			forwardedLibrary = action
+			libraryHook = c.hooks.OnLibraryAction
+		}
+	case domain.ActionCollectTrack,
+		domain.ActionRemoveFromLibrary,
+		domain.ActionSetTrackLiked,
+		domain.ActionSetTrackRating,
+		domain.ActionSetTrackNote,
+		domain.ActionCreateTag,
+		domain.ActionDeleteTag,
+		domain.ActionToggleTrackTag,
+		domain.ActionBatchApplyTag,
+		domain.ActionCreatePlaylist,
+		domain.ActionRenamePlaylist,
+		domain.ActionDeletePlaylist,
+		domain.ActionAddTrackToPlaylist,
+		domain.ActionRemovePlaylistItem,
+		domain.ActionMovePlaylistItem,
+		domain.ActionPreviewSmartPlaylist,
+		domain.ActionSaveSmartPlaylist,
+		domain.ActionDeleteSmartPlaylist,
+		domain.ActionConfirmRelink,
+		domain.ActionRefreshStats,
+		domain.ActionExportBackup,
+		domain.ActionImportBackup:
+		forwardedLibrary = action
+		libraryHook = c.hooks.OnLibraryAction
 	case domain.ActionDismissNotice:
 		c.statusNotice = ""
 	}
@@ -1018,6 +1201,9 @@ func (c *Controller) Dispatch(action domain.Action) {
 	}
 	if marketHook != nil {
 		marketHook(forwardedMarket)
+	}
+	if libraryHook != nil {
+		libraryHook(forwardedLibrary)
 	}
 }
 
