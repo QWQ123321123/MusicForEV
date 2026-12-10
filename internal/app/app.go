@@ -66,8 +66,9 @@ type Controller struct {
 	storage        domain.StorageInfo
 	wallpapers     []domain.WallpaperItem
 	wallpaperBusy  bool
-	libraryTracks  []domain.Track
-	libraryBusy    bool
+	libraryTracks    []domain.Track
+	libraryAllTracks []domain.Track
+	libraryBusy      bool
 	libraryFilter  domain.LibraryFilter
 	trackMeta      map[domain.TrackKey]domain.TrackUserSummary
 	inspectedKey   domain.TrackKey
@@ -132,11 +133,12 @@ func New(opts Options) *Controller {
 	}
 
 	c := &Controller{
-		section:       domain.NavLibrary,
-		settings:      normalized,
-		storage:       opts.Storage,
-		wallpapers:    live,
-		libraryTracks: slices.Clone(opts.LibraryTracks),
+		section:          domain.NavHome,
+		settings:         normalized,
+		storage:          opts.Storage,
+		wallpapers:       live,
+		libraryTracks:    slices.Clone(opts.LibraryTracks),
+		libraryAllTracks: slices.Clone(opts.LibraryTracks),
 		trackMeta:     map[domain.TrackKey]domain.TrackUserSummary{},
 		stats:         domain.StatsReport{Window: domain.StatsWindow7Days},
 		playback:      pb,
@@ -227,6 +229,7 @@ func (c *Controller) Snapshot() domain.Snapshot {
 		Wallpapers:       slices.Clone(c.wallpapers),
 		WallpaperBusy:    c.wallpaperBusy,
 		LibraryTracks:    slices.Clone(c.libraryTracks),
+		LibraryAllTracks: slices.Clone(c.libraryAllTracks),
 		LibraryBusy:      c.libraryBusy,
 		LibraryFilter:    c.libraryFilter.Clone(),
 		TrackMeta:        trackMeta,
@@ -285,6 +288,13 @@ func (c *Controller) SetLibraryBusy(busy bool) {
 func (c *Controller) SetLibraryTracks(tracks []domain.Track) {
 	c.mu.Lock()
 	c.libraryTracks = slices.Clone(tracks)
+	c.mu.Unlock()
+}
+
+// SetLibraryAllTracks stores the unfiltered available in-library catalog used by Home, Albums, Artists, and Favorites.
+func (c *Controller) SetLibraryAllTracks(tracks []domain.Track) {
+	c.mu.Lock()
+	c.libraryAllTracks = slices.Clone(tracks)
 	c.mu.Unlock()
 }
 

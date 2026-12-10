@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"fmt"
+	"strings"
+
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 	"musicforev/internal/theme"
@@ -9,42 +12,23 @@ import (
 type navItemSpec struct {
 	section domain.NavSection
 	label   string
+	icon    *mygoui.SVG
 }
 
-type navGroupSpec struct {
-	id    string
-	title string
-	items []navItemSpec
+var primaryNavItems = []navItemSpec{
+	{section: domain.NavHome, label: "首页", icon: iconHome},
+	{section: domain.NavDiscover, label: "发现", icon: iconCompass},
+	{section: domain.NavLibrary, label: "歌曲", icon: iconMusic},
+	{section: domain.NavAlbums, label: "专辑", icon: iconDisc},
+	{section: domain.NavArtists, label: "歌手", icon: iconUser},
+	{section: domain.NavFavorites, label: "我喜欢的音乐", icon: iconHeart},
+	{section: domain.NavTags, label: "标签", icon: iconTag},
+	{section: domain.NavStats, label: "听歌统计", icon: iconStats},
 }
 
-var navGroups = []navGroupSpec{
-	{
-		id:    "explore",
-		title: "探索",
-		items: []navItemSpec{
-			{section: domain.NavDiscover, label: "发现"},
-			{section: domain.NavSearch, label: "搜索"},
-		},
-	},
-	{
-		id:    "collection",
-		title: "曲库",
-		items: []navItemSpec{
-			{section: domain.NavLibrary, label: "全部曲库"},
-			{section: domain.NavPlaylists, label: "歌单"},
-			{section: domain.NavSmartPlaylists, label: "智能歌单"},
-			{section: domain.NavTags, label: "标签"},
-			{section: domain.NavStats, label: "听歌统计"},
-		},
-	},
-	{
-		id:    "system",
-		title: "系统",
-		items: []navItemSpec{
-			{section: domain.NavPlugins, label: "插件"},
-			{section: domain.NavSettings, label: "外观与设置"},
-		},
-	},
+var footerNavItems = []navItemSpec{
+	{section: domain.NavPlugins, label: "插件", icon: iconPuzzle},
+	{section: domain.NavSettings, label: "设置", icon: iconSettings},
 }
 
 type pageMeta struct {
@@ -56,6 +40,12 @@ type pageMeta struct {
 }
 
 var sectionMeta = map[domain.NavSection]pageMeta{
+	domain.NavHome: {
+		displayHeader: "Home",
+		eyebrow:       "HOME",
+		title:         "首页",
+		summary:       "安静聆听，整理每一首留在心里的歌。",
+	},
 	domain.NavDiscover: {
 		displayHeader: "Discover",
 		eyebrow:       "DISCOVER",
@@ -73,16 +63,34 @@ var sectionMeta = map[domain.NavSection]pageMeta{
 	domain.NavLibrary: {
 		displayHeader: "Library",
 		eyebrow:       "LIBRARY",
-		title:         "全部曲库",
+		title:         "歌曲",
 		summary:       "这里还很安静。",
 		detail:        "收藏、点红心、打标签、评分或加入歌单的曲目都会沉淀在此，与音源缓存分离保存，不会因插件刷新或卸载而丢失。",
+	},
+	domain.NavAlbums: {
+		displayHeader: "Albums",
+		eyebrow:       "ALBUMS",
+		title:         "专辑",
+		summary:       "按专辑封面浏览已收录曲目。",
+	},
+	domain.NavArtists: {
+		displayHeader: "Artists",
+		eyebrow:       "ARTISTS",
+		title:         "歌手",
+		summary:       "按歌手整理已收录曲目。",
+	},
+	domain.NavFavorites: {
+		displayHeader: "Favorites",
+		eyebrow:       "FAVORITES",
+		title:         "我喜欢的音乐",
+		summary:       "点亮红心收藏的曲目。",
 	},
 	domain.NavPlaylists: {
 		displayHeader: "Playlists",
 		eyebrow:       "PLAYLISTS",
 		title:         "歌单",
 		summary:       "跨音源与本地曲目自由混排，失效曲目自动保留快照以便手动换源。",
-		detail:        "在左侧输入名称即可新建歌单，随后在“全部曲库”中展开任意曲目的“详情”快速加入。",
+		detail:        "在左侧点击“我的歌单”旁的 + 或在此输入名称即可新建，随后在“歌曲”页展开任意曲目的“详情”快速加入。",
 	},
 	domain.NavSmartPlaylists: {
 		displayHeader: "Smart Playlists",
@@ -120,14 +128,26 @@ var sectionMeta = map[domain.NavSection]pageMeta{
 	},
 }
 
+var sectionSequence = []domain.NavSection{
+	domain.NavSearch,
+	domain.NavHome,
+	domain.NavDiscover,
+	domain.NavLibrary,
+	domain.NavAlbums,
+	domain.NavArtists,
+	domain.NavFavorites,
+	domain.NavTags,
+	domain.NavStats,
+	domain.NavPlaylists,
+	domain.NavSmartPlaylists,
+	domain.NavPlugins,
+	domain.NavSettings,
+}
+
 func sectionOrder(section domain.NavSection) int {
-	idx := 0
-	for _, g := range navGroups {
-		for _, it := range g.items {
-			if it.section == section {
-				return idx
-			}
-			idx++
+	for i, sec := range sectionSequence {
+		if sec == section {
+			return i
 		}
 	}
 	return 0
@@ -184,8 +204,14 @@ type Shell struct {
 	inspectedDraftKey   domain.TrackKey
 	inspectedNoteDraft  string
 	relinkQueryKey      domain.TrackKey
-	relinkQueryDraft    string
-	smartDraft          smartEditorDraft
+	relinkQueryDraft          string
+	smartDraft                smartEditorDraft
+	sidebarPlaylistsCollapsed bool
+	sidebarSmartCollapsed     bool
+	sidebarQuickPlaylistOpen  bool
+	sidebarQuickPlaylistName  string
+	selectedAlbumKey          string
+	selectedArtistKey         string
 }
 
 // NewShell wires snapshot lookup, action dispatch, and optional media lookup for the main window shell.
@@ -265,20 +291,20 @@ func (s *Shell) View(c *mygoui.Context) {
 	mygoui.Box(c.Key("shell-root")).Fill().Clip().Background(rootBg).Transition(mp.surfaceColors).Children(func() {
 		s.renderWallpaperBackdrop(c, tok, mp, snap.Settings.Wallpaper, activeWPID, wpMedia)
 
-		// Keep workspace static while the overlay slides so full-window wallpaper layers are never rescaled per frame.
-		mygoui.Column(c.Key("workspace-frame")).Fill().ZIndex(1).AlignItems(mygoui.Stretch).Children(func() {
-			mygoui.Row(c.Key("workspace-body")).Grow(1).AlignItems(mygoui.Stretch).Children(func() {
-				s.renderSidebar(c, tok, pal, mp, snap)
-				if !pal.hasWallpaper {
-					mygoui.Box(c.Key("sidebar-divider")).
-						Width(1).
-						FillHeight().
-						Background(toColor(pal.sidebarDivider)).
-						Transition(mp.surfaceColors)
-				}
+		// Full-height sidebar on the left; right stage owns both main content and the centered bottom player bar.
+		mygoui.Row(c.Key("workspace-body")).Fill().ZIndex(1).AlignItems(mygoui.Stretch).Children(func() {
+			s.renderSidebar(c, tok, pal, mp, snap)
+			if !pal.hasWallpaper {
+				mygoui.Box(c.Key("sidebar-divider")).
+					Width(1).
+					FillHeight().
+					Background(toColor(pal.sidebarDivider)).
+					Transition(mp.surfaceColors)
+			}
+			mygoui.Column(c.Key("right-stage")).Grow(1).MinWidth(0).FillHeight().AlignItems(mygoui.Stretch).Children(func() {
 				s.renderMainPane(c, tok, pal, mp, dir, snap)
+				s.renderPlayerBar(c, tok, pal, mp, snap)
 			})
-			s.renderPlayerBar(c, tok, pal, mp, snap)
 		})
 
 		if snap.QueueOpen {
@@ -297,18 +323,48 @@ func (s *Shell) View(c *mygoui.Context) {
 
 func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	bar := c.TitleBar()
-	topPad := max(bar.Bottom, 18) + tok.Metrics.SpaceSM
+	topPad := max(bar.Bottom, 16) + 2
+
+	submitSidebarSearch := func() {
+		q := strings.TrimSpace(s.searchQuery)
+		s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavSearch})
+		if q != "" {
+			s.dispatch(domain.Action{
+				Kind:        domain.ActionRunSearch,
+				StringValue: q,
+				PluginID:    snap.Search.SourceID,
+				CatalogKind: snap.Search.Kind,
+			})
+		}
+	}
+
+	submitQuickPlaylist := func() {
+		name := strings.TrimSpace(s.sidebarQuickPlaylistName)
+		if name == "" {
+			s.sidebarQuickPlaylistOpen = false
+			return
+		}
+		s.dispatch(domain.Action{Kind: domain.ActionCreatePlaylist, StringValue: name})
+		s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavPlaylists})
+		s.sidebarQuickPlaylistName = ""
+		s.sidebarQuickPlaylistOpen = false
+		s.sidebarPlaylistsCollapsed = false
+	}
 
 	side := mygoui.Column(c.Key("sidebar")).
 		Width(tok.Metrics.SidebarWidth).
+		Shrink(0).
 		FillHeight().
+		Gap(10).
 		Background(toColor(pal.sidebarBg)).
 		Transition(mp.surfaceColors).
-		Padding(topPad, tok.Metrics.SpaceSM, tok.Metrics.SpaceMD, tok.Metrics.SpaceSM)
+		Padding(topPad, 12, 14, 12)
 	side.Children(func() {
-		mygoui.Column(c.Key("brand-header")).
-			Padding(0, tok.Metrics.SpaceSM, tok.Metrics.SpaceMD, tok.Metrics.SpaceSM).
-			Gap(2).
+		// Compact gothic MusicForEV brand crest acting as a seamless drag strip.
+		mygoui.Row(c.Key("brand-header")).
+			FillWidth().
+			Padding(0, 8, 2, 10).
+			AlignItems(mygoui.Center).
 			DragWindow().
 			Children(func() {
 				brand := mygoui.Text(c, domain.AppName).
@@ -319,44 +375,199 @@ func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, pal uiPalette
 					NoWrap()
 				brand.TextColor(brand.AnimateColor("fg", toColor(pal.textPrimary), mp.surfaceColor))
 				applyBackdropTextShadow(brand, pal, 8)
-				sub := mygoui.Text(c, "quiet listening").
-					Font(tok.Fonts.Editorial).
-					Italic().
-					FontSize(12.5).
-					LetterSpacing(0.7).
-					NoWrap()
-				sub.TextColor(sub.AnimateColor("fg", toColor(pal.textMuted), mp.surfaceColor))
-				applyBackdropTextShadow(sub, pal, 5)
+				if snap.Storage.Portable {
+					mygoui.Spacer(c)
+					mygoui.Text(c, "便携模式").
+						FontSize(10.5).
+						TextColor(toColor(pal.textMuted)).
+						NoWrap()
+				}
 			})
 
-		mygoui.Scroll(c.Key("sidebar-scroll")).Grow(1).FillWidth().Children(func() {
-			mygoui.Column(c.Key("nav-groups")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
-				for _, group := range navGroups {
-					mygoui.Column(c.Key("nav-group-"+group.id)).FillWidth().Gap(4).Children(func() {
-						mygoui.Text(c, group.title).
-							FontSize(tok.Metrics.FontXS).
-							FontWeight(600).
-							TextColor(toColor(pal.textMuted)).
-							Padding(0, tok.Metrics.SpaceSM, 4, tok.Metrics.SpaceSM)
-						for _, item := range group.items {
-							s.renderNavItem(c, tok, pal, mp, item, snap.Section == item.section)
-						}
+		// Embedded rounded search box right under the crest (inspired by MyGo Music).
+		mygoui.Box(c.Key("sidebar-search-wrap")).FillWidth().Padding(0, 2, 4, 2).Children(func() {
+			mygoui.SearchField(c.Key("sidebar-search-input"), &s.searchQuery).
+				FillWidth().
+				Placeholder("搜索").
+				Label("搜索曲库与插件").
+				OnSubmit(submitSidebarSearch)
+		})
+
+		mygoui.Scroll(c.Key("sidebar-scroll")).Grow(1).MinHeight(0).FillWidth().Children(func() {
+			mygoui.Column(c.Key("sidebar-nav-list")).FillWidth().Gap(2).Children(func() {
+				for _, item := range primaryNavItems {
+					s.renderNavItem(c, tok, pal, mp, item, snap.Section == item.section)
+				}
+
+				// Collapsible "我的歌单" section with inline quick-create "+".
+				s.renderSidebarSectionHead(c, tok, pal, mp, "playlists", "我的歌单", s.sidebarPlaylistsCollapsed,
+					func() { s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavPlaylists}) },
+					func() { s.sidebarPlaylistsCollapsed = !s.sidebarPlaylistsCollapsed },
+					func() {
+						s.sidebarPlaylistsCollapsed = false
+						s.sidebarQuickPlaylistOpen = !s.sidebarQuickPlaylistOpen
+					},
+					"新建歌单",
+				)
+				if s.sidebarQuickPlaylistOpen && !s.sidebarPlaylistsCollapsed {
+					mygoui.Row(c.Key("sidebar-quick-pl-row")).FillWidth().Padding(2, 4, 6, 8).Gap(6).AlignItems(mygoui.Center).Children(func() {
+						mygoui.TextInput(c.Key("sidebar-quick-pl-input"), &s.sidebarQuickPlaylistName).
+							Grow(1).
+							MinWidth(0).
+							Placeholder("新歌单名，回车创建").
+							Label("快速新建歌单名称").
+							OnSubmit(submitQuickPlaylist)
 					})
+				}
+				if !s.sidebarPlaylistsCollapsed {
+					for _, pl := range snap.Playlists.Items {
+						item := pl
+						active := snap.Section == domain.NavPlaylists && snap.Playlists.SelectedID == item.Playlist.ID
+						s.renderSidebarSubItem(c, tok, pal, mp, fmt.Sprintf("side-pl-%d", item.Playlist.ID), iconPlaylist, item.Playlist.Name, "歌单 "+item.Playlist.Name, active, func() {
+							s.dispatch(domain.Action{Kind: domain.ActionSelectPlaylist, Int64Value: item.Playlist.ID})
+							s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavPlaylists})
+						})
+					}
+				}
+
+				// Collapsible "智能歌单" section listing presets & saved dynamic rules.
+				s.renderSidebarSectionHead(c, tok, pal, mp, "smart", "智能歌单", s.sidebarSmartCollapsed,
+					func() { s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavSmartPlaylists}) },
+					func() { s.sidebarSmartCollapsed = !s.sidebarSmartCollapsed },
+					func() {
+						s.sidebarSmartCollapsed = false
+						s.smartDraft.startNew()
+						s.dispatch(domain.Action{Kind: domain.ActionSelectSmartPlaylist, Int64Value: -1})
+						if sp, err := s.smartDraft.buildDomain(); err == nil {
+							s.dispatch(domain.Action{Kind: domain.ActionPreviewSmartPlaylist, SmartPlaylist: &sp})
+						}
+						s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavSmartPlaylists})
+					},
+					"新建智能歌单",
+				)
+				if !s.sidebarSmartCollapsed {
+					for _, sp := range snap.SmartPlaylists.Items {
+						item := sp
+						active := snap.Section == domain.NavSmartPlaylists && snap.SmartPlaylists.SelectedID == item.ID
+						s.renderSidebarSubItem(c, tok, pal, mp, fmt.Sprintf("side-sp-%d", item.ID), iconSparkles, item.Name, "智能歌单 "+item.Name, active, func() {
+							s.smartDraft.loadSaved(item)
+							s.dispatch(domain.Action{Kind: domain.ActionSelectSmartPlaylist, Int64Value: item.ID})
+							s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavSmartPlaylists})
+						})
+					}
 				}
 			})
 		})
 
-		if snap.Storage.Portable {
-			mygoui.Row(c.Key("sidebar-footer")).
-				FillWidth().
-				Padding(tok.Metrics.SpaceSM, tok.Metrics.SpaceSM, 0, tok.Metrics.SpaceSM).
-				AlignItems(mygoui.Center).
-				Children(func() {
-					mygoui.Text(c, "便携模式").
-						FontSize(tok.Metrics.FontXS).
-						TextColor(toColor(pal.textMuted))
-				})
+		// Pinned system entries resting quietly at the bottom of the full-height sidebar.
+		mygoui.Column(c.Key("sidebar-footer")).Shrink(0).FillWidth().Gap(2).Padding(6, 0, 0, 0).Children(func() {
+			if !pal.hasWallpaper {
+				mygoui.Box(c).FillWidth().Height(1).Margin(0, 6, 6, 6).Background(toColor(pal.divider.WithAlpha(0.55)))
+			}
+			for _, item := range footerNavItems {
+				s.renderNavItem(c, tok, pal, mp, item, snap.Section == item.section)
+			}
+		})
+	})
+}
+
+func (s *Shell) renderSidebarSectionHead(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, id, title string, collapsed bool, onOpen, onToggle, onAdd func(), addLabel string) {
+	mygoui.Row(c.Key("side-sec-" + id)).
+		FillWidth().
+		Padding(16, 4, 4, 10).
+		Gap(2).
+		AlignItems(mygoui.Center).
+		Children(func() {
+			link := mygoui.Box(c.Key("side-sec-open-" + id)).
+				Grow(1).
+				MinWidth(0).
+				Padding(2, 0, 2, 0).
+				Cursor(mygoui.CursorPointer).
+				Role(mygoui.RoleButton).
+				Label(title).
+				Focusable()
+			fg := pal.textMuted
+			if link.Hovered() {
+				fg = pal.textPrimary
+			}
+			link.OnClick(onOpen)
+			link.Children(func() {
+				t := mygoui.Text(c, title).FontSize(tok.Metrics.FontXS).FontWeight(500).TextColor(toColor(fg)).NoWrap()
+				applyBackdropTextShadow(t, pal, 4)
+			})
+
+			chev := iconChevronDown
+			if collapsed {
+				chev = iconChevronRight
+			}
+			s.renderTinySidebarIconBtn(c, pal, mp, "side-sec-toggle-"+id, chev, "折叠或展开"+title, onToggle)
+			s.renderTinySidebarIconBtn(c, pal, mp, "side-sec-add-"+id, iconPlus, addLabel, onAdd)
+		})
+}
+
+func (s *Shell) renderTinySidebarIconBtn(c *mygoui.Context, pal uiPalette, mp motionProfile, key string, ico *mygoui.SVG, label string, onClick func()) {
+	btn := mygoui.Box(c.Key(key)).
+		Width(24).
+		Height(24).
+		Radius(6).
+		Cursor(mygoui.CursorPointer).
+		Role(mygoui.RoleButton).
+		Label(label).
+		Focusable().
+		Center()
+	fg := pal.textMuted
+	if btn.Pressed() {
+		btn.Background(toColor(pal.surfaceActive))
+		fg = pal.textPrimary
+	} else if btn.Hovered() {
+		btn.Background(toColor(pal.surfaceHover))
+		fg = pal.textPrimary
+	}
+	btn.Transition(mp.hoverColors).OnClick(onClick)
+	btn.Children(func() {
+		mygoui.Icon(c, ico).Width(13).Height(13).TextColor(toColor(fg))
+	})
+}
+
+func (s *Shell) renderSidebarSubItem(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, key string, ico *mygoui.SVG, title, label string, active bool, onClick func()) {
+	row := mygoui.Row(c.Key(key)).
+		FillWidth().
+		Height(32).
+		Padding(0, 10, 0, 12).
+		Gap(9).
+		AlignItems(mygoui.Center).
+		Radius(tok.Metrics.RadiusSM).
+		ClipX().
+		Cursor(mygoui.CursorPointer).
+		Role(mygoui.RoleButton).
+		Label(label).
+		Focusable()
+	bg := mygoui.Transparent
+	fg := pal.textSecondary
+	iconCol := pal.textMuted
+	weight := 400
+	if active {
+		pillCol := pal.surfaceActive
+		if pal.hasWallpaper {
+			pillCol = pal.accentSoft
 		}
+		bg = toColor(pillCol)
+		fg = pal.textPrimary
+		iconCol = pal.accent
+		if tok.IsDark() && pal.hasWallpaper {
+			iconCol = pal.textPrimary
+		}
+		weight = 500
+	} else if row.Hovered() {
+		bg = toColor(pal.surfaceHover)
+		fg = pal.textPrimary
+		iconCol = pal.textPrimary
+	}
+	row.Background(bg).Transition(mp.hoverColors).OnClick(onClick)
+	row.Children(func() {
+		mygoui.Icon(c, ico).Shrink(0).Width(14).Height(14).TextColor(toColor(iconCol))
+		t := mygoui.Text(c, title).Grow(1).Shrink(1).MinWidth(0).FillWidth().SingleLine().FontSize(tok.Metrics.FontSM).FontWeight(weight).TextColor(toColor(fg))
+		applyBackdropTextShadow(t, pal, 5)
 	})
 }
 
@@ -366,8 +577,8 @@ func (s *Shell) renderNavItem(c *mygoui.Context, tok theme.Tokens, pal uiPalette
 	row := mygoui.Row(c.Key("nav-" + keySuffix)).
 		FillWidth().
 		Height(36).
-		Padding(0, tok.Metrics.SpaceSM, 0, 10).
-		Gap(10).
+		Padding(0, 10, 0, 10).
+		Gap(11).
 		AlignItems(mygoui.Center).
 		Radius(tok.Metrics.RadiusSM).
 		Cursor(mygoui.CursorPointer).
@@ -377,25 +588,37 @@ func (s *Shell) renderNavItem(c *mygoui.Context, tok theme.Tokens, pal uiPalette
 
 	hoverBg := mygoui.Transparent
 	textColor := pal.textSecondary
+	iconColor := pal.textSecondary
 	fontWeight := 400
 	if active {
-		textColor = pal.accent
+		textColor = pal.textPrimary
+		iconColor = pal.accent
 		if tok.IsDark() && pal.hasWallpaper {
-			textColor = pal.textPrimary
+			iconColor = pal.textPrimary
 		}
 		fontWeight = 600
 	} else if row.Hovered() {
-		hoverBg = toColor(tok.Colors.SurfaceHover)
+		hoverBg = toColor(pal.surfaceHover)
 		textColor = pal.textPrimary
+		iconColor = pal.textPrimary
 	}
 	row.Background(hoverBg).Transition(mp.hoverColors)
 
 	row.OnClick(func() {
+		if section == domain.NavAlbums {
+			s.selectedAlbumKey = ""
+		} else if section == domain.NavArtists {
+			s.selectedArtistKey = ""
+		}
 		s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: section})
 	})
 
 	row.Children(func() {
 		if active {
+			pillCol := pal.surfaceActive
+			if pal.hasWallpaper {
+				pillCol = pal.accentSoft
+			}
 			mygoui.Box(c.Key("nav-bg-" + keySuffix)).
 				Absolute().
 				Top(0).
@@ -405,18 +628,11 @@ func (s *Shell) renderNavItem(c *mygoui.Context, tok theme.Tokens, pal uiPalette
 				ZIndex(-1).
 				IgnoreInput(true).
 				Radius(tok.Metrics.RadiusSM).
-				Background(toColor(pal.accentSoft)).
+				Background(toColor(pillCol)).
 				Transition(mp.navBgTransition())
 		}
-		mygoui.Box(c.Key("nav-bar-slot-" + keySuffix)).Width(2.5).Height(15).Children(func() {
-			if active {
-				mygoui.Box(c.Key("nav-bar-" + keySuffix)).
-					Fill().
-					Radius(tok.Metrics.RadiusPill).
-					Background(toColor(pal.accent)).
-					Transition(mp.navBarTransition())
-			}
-		})
+		ico := mygoui.Icon(c.Key("nav-ico-"+keySuffix), item.icon).Shrink(0).Width(17).Height(17)
+		ico.TextColor(ico.AnimateColor("fg", toColor(iconColor), mp.hoverColor))
 		label := mygoui.Text(c.Key("nav-label-"+keySuffix), item.label).
 			FontSize(tok.Metrics.FontBody).
 			FontWeight(fontWeight)
@@ -433,7 +649,8 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 
 	mygoui.Column(c.Key("main-pane")).
 		Grow(1).
-		FillHeight().
+		MinHeight(0).
+		FillWidth().
 		Background(toColor(pal.paneBg)).
 		Transition(mp.surfaceColors).
 		AlignItems(mygoui.Stretch).
@@ -465,7 +682,7 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 										FontWeight(400).
 										LetterSpacing(0.6).
 										NoWrap().
-										TextColor(toColor(pal.textSecondary))
+										TextColor(toColor(pal.textMuted))
 									applyBackdropTextShadow(eyebrow, pal, 7)
 								})
 						})
@@ -505,8 +722,22 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 										MaxWidth(tok.Metrics.ContentMaxWidth).
 										Gap(tok.Metrics.SpaceLG).
 										Children(func() {
-											s.renderPageHeader(c, tok, pal, mp, sectionMeta[snap.Section])
+											selfHeader := snap.Section == domain.NavHome ||
+												snap.Section == domain.NavAlbums ||
+												snap.Section == domain.NavArtists ||
+												snap.Section == domain.NavFavorites
+											if !selfHeader {
+												s.renderPageHeader(c, tok, pal, mp, sectionMeta[snap.Section])
+											}
 											switch snap.Section {
+											case domain.NavHome:
+												s.renderHomePage(c, tok, pal, mp, snap)
+											case domain.NavAlbums:
+												s.renderAlbumsPage(c, tok, pal, mp, snap)
+											case domain.NavArtists:
+												s.renderArtistsPage(c, tok, pal, mp, snap)
+											case domain.NavFavorites:
+												s.renderFavoritesPage(c, tok, pal, mp, snap)
 											case domain.NavDiscover:
 												s.renderDiscoverPage(c, tok, pal, mp, snap)
 											case domain.NavSearch:

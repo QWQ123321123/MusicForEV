@@ -159,7 +159,7 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 			if len(st.Entries) == 0 {
 				empty := s.newSurfaceCard(c.Key("pl-entries-empty"), tok, pal, mp)
 				empty.Children(func() {
-					mygoui.Text(c, "歌单里还没有曲目。可在“全部曲库”点击任意曲目的“详情”将其快速加入本歌单。").
+					mygoui.Text(c, "歌单里还没有曲目。可在“歌曲”页点击任意曲目的“详情”将其快速加入本歌单。").
 						FontSize(tok.Metrics.FontSM).
 						TextColor(toColor(pal.textMuted)).
 						LineHeight(1.6)

@@ -149,6 +149,14 @@ func (h *libraryHost) RefreshAll() {
 			log.Printf("refresh library tracks: %v", err)
 			return
 		}
+		allLibTracks := libTracks
+		if isLibraryFilterActive(snap.LibraryFilter) {
+			allLibTracks, err = h.st.FilterLibraryTracks(ctx, domain.LibraryFilter{})
+			if err != nil {
+				log.Printf("refresh unfiltered library tracks: %v", err)
+				allLibTracks = libTracks
+			}
+		}
 		meta, err := h.st.LoadTrackUserSummaries(ctx)
 		if err != nil {
 			log.Printf("refresh track meta: %v", err)
@@ -212,6 +220,7 @@ func (h *libraryHost) RefreshAll() {
 				return
 			}
 			h.ctrl.SetLibraryTracks(libTracks)
+			h.ctrl.SetLibraryAllTracks(allLibTracks)
 			h.ctrl.SetTrackMeta(meta)
 			h.ctrl.SetTagsState(allTags, tagFilter, tagTracks)
 			h.ctrl.SetPlaylists(playlists, selPL, plEntries)
@@ -773,6 +782,12 @@ func resolveSmartID(items []domain.SmartPlaylist, preferred int64) int64 {
 		return items[0].ID
 	}
 	return 0
+}
+
+func isLibraryFilterActive(f domain.LibraryFilter) bool {
+	return f.LikedOnly || f.IncludeUnavailable || f.MinRating > 0 ||
+		strings.TrimSpace(f.Query) != "" ||
+		len(f.AllTagIDs) > 0 || len(f.AnyTagIDs) > 0 || len(f.ExcludeTagIDs) > 0
 }
 
 func pruneDeletedTagIDs(filter domain.LibraryFilter, all []domain.TagWithCount) domain.LibraryFilter {

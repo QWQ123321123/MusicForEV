@@ -4,9 +4,13 @@ package domain
 type NavSection string
 
 const (
+	NavHome           NavSection = "home"
 	NavDiscover       NavSection = "discover"
 	NavSearch         NavSection = "search"
 	NavLibrary        NavSection = "library"
+	NavAlbums         NavSection = "albums"
+	NavArtists        NavSection = "artists"
+	NavFavorites      NavSection = "favorites"
 	NavPlaylists      NavSection = "playlists"
 	NavSmartPlaylists NavSection = "smart_playlists"
 	NavTags           NavSection = "tags"
@@ -18,7 +22,7 @@ const (
 // Valid reports whether n is a registered primary navigation section.
 func (n NavSection) Valid() bool {
 	switch n {
-	case NavDiscover, NavSearch, NavLibrary, NavPlaylists, NavSmartPlaylists, NavTags, NavStats, NavPlugins, NavSettings:
+	case NavHome, NavDiscover, NavSearch, NavLibrary, NavAlbums, NavArtists, NavFavorites, NavPlaylists, NavSmartPlaylists, NavTags, NavStats, NavPlugins, NavSettings:
 		return true
 	default:
 		return false
@@ -48,6 +52,7 @@ type Snapshot struct {
 	Wallpapers     []WallpaperItem
 	WallpaperBusy  bool
 	LibraryTracks    []Track
+	LibraryAllTracks []Track
 	LibraryBusy      bool
 	LibraryFilter    LibraryFilter
 	TrackMeta        map[TrackKey]TrackUserSummary

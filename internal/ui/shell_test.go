@@ -159,7 +159,7 @@ func TestShellNavigationDirectionAndSettingsControls(t *testing.T) {
 	if err := ensureDisplayFonts(); err != nil {
 		t.Fatalf("register embedded display font failed: %v", err)
 	}
-	if !tt.HasText("全部曲库") || !tt.HasText("Library") || !tt.HasText("测试回退提示") || !tt.HasText("便携模式") {
+	if !tt.HasText("歌曲") || !tt.HasText("Library") || !tt.HasText("测试回退提示") || !tt.HasText("便携模式") {
 		t.Fatalf("missing expected initial text: %q", tt.Texts())
 	}
 	if tt.HasText("和纸浅色") || tt.HasText("标准模式") {
@@ -194,7 +194,7 @@ func TestShellNavigationDirectionAndSettingsControls(t *testing.T) {
 		t.Fatalf("expected discover content after settle, texts=%q", tt.Texts())
 	}
 
-	if err := tt.Click("外观与设置"); err != nil {
+	if err := tt.Click("设置"); err != nil {
 		t.Fatalf("navigate settings failed: %v", err)
 	}
 	tt.SetSize(1120, 1800)
@@ -438,12 +438,17 @@ func TestShellWallpaperBackdropActuallyRenders(t *testing.T) {
 	s.Wallpaper.DarkID = "white.png"
 	s.Wallpaper.ScrimOpacity = 0.11
 	_, _, tt := newTestShellWithMedia(domain.Snapshot{
-		Section:    domain.NavLibrary,
+		Section:    domain.NavFavorites,
 		Settings:   s,
 		Wallpapers: []domain.WallpaperItem{{ID: "white.png", Name: "white", Kind: domain.WallpaperKindImage}},
 	}, stubWallpaperMedia{bitmaps: map[string]*mygoui.Bitmap{"white.png": white}}, nil)
 	settleTransitions(tt)
-	darkCard := tt.Image().RGBAAt(500, 220)
+	favRect, ok := tt.Find("还没有红心曲目。点击任意本地或在线曲目旁的 ♡ 即可自动收藏并归档至个人曲库，不会因插件更新或卸载丢失。")
+	if !ok {
+		t.Fatalf("expected favorites empty card text: %q", tt.Texts())
+	}
+	darkCard := tt.Image().RGBAAt(int(favRect.X+20), int(favRect.Y+favRect.H+14))
+	t.Logf("dark card rect=%+v sample=%+v", favRect, darkCard)
 	t.Logf("dark card over white wallpaper (11%% scrim) = %+v", darkCard)
 	if darkCard.R > 90 || darkCard.G > 90 || darkCard.B > 90 {
 		t.Fatalf("dark frosted card washed out over white wallpaper: %+v", darkCard)
@@ -560,7 +565,7 @@ func TestShellLibraryQueueAndPlaybackControls(t *testing.T) {
 	}
 
 	// Verify playback & cache card controls inside settings.
-	if err := tt.Click("外观与设置"); err != nil {
+	if err := tt.Click("设置"); err != nil {
 		t.Fatalf("navigate settings failed: %v", err)
 	}
 	tt.SetSize(1120, 1800)
@@ -731,9 +736,10 @@ func TestShellPluginsDiscoverAndSearchFlow(t *testing.T) {
 		t.Fatalf("open collection click failed: %v", err)
 	}
 
-	if err := tt.Click("搜索"); err != nil {
-		t.Fatalf("navigate search failed: %v", err)
+	if err := tt.Click("搜索曲库与插件"); err != nil {
+		t.Fatalf("focus sidebar search field failed: %v", err)
 	}
+	tt.Key(0, mygoui.KeyEnter)
 	settleTransitions(tt)
 	if !tt.HasText("Washi Morning") {
 		t.Fatalf("expected search result rendered: %q", tt.Texts())
@@ -949,7 +955,7 @@ func TestShellPlaylistsTagsSmartAndStatsFlow(t *testing.T) {
 	}
 
 	// Playlists page showing unavailable snapshot badge + Relink modal flow.
-	if err := tt.Click("歌单"); err != nil {
+	if err := tt.Click("我的歌单"); err != nil {
 		t.Fatalf("navigate to playlists failed: %v", err)
 	}
 	settleTransitions(tt)
@@ -1017,7 +1023,7 @@ func TestShellPlaylistsTagsSmartAndStatsFlow(t *testing.T) {
 	}
 
 	// Settings page: sanitized backup export/import actions.
-	if err := tt.Click("外观与设置"); err != nil {
+	if err := tt.Click("设置"); err != nil {
 		t.Fatalf("navigate to settings failed: %v", err)
 	}
 	tt.SetSize(1180, 2100)
@@ -1085,7 +1091,7 @@ func TestTrackRowLongAlbumDoesNotOverlapDuration(t *testing.T) {
 	tt.SetSize(980, 1200)
 	settleTransitions(tt)
 
-	for _, sectionLabel := range []string{"智能歌单", "歌单", "全部曲库"} {
+	for _, sectionLabel := range []string{"智能歌单", "我的歌单", "歌曲"} {
 		if err := tt.Click(sectionLabel); err != nil {
 			t.Fatalf("navigate to %s failed: %v", sectionLabel, err)
 		}
@@ -1102,5 +1108,120 @@ func TestTrackRowLongAlbumDoesNotOverlapDuration(t *testing.T) {
 			t.Fatalf("[%s] album rect (%.1f..%.1f) overlaps duration rect (%.1f..%.1f)",
 				sectionLabel, albumRect.X, albumRect.X+albumRect.W, durRect.X, durRect.X+durRect.W)
 		}
+	}
+}
+
+func TestShellMyGoMusicLayoutAndIcons(t *testing.T) {
+	for i, ico := range allUIIcons() {
+		if ico == nil {
+			t.Fatalf("icon %d is nil", i)
+		}
+		if unsup := ico.Unsupported(); len(unsup) > 0 {
+			t.Fatalf("icon %d contains unsupported SVG features: %v", i, unsup)
+		}
+	}
+
+	// Empty Home displays centered folder hero CTA inside the right stage while PlayerBar stays right of the sidebar.
+	var actions []domain.Action
+	_, _, emptyTT := newTestShellWithMedia(domain.Snapshot{
+		Section:  domain.NavHome,
+		Settings: domain.DefaultSettings(),
+	}, nil, func(a domain.Action) {
+		actions = append(actions, a)
+	})
+	emptyTT.SetSize(1160, 760)
+	settleTransitions(emptyTT)
+	if !emptyTT.HasText("添加音乐文件夹") || !emptyTT.HasText("未在播放") {
+		t.Fatalf("expected centered empty home prompt and idle player bar: %q", emptyTT.Texts())
+	}
+	settingsRect, okS := emptyTT.Find("设置")
+	npTriggerRect, okP := emptyTT.Find("展开正在播放")
+	if !okS || !okP {
+		t.Fatalf("expected bottom sidebar settings (%v) and player bar trigger (%v)", okS, okP)
+	}
+	if npTriggerRect.X < settingsRect.X+settingsRect.W-1 {
+		t.Fatalf("player bar trigger (x=%.1f) should sit strictly right of full-height sidebar (right=%.1f)", npTriggerRect.X, settingsRect.X+settingsRect.W)
+	}
+	if err := emptyTT.Click("添加本地音乐文件夹"); err != nil {
+		t.Fatalf("click hero add folder button failed: %v", err)
+	}
+	if len(actions) == 0 || actions[0].Kind != domain.ActionAddLocalFolder {
+		t.Fatalf("expected ActionAddLocalFolder, got %+v", actions)
+	}
+
+	// Populated Home renders borderless album grid, listening digest, album/artist detail drill-downs, Favorites, and collapsible sidebar playlists.
+	tr := domain.Track{
+		Key:        "local:air",
+		SourceID:   "local",
+		ItemID:     "air",
+		Title:      "Tori no Uta",
+		Artist:     "Lia",
+		Album:      "AIR Original SoundTrack",
+		DurationMS: 368_000,
+		Available:  true,
+	}
+	_, shell, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:          domain.NavHome,
+		Settings:         domain.DefaultSettings(),
+		LibraryTracks:    []domain.Track{tr},
+		LibraryAllTracks: []domain.Track{tr},
+		TrackMeta:        map[domain.TrackKey]domain.TrackUserSummary{tr.Key: {InLibrary: true, Liked: true}},
+		Playlists: domain.PlaylistsState{
+			Items:      []domain.PlaylistSummary{{Playlist: domain.Playlist{ID: 1, Name: "Summer Nights"}, TrackCount: 1}},
+			SelectedID: 1,
+		},
+		Tags: domain.TagsState{
+			All: []domain.TagWithCount{{Tag: domain.Tag{ID: 5, Name: "mood/nostalgia"}, Namespace: "mood", ShortName: "nostalgia", TrackCount: 1}},
+		},
+		Stats: domain.StatsReport{Window: domain.StatsWindow7Days, TotalListenMS: 1_800_000},
+	}, nil, nil)
+	tt.SetSize(1160, 900)
+	settleTransitions(tt)
+
+	if !tt.HasText("AIR Original SoundTrack") || !tt.HasText("听歌小记") || !tt.HasText("Summer Nights") {
+		t.Fatalf("expected home album wall, digest strip, and sidebar playlist: %q", tt.Texts())
+	}
+	// Collapse sidebar playlists and verify inline entry disappears, then re-expand.
+	if err := tt.Click("折叠或展开我的歌单"); err != nil {
+		t.Fatalf("collapse sidebar playlists failed: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("Summer Nights") {
+		t.Fatalf("expected sidebar playlist hidden when collapsed")
+	}
+	if err := tt.Click("新建歌单"); err != nil {
+		t.Fatalf("open quick playlist creator failed: %v", err)
+	}
+	tt.Frame()
+	if !shell.sidebarQuickPlaylistOpen || shell.sidebarPlaylistsCollapsed {
+		t.Fatalf("expected quick playlist creator open and section expanded")
+	}
+	// Drill into Album detail from Home card.
+	if err := tt.Click("打开专辑 AIR Original SoundTrack"); err != nil {
+		t.Fatalf("open album detail failed: %v", err)
+	}
+	settleTransitions(tt)
+	if !tt.HasText("← 返回专辑") || !tt.HasText("Tori no Uta") {
+		t.Fatalf("expected album detail view with track row: %q", tt.Texts())
+	}
+	// Navigate to Artists and open artist detail.
+	if err := tt.Click("歌手"); err != nil {
+		t.Fatalf("navigate artists failed: %v", err)
+	}
+	settleTransitions(tt)
+	if err := tt.Click("打开歌手 Lia"); err != nil {
+		t.Fatalf("open artist detail failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("← 返回歌手") {
+		t.Fatalf("expected artist detail view: %q", tt.Texts())
+	}
+	// Navigate to Favorites.
+	if err := tt.Click("我喜欢的音乐"); err != nil {
+		t.Fatalf("navigate favorites failed: %v", err)
+	}
+	settleTransitions(tt)
+	if !tt.HasText("Tori no Uta") {
+		t.Fatalf("expected liked track on Favorites page: %q", tt.Texts())
 	}
 }
