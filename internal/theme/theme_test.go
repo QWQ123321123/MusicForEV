@@ -63,17 +63,19 @@ func TestThemeTextContrastMeetsReadabilityFloor(t *testing.T) {
 	if r := contrastRatio(light.Colors.TextMuted, rgb(255, 255, 255)); r < 5.0 {
 		t.Fatalf("WashiLight TextMuted contrast on pure white too low: %.2f", r)
 	}
-	lightWorstGlass := blendOver(light.Colors.GlassCardBg, rgb(0, 0, 0))
+	lightVeiled := blendOver(light.Colors.WindowBg.WithAlpha(light.Colors.VeilHorizontalAlphas[2]), rgb(0, 0, 0))
+	lightWorstGlass := blendOver(light.Colors.GlassCardBg, lightVeiled)
 	if r := contrastRatio(light.Colors.WallpaperTextMuted, lightWorstGlass); r < 4.5 {
-		t.Fatalf("WashiLight WallpaperTextMuted contrast on worst-case dark wallpaper glass too low: %.2f", r)
+		t.Fatalf("WashiLight WallpaperTextMuted contrast on worst-case dark wallpaper card too low: %.2f", r)
 	}
 
 	dark := SumiDark()
 	if r := contrastRatio(dark.Colors.TextMuted, dark.Colors.Surface); r < 6.0 {
 		t.Fatalf("SumiDark TextMuted contrast on Surface too low: %.2f", r)
 	}
-	darkWorstGlass := blendOver(dark.Colors.GlassCardBg, rgb(255, 255, 255))
+	darkVeiled := blendOver(dark.Colors.WindowBg.WithAlpha(dark.Colors.VeilHorizontalAlphas[2]), rgb(255, 255, 255))
+	darkWorstGlass := blendOver(dark.Colors.GlassCardBg, darkVeiled)
 	if r := contrastRatio(dark.Colors.WallpaperTextMuted, darkWorstGlass); r < 4.5 {
-		t.Fatalf("SumiDark WallpaperTextMuted contrast on worst-case white wallpaper glass too low: %.2f", r)
+		t.Fatalf("SumiDark WallpaperTextMuted contrast on worst-case white wallpaper card too low: %.2f", r)
 	}
 }

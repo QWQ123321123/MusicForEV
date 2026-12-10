@@ -216,6 +216,19 @@ func TestShellNowPlayingOverlayTransitionsInterruptAndShortcuts(t *testing.T) {
 		t.Fatalf("expected Escape to dismiss overlay cleanly, state=%+v", state)
 	}
 
+	// Re-open and dismiss via top-center grabber pill.
+	if err := tt.Click("打开播放页"); err != nil {
+		t.Fatalf("re-open for grabber failed: %v", err)
+	}
+	settleTransitions(tt)
+	if err := tt.Click("下拉收起正在播放"); err != nil {
+		t.Fatalf("grabber dismiss failed: %v", err)
+	}
+	settleTransitions(tt)
+	if state.NowPlayingOpen {
+		t.Fatal("expected top-center grabber pill to dismiss overlay")
+	}
+
 	// Ctrl+, jumps straight to settings.
 	tt.Key(mygoui.Ctrl, mygoui.KeyComma)
 	settleTransitions(tt)

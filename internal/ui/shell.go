@@ -210,22 +210,17 @@ func (s *Shell) View(c *mygoui.Context) {
 	mygoui.Box(c.Key("shell-root")).Fill().Clip().Background(rootBg).Transition(mp.surfaceColors).Children(func() {
 		s.renderWallpaperBackdrop(c, tok, mp, snap.Settings.Wallpaper, activeWPID, wpMedia)
 
-		workspace := mygoui.Column(c.Key("workspace-frame")).Fill().ZIndex(1).AlignItems(mygoui.Stretch)
-		if !mp.reduced {
-			workspacePose := mygoui.Pose{}
-			if snap.NowPlayingOpen {
-				workspacePose = mygoui.Pose{Scale: 0.986, Fade: 0.14}
-			}
-			workspace.AnimatePose(workspacePose, mp.overlaySpring)
-		}
-		workspace.Children(func() {
+		// Keep workspace static while the overlay slides so full-window wallpaper layers are never rescaled per frame.
+		mygoui.Column(c.Key("workspace-frame")).Fill().ZIndex(1).AlignItems(mygoui.Stretch).Children(func() {
 			mygoui.Row(c.Key("workspace-body")).Grow(1).AlignItems(mygoui.Stretch).Children(func() {
 				s.renderSidebar(c, tok, pal, mp, snap)
-				mygoui.Box(c.Key("sidebar-divider")).
-					Width(1).
-					FillHeight().
-					Background(toColor(pal.divider)).
-					Transition(mp.surfaceColors)
+				if !pal.hasWallpaper {
+					mygoui.Box(c.Key("sidebar-divider")).
+						Width(1).
+						FillHeight().
+						Background(toColor(pal.sidebarDivider)).
+						Transition(mp.surfaceColors)
+				}
 				s.renderMainPane(c, tok, pal, mp, dir, snap)
 			})
 			s.renderPlayerBar(c, tok, pal, mp, snap)
@@ -244,16 +239,10 @@ func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, pal uiPalette
 	side := mygoui.Column(c.Key("sidebar")).
 		Width(tok.Metrics.SidebarWidth).
 		FillHeight().
+		Background(toColor(pal.sidebarBg)).
+		Transition(mp.surfaceColors).
 		Padding(topPad, tok.Metrics.SpaceSM, tok.Metrics.SpaceMD, tok.Metrics.SpaceSM)
-	if pal.hasWallpaper {
-		side.Background(mygoui.Transparent)
-	} else {
-		side.Background(toColor(pal.sidebarBg)).Transition(mp.surfaceColors)
-	}
 	side.Children(func() {
-		if pal.hasWallpaper {
-			renderFrostLayer(c, "sidebar-frost", pal.sidebarBg, 0, 16)
-		}
 		mygoui.Column(c.Key("brand-header")).
 			Padding(0, tok.Metrics.SpaceSM, tok.Metrics.SpaceMD, tok.Metrics.SpaceSM).
 			Gap(3).
@@ -484,17 +473,14 @@ func (s *Shell) renderEmptyStateCard(c *mygoui.Context, tok theme.Tokens, pal ui
 		FillWidth().
 		Padding(tok.Metrics.SpaceLG, tok.Metrics.SpaceLG, tok.Metrics.SpaceLG, tok.Metrics.SpaceLG).
 		Gap(tok.Metrics.SpaceSM).
+		Background(toColor(pal.cardBg)).
 		Border(1, toColor(pal.border)).
-		Radius(tok.Metrics.RadiusLG)
+		Radius(tok.Metrics.RadiusLG).
+		Transition(mp.surfaceColors)
 	if pal.hasWallpaper {
-		card.Background(mygoui.Transparent).Shadow(0, 8, 28, 0, toColor(pal.cardShadow))
-	} else {
-		card.Background(toColor(pal.cardBg)).Transition(mp.surfaceColors)
+		card.Shadow(0, 4, 20, 0, toColor(pal.cardShadow))
 	}
 	card.Children(func() {
-		if pal.hasWallpaper {
-			renderFrostLayer(c, "empty-card-frost", pal.cardBg, tok.Metrics.RadiusLG, 14)
-		}
 		mygoui.Text(c, meta.eyebrow).
 			FontSize(tok.Metrics.FontXS).
 			FontWeight(600).
@@ -582,17 +568,14 @@ func (s *Shell) renderSettingsCard(c *mygoui.Context, tok theme.Tokens, pal uiPa
 		FillWidth().
 		Padding(22, 24, 22, 24).
 		Gap(16).
+		Background(toColor(pal.cardBg)).
 		Border(1, toColor(pal.border)).
-		Radius(tok.Metrics.RadiusLG)
+		Radius(tok.Metrics.RadiusLG).
+		Transition(mp.surfaceColors)
 	if pal.hasWallpaper {
-		card.Background(mygoui.Transparent).Shadow(0, 8, 28, 0, toColor(pal.cardShadow))
-	} else {
-		card.Background(toColor(pal.cardBg)).Transition(mp.surfaceColors)
+		card.Shadow(0, 4, 20, 0, toColor(pal.cardShadow))
 	}
 	card.Children(func() {
-		if pal.hasWallpaper {
-			renderFrostLayer(c, key+"-frost", pal.cardBg, tok.Metrics.RadiusLG, 14)
-		}
 		mygoui.Text(c, title).
 			FontSize(tok.Metrics.FontSM).
 			FontWeight(600).
@@ -713,16 +696,10 @@ func (s *Shell) renderPlayerBar(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 	bar := mygoui.Column(c.Key("player-bar")).
 		FillWidth().
 		Height(tok.Metrics.PlayerBarHeight).
+		Background(toColor(pal.playerBarBg)).
+		Transition(mp.surfaceColors).
 		AlignItems(mygoui.Stretch)
-	if pal.hasWallpaper {
-		bar.Background(mygoui.Transparent)
-	} else {
-		bar.Background(toColor(pal.playerBarBg)).Transition(mp.surfaceColors)
-	}
 	bar.Children(func() {
-		if pal.hasWallpaper {
-			renderFrostLayer(c, "player-bar-frost", pal.playerBarBg, 0, 18)
-		}
 		// Minimal hairline progress track (buffered and played segments will animate starting in Phase 1).
 		mygoui.Box(c.Key("progress-rail")).
 			FillWidth().
@@ -833,43 +810,83 @@ func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, pal
 	overlayBg := tok.Colors.OverlayBg
 	syncedOverlay := pal.hasWallpaper && snap.Settings.Wallpaper.ApplyToNowPlaying
 	if syncedOverlay {
-		overlayAlpha := min(max(float32(snap.Settings.Wallpaper.ScrimOpacity)+0.24, 0.48), 0.88)
+		overlayAlpha := min(max(float32(snap.Settings.Wallpaper.ScrimOpacity)+0.38, 0.62), 0.90)
 		overlayBg = tok.Colors.OverlayBg.WithAlpha(overlayAlpha)
 	}
+	dismiss := func() {
+		s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: false})
+	}
 
-	overlay := mygoui.Column(c.Key("now-playing-overlay")).
+	mygoui.Column(c.Key("now-playing-overlay")).
 		Absolute().
 		Top(0).
 		Right(0).
 		Bottom(0).
 		Left(0).
 		ZIndex(20).
+		Background(toColor(overlayBg)).
 		Transition(mp.overlay).
-		AlignItems(mygoui.Stretch)
-	if syncedOverlay {
-		overlay.Background(mygoui.Transparent)
-	} else {
-		overlay.Background(toColor(overlayBg))
-	}
-	overlay.Children(func() {
-			if syncedOverlay {
-				renderFrostLayer(c, "np-overlay-frost", overlayBg, 0, 22)
-			}
+		AlignItems(mygoui.Stretch).
+		Children(func() {
+			// Equal horizontal insets keep the grabber pill dead-center above the vinyl disc; right column remains empty for window buttons.
 			mygoui.Row(c.Key("np-header")).
 				FillWidth().
-				Height(topHeight).
-				Padding(max(bar.Bottom-28, 0), bar.Right+24, 0, 28).
+				Height(topHeight+28).
+				Padding(max(bar.Bottom-2, 20), 28, 8, 28).
 				AlignItems(mygoui.Center).
 				DragWindow().
 				Children(func() {
-					mygoui.Text(c, "NOW PLAYING · "+snap.Settings.NowPlayingSkin).
-						FontSize(tok.Metrics.FontXS).
-						FontWeight(600).
-						TextColor(toColor(pal.textSecondary))
-					mygoui.Spacer(c)
-					s.renderGhostButton(c, tok, pal, mp, "close-now-playing", "收起", "收起正在播放", func() {
-						s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: false})
-					}).Bind(&s.closeOverlayHandle)
+					mygoui.Row(c.Key("np-header-left")).Grow(1).AlignItems(mygoui.Center).Children(func() {
+						closeBtn := mygoui.Row(c.Key("close-now-playing")).
+							Bind(&s.closeOverlayHandle).
+							Padding(8, 18, 8, 14).
+							Gap(7).
+							AlignItems(mygoui.Center).
+							Radius(tok.Metrics.RadiusPill).
+							Border(1, toColor(pal.borderStrong)).
+							Cursor(mygoui.CursorPointer).
+							Role(mygoui.RoleButton).
+							Label("收起正在播放").
+							Focusable()
+						btnBg := pal.controlBg
+						if closeBtn.Hovered() {
+							btnBg = pal.controlHoverBg
+						}
+						closeBtn.Background(toColor(btnBg)).Transition(mp.hoverColors)
+						closeBtn.OnClick(dismiss)
+						closeBtn.Children(func() {
+							mygoui.Text(c, "⌄").FontSize(15).FontWeight(600).TextColor(toColor(pal.textPrimary))
+							mygoui.Text(c, "收起").FontSize(tok.Metrics.FontSM).FontWeight(500).TextColor(toColor(pal.textPrimary)).NoWrap()
+						})
+					})
+
+					grabber := mygoui.Column(c.Key("np-grabber")).
+						Padding(8, 24, 6, 24).
+						Gap(8).
+						Center().
+						Cursor(mygoui.CursorPointer).
+						Role(mygoui.RoleButton).
+						Label("下拉收起正在播放").
+						Focusable()
+					barColor := pal.borderStrong
+					if grabber.Hovered() {
+						barColor = pal.accent
+					}
+					grabber.OnClick(dismiss)
+					grabber.Children(func() {
+						mygoui.Box(c.Key("np-grabber-pill")).
+							Width(52).
+							Height(4.5).
+							Radius(tok.Metrics.RadiusPill).
+							Background(toColor(barColor)).
+							Transition(mp.hoverColors)
+						mygoui.Text(c, "NOW PLAYING · "+snap.Settings.NowPlayingSkin).
+							FontSize(tok.Metrics.FontXS).
+							FontWeight(600).
+							TextColor(toColor(pal.textSecondary))
+					})
+
+					mygoui.Box(c.Key("np-header-right")).Grow(1)
 				})
 
 			mygoui.Column(c.Key("np-body")).
@@ -877,10 +894,10 @@ func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, pal
 				FillWidth().
 				Center().
 				Gap(tok.Metrics.SpaceLG).
-				Padding(0, tok.Metrics.SpaceXL, tok.Metrics.SpaceXL, tok.Metrics.SpaceXL).
+				Padding(0, tok.Metrics.SpaceXL, tok.Metrics.SpaceXL+20, tok.Metrics.SpaceXL).
 				Children(func() {
-					// Static vinyl preview disc; enters with a paint-only pose spring and stops redrawing once settled.
-					vinyl := mygoui.Box(c.Key("np-vinyl-preview")).
+					// Static vinyl preview disc; rides directly with the overlay transition with zero extra redraws.
+					mygoui.Box(c.Key("np-vinyl-preview")).
 						Width(232).
 						Height(232).
 						Draw(func(p *mygoui.Painter, r mygoui.Rect) {
@@ -901,32 +918,13 @@ func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, pal
 							so := (size - ss) / 2
 							p.Fill(mygoui.Rect{X: ox + so, Y: oy + so, W: ss, H: ss}, spindleColor, ss/2)
 						})
-					if !mp.reduced {
-						entered := mygoui.Local(vinyl, "entered", func() bool { return false })
-						pose := mygoui.Pose{}
-						if !*entered {
-							pose, *entered = mygoui.Pose{Y: 16, Scale: 0.94, Fade: 1}, true
-							c.Invalidate()
-						}
-						vinyl.AnimatePose(pose, mp.vinylSpring)
-					}
 
-					caption := mygoui.Column(c.Key("np-caption")).Center().Gap(8)
-					if !mp.reduced {
-						entered := mygoui.Local(caption, "entered", func() bool { return false })
-						pose := mygoui.Pose{}
-						if !*entered {
-							pose, *entered = mygoui.Pose{Y: 12, Fade: 1}, true
-							c.Invalidate()
-						}
-						caption.AnimatePose(pose, mp.vinylSpring)
-					}
-					caption.Children(func() {
+					mygoui.Column(c.Key("np-caption")).Center().Gap(8).Children(func() {
 						mygoui.Text(c, "暂未播放曲目").
 							FontSize(22).
 							FontWeight(500).
 							TextColor(toColor(pal.textPrimary))
-						mygoui.Text(c, "Phase 4 将在此呈现雾感流体背景与可切换的黑胶 / 沉浸歌词 / 极简皮肤（按 Esc 收起）").
+						mygoui.Text(c, "Phase 4 将在此呈现雾感流体背景与可切换的黑胶 / 沉浸歌词 / 极简皮肤").
 							FontSize(tok.Metrics.FontSM).
 							TextColor(toColor(pal.textSecondary))
 					})

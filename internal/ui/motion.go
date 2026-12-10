@@ -17,17 +17,15 @@ type (
 
 // motionProfile bundles calibrated transition timings derived from the active reduced-motion state.
 type motionProfile struct {
-	reduced       bool
-	navSpring     mygoui.Animation
-	chipSpring    mygoui.Animation
-	pageSpring    mygoui.Animation
-	overlaySpring mygoui.Animation
-	vinylSpring   mygoui.Animation
-	hoverPose     mygoui.Animation
-	surfaceColor  mygoui.Animation
-	hoverColor    mygoui.Animation
-	surfaceColors mygoui.ElementTransition
-	hoverColors   mygoui.ElementTransition
+	reduced            bool
+	navSpring          mygoui.Animation
+	chipSpring         mygoui.Animation
+	pageSpring         mygoui.Animation
+	hoverPose          mygoui.Animation
+	surfaceColor       mygoui.Animation
+	hoverColor         mygoui.Animation
+	surfaceColors      mygoui.ElementTransition
+	hoverColors        mygoui.ElementTransition
 	notice             mygoui.ElementTransition
 	overlay            mygoui.ElementTransition
 	wallpaperCrossfade mygoui.ElementTransition
@@ -41,8 +39,6 @@ func newMotionProfile(reduced bool) motionProfile {
 			navSpring:     softFade,
 			chipSpring:    softFade,
 			pageSpring:    softFade,
-			overlaySpring: softFade,
-			vinylSpring:   softFade,
 			hoverPose:     softFade,
 			surfaceColor:  softFade,
 			hoverColor:    softFade,
@@ -77,13 +73,6 @@ func newMotionProfile(reduced bool) motionProfile {
 	pageSpring := mygoui.Animation{
 		Spring: mygoui.SpringOptions{Duration: 300 * time.Millisecond, Bounce: 0},
 	}
-	overlaySpring := mygoui.Animation{
-		Spring: mygoui.SpringOptions{Duration: 380 * time.Millisecond, Bounce: 0},
-	}
-	vinylSpring := mygoui.Animation{
-		Spring: mygoui.SpringOptions{Duration: 420 * time.Millisecond, Bounce: 0},
-		Delay:  35 * time.Millisecond,
-	}
 	hoverPose := mygoui.Animation{
 		Spring: mygoui.SpringOptions{Duration: 220 * time.Millisecond, Bounce: 0},
 	}
@@ -105,8 +94,6 @@ func newMotionProfile(reduced bool) motionProfile {
 		navSpring:     navSpring,
 		chipSpring:    chipSpring,
 		pageSpring:    pageSpring,
-		overlaySpring: overlaySpring,
-		vinylSpring:   vinylSpring,
 		hoverPose:     hoverPose,
 		surfaceColor:  surfaceColor,
 		hoverColor:    hoverColor,
@@ -121,11 +108,12 @@ func newMotionProfile(reduced bool) motionProfile {
 			Exit:         &mygoui.Motion{Y: -8, Collapse: true},
 		},
 		overlay: mygoui.ElementTransition{
-			Animation:    &overlaySpring,
-			ExitDuration: 220 * time.Millisecond,
-			ExitEase:     mygoui.EaseOut,
-			Enter:        &mygoui.Motion{Y: 42, Scale: 0.985},
-			Exit:         &mygoui.Motion{Y: 32, Scale: 0.99},
+			Duration:     240 * time.Millisecond,
+			Ease:         mygoui.CubicBezier(0.22, 1, 0.36, 1),
+			ExitDuration: 170 * time.Millisecond,
+			ExitEase:     mygoui.CubicBezier(0.4, 0, 1, 1),
+			Enter:        &mygoui.Motion{Y: 26},
+			Exit:         &mygoui.Motion{Y: 20},
 		},
 		wallpaperCrossfade: mygoui.ElementTransition{
 			Duration:     380 * time.Millisecond,

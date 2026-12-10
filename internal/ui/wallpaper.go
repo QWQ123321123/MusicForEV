@@ -165,6 +165,43 @@ func (s *Shell) renderWallpaperBackdrop(c *mygoui.Context, tok theme.Tokens, mp 
 					Left(0).
 					Background(toColor(scrim)).
 					Transition(mp.surfaceColors)
+
+				// Soft horizontal and bottom directional veils feather sidebar, card column,
+				// and player bar straight into the wallpaper with zero hard seams or backdrop blur copies.
+				base := tok.Colors.WindowBg
+				ha := tok.Colors.VeilHorizontalAlphas
+				mygoui.Box(c.Key("wallpaper-veil-h")).
+					Absolute().
+					Top(0).
+					Right(0).
+					Bottom(0).
+					Left(0).
+					LinearGradient(mygoui.LinearGradient{
+						Angle: 90,
+						Stops: []mygoui.GradientStop{
+							{Color: toColor(base.WithAlpha(ha[0])), At: 0.00},
+							{Color: toColor(base.WithAlpha(ha[1])), At: 0.19},
+							{Color: toColor(base.WithAlpha(ha[2])), At: 0.35},
+							{Color: toColor(base.WithAlpha(ha[3])), At: 0.64},
+							{Color: toColor(base.WithAlpha(ha[4])), At: 1.00},
+						},
+					})
+
+				ba := tok.Colors.VeilBottomAlphas
+				mygoui.Box(c.Key("wallpaper-veil-b")).
+					Absolute().
+					Right(0).
+					Bottom(0).
+					Left(0).
+					Height(148).
+					LinearGradient(mygoui.LinearGradient{
+						Angle: 0,
+						Stops: []mygoui.GradientStop{
+							{Color: toColor(base.WithAlpha(ba[0])), At: 0.00},
+							{Color: toColor(base.WithAlpha(ba[1])), At: 0.52},
+							{Color: toColor(base.WithAlpha(ba[2])), At: 1.00},
+						},
+					})
 			}
 		})
 }

@@ -51,17 +51,19 @@ type Colors struct {
 	PlayerBarBg            Color `json:"player_bar_bg"`
 	OverlayBg              Color `json:"overlay_bg"`
 	OverlayCardBg          Color `json:"overlay_card_bg"`
-	GlassSidebarBg         Color `json:"glass_sidebar_bg"`
-	GlassCardBg            Color `json:"glass_card_bg"`
-	GlassPlayerBarBg       Color `json:"glass_player_bar_bg"`
-	GlassControlBg         Color `json:"glass_control_bg"`
-	GlassControlHoverBg    Color `json:"glass_control_hover_bg"`
-	GlassControlBorder     Color `json:"glass_control_border"`
-	GlassBorder            Color `json:"glass_border"`
-	GlassDivider           Color `json:"glass_divider"`
-	GlassShadow            Color `json:"glass_shadow"`
-	GlassArtworkBg         Color `json:"glass_artwork_bg"`
-	GlassTrackRail         Color `json:"glass_track_rail"`
+	GlassSidebarBg         Color      `json:"glass_sidebar_bg"`
+	GlassCardBg            Color      `json:"glass_card_bg"`
+	GlassPlayerBarBg       Color      `json:"glass_player_bar_bg"`
+	GlassControlBg         Color      `json:"glass_control_bg"`
+	GlassControlHoverBg    Color      `json:"glass_control_hover_bg"`
+	GlassControlBorder     Color      `json:"glass_control_border"`
+	GlassBorder            Color      `json:"glass_border"`
+	GlassDivider           Color      `json:"glass_divider"`
+	GlassShadow            Color      `json:"glass_shadow"`
+	GlassArtworkBg         Color      `json:"glass_artwork_bg"`
+	GlassTrackRail         Color      `json:"glass_track_rail"`
+	VeilHorizontalAlphas   [5]float32 `json:"veil_horizontal_alphas"`
+	VeilBottomAlphas       [3]float32 `json:"veil_bottom_alphas"`
 	TextPrimary            Color `json:"text_primary"`
 	TextSecondary          Color `json:"text_secondary"`
 	TextMuted              Color `json:"text_muted"`
@@ -169,17 +171,19 @@ func WashiLight() Tokens {
 			PlayerBarBg:            rgb(243, 240, 233),
 			OverlayBg:              rgb(245, 242, 235),
 			OverlayCardBg:          rgba(252, 251, 248, 0.88),
-			GlassSidebarBg:         rgba(249, 247, 243, 0.68),
-			GlassCardBg:            rgba(253, 252, 249, 0.78),
-			GlassPlayerBarBg:       rgba(248, 246, 241, 0.78),
-			GlassControlBg:         rgba(255, 254, 252, 0.68),
-			GlassControlHoverBg:    rgba(255, 255, 255, 0.90),
-			GlassControlBorder:     rgba(36, 32, 26, 0.16),
-			GlassBorder:            rgba(255, 255, 255, 0.76),
-			GlassDivider:           rgba(34, 31, 26, 0.12),
-			GlassShadow:            rgba(28, 24, 18, 0.09),
-			GlassArtworkBg:         rgba(232, 227, 217, 0.82),
-			GlassTrackRail:         rgba(34, 31, 26, 0.14),
+			GlassSidebarBg:         rgba(247, 245, 240, 0),
+			GlassCardBg:            rgba(252, 250, 246, 0.64),
+			GlassPlayerBarBg:       rgba(247, 245, 240, 0),
+			GlassControlBg:         rgba(255, 254, 251, 0.62),
+			GlassControlHoverBg:    rgba(255, 255, 255, 0.86),
+			GlassControlBorder:     rgba(36, 32, 26, 0.14),
+			GlassBorder:            rgba(255, 254, 251, 0.48),
+			GlassDivider:           rgba(34, 31, 26, 0.10),
+			GlassShadow:            rgba(28, 24, 18, 0.04),
+			GlassArtworkBg:         rgba(232, 227, 217, 0.72),
+			GlassTrackRail:         rgba(34, 31, 26, 0.12),
+			VeilHorizontalAlphas:   [5]float32{0.62, 0.50, 0.28, 0.11, 0.02},
+			VeilBottomAlphas:       [3]float32{0.70, 0.36, 0},
 			TextPrimary:            rgb(26, 24, 21),
 			TextSecondary:          rgb(64, 59, 52),
 			TextMuted:              rgb(96, 90, 81),
@@ -228,17 +232,19 @@ func SumiDark() Tokens {
 			PlayerBarBg:            rgb(24, 24, 27),
 			OverlayBg:              rgb(18, 18, 20),
 			OverlayCardBg:          rgba(30, 30, 34, 0.88),
-			GlassSidebarBg:         rgba(18, 18, 22, 0.66),
-			GlassCardBg:            rgba(20, 20, 24, 0.74),
-			GlassPlayerBarBg:       rgba(17, 17, 21, 0.76),
+			GlassSidebarBg:         rgba(20, 20, 22, 0),
+			GlassCardBg:            rgba(18, 18, 22, 0.64),
+			GlassPlayerBarBg:       rgba(20, 20, 22, 0),
 			GlassControlBg:         rgba(255, 255, 255, 0.10),
 			GlassControlHoverBg:    rgba(255, 255, 255, 0.18),
-			GlassControlBorder:     rgba(255, 255, 255, 0.18),
-			GlassBorder:            rgba(255, 255, 255, 0.16),
-			GlassDivider:           rgba(255, 255, 255, 0.11),
-			GlassShadow:            rgba(0, 0, 0, 0.30),
+			GlassControlBorder:     rgba(255, 255, 255, 0.16),
+			GlassBorder:            rgba(255, 255, 255, 0.11),
+			GlassDivider:           rgba(255, 255, 255, 0.09),
+			GlassShadow:            rgba(0, 0, 0, 0.18),
 			GlassArtworkBg:         rgba(255, 255, 255, 0.10),
-			GlassTrackRail:         rgba(255, 255, 255, 0.16),
+			GlassTrackRail:         rgba(255, 255, 255, 0.14),
+			VeilHorizontalAlphas:   [5]float32{0.68, 0.56, 0.32, 0.14, 0.04},
+			VeilBottomAlphas:       [3]float32{0.76, 0.40, 0},
 			TextPrimary:            rgb(245, 243, 239),
 			TextSecondary:          rgb(214, 210, 204),
 			TextMuted:              rgb(182, 177, 170),

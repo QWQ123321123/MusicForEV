@@ -2,26 +2,14 @@ package ui
 
 import (
 	mygoui "github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/shader"
 	"musicforev/internal/theme"
 )
 
-// frostBackdropShader blurs rendered wallpaper content behind translucent panels and tints it without extra animation frames.
-var frostBackdropShader = shader.MustCompile(`package main
-
-var Tint vec4
-
-func Fragment(dst vec4, pos vec2) vec4 {
-	b := backdropSample(pos)
-	rgb := mix(b.rgb, Tint.rgb, Tint.a)
-	return vec4(rgb, 1)
-}
-`)
-
-// uiPalette resolves context-sensitive colors for opaque/Mica versus custom-wallpaper frosted surfaces.
+// uiPalette resolves context-sensitive colors for opaque/Mica versus seamless wallpaper-veiled surfaces.
 type uiPalette struct {
 	hasWallpaper   bool
 	sidebarBg      theme.Color
+	sidebarDivider theme.Color
 	paneBg         theme.Color
 	cardBg         theme.Color
 	playerBarBg    theme.Color
@@ -50,6 +38,7 @@ func resolvePalette(tok theme.Tokens, hasWallpaper, vibrancy bool) uiPalette {
 		return uiPalette{
 			hasWallpaper:   true,
 			sidebarBg:      cl.GlassSidebarBg,
+			sidebarDivider: theme.Color{},
 			paneBg:         cl.WindowBg.WithAlpha(0),
 			cardBg:         cl.GlassCardBg,
 			playerBarBg:    cl.GlassPlayerBarBg,
@@ -79,6 +68,7 @@ func resolvePalette(tok theme.Tokens, hasWallpaper, vibrancy bool) uiPalette {
 	return uiPalette{
 		hasWallpaper:   false,
 		sidebarBg:      sideBg,
+		sidebarDivider: cl.BorderSubtle,
 		paneBg:         cl.WindowBg,
 		cardBg:         cl.Surface,
 		playerBarBg:    cl.PlayerBarBg,
@@ -98,31 +88,6 @@ func resolvePalette(tok theme.Tokens, hasWallpaper, vibrancy bool) uiPalette {
 		accentBorder:   cl.AccentBorder,
 		textOnAccent:   cl.TextOnAccent,
 	}
-}
-
-func renderFrostLayer(c *mygoui.Context, key string, tint theme.Color, radius, blur float32) {
-	uniformTint := []float32{
-		float32(tint.R) / 255,
-		float32(tint.G) / 255,
-		float32(tint.B) / 255,
-		tint.A,
-	}
-	opts := shader.Options{
-		BackdropBlur: blur,
-		Radius:       radius,
-		Uniforms:     map[string]any{"Tint": uniformTint},
-	}
-	mygoui.Box(c.Key(key)).
-		Absolute().
-		Top(0).
-		Right(0).
-		Bottom(0).
-		Left(0).
-		ZIndex(-1).
-		IgnoreInput(true).
-		Draw(func(p *mygoui.Painter, r mygoui.Rect) {
-			frostBackdropShader.Draw(p, r, opts)
-		})
 }
 
 func applyBackdropTextShadow(el mygoui.Element, pal uiPalette, blur float32) mygoui.Element {
