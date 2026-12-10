@@ -32,6 +32,7 @@ type Paths struct {
 	AudioCacheDir      string
 	CoversCacheDir     string
 	WallpaperThumbsDir string
+	MarketCacheDir     string
 }
 
 // ResolvePaths computes either standard OS directories or portable ./data beside the executable.
@@ -80,6 +81,7 @@ func (p Paths) WithCacheDir(custom string) Paths {
 	out.AudioCacheDir = filepath.Join(cacheRoot, "audio")
 	out.CoversCacheDir = filepath.Join(cacheRoot, "covers")
 	out.WallpaperThumbsDir = filepath.Join(cacheRoot, "wallpapers")
+	out.MarketCacheDir = filepath.Join(cacheRoot, "market")
 	return out
 }
 
@@ -95,6 +97,7 @@ func (p Paths) EnsureDirs() error {
 		p.AudioCacheDir,
 		p.CoversCacheDir,
 		p.WallpaperThumbsDir,
+		p.MarketCacheDir,
 	}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o755); err != nil {

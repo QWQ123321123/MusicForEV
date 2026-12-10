@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -80,7 +81,8 @@ type pluginHost struct {
 	authMu      sync.Mutex
 	authCancels map[string]context.CancelFunc
 
-	closed bool
+	onPluginsChanged func()
+	closed           bool
 }
 
 func newPluginHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, audHost *audioHost, cacheMgr *cache.Manager, paths store.Paths, settings domain.AppSettings) *pluginHost {
@@ -134,6 +136,7 @@ func (h *pluginHost) Start() {
 				h.ctrl.SetNotice("加载插件目录失败：" + err.Error())
 			}
 			h.ensureDefaultDiscover()
+			h.notifyPluginsChanged()
 			if cur := h.ctrl.Snapshot().Playback.Current; cur != nil {
 				cp := *cur
 				h.LoadLyrics(&cp, false)
@@ -154,6 +157,8 @@ func (h *pluginHost) HandleAction(action domain.Action) {
 		h.pickImport(false)
 	case domain.ActionConfirmPluginImport:
 		h.confirmImport()
+	case domain.ActionCancelPluginImport:
+		cleanupPreviewTemp(h.ctrl.SetImportPreview(nil))
 	case domain.ActionSetPluginEnabled:
 		h.setEnabled(action.PluginID, action.BoolValue)
 	case domain.ActionReloadPlugin:
@@ -302,21 +307,31 @@ func (h *pluginHost) pickImport(directory bool) {
 				h.ctrl.SetNotice("插件校验未通过：" + perr.Error())
 				return
 			}
-			h.ctrl.SetImportPreview(&preview)
+			cleanupPreviewTemp(h.ctrl.SetImportPreview(&preview))
 		})
 	}()
 }
 
 func (h *pluginHost) confirmImport() {
-	preview := h.ctrl.Snapshot().ImportPreview
+	preview := h.ctrl.SetImportPreview(nil)
 	if preview == nil {
 		return
 	}
-	srcPath := preview.SourcePath
-	h.ctrl.SetImportPreview(nil)
 	go func() {
+		defer cleanupPreviewTemp(preview)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		mf, err := h.mgr.Install(ctx, srcPath)
+		mf, err := h.mgr.Install(ctx, preview.SourcePath)
+		if err == nil && preview.FromMarket {
+			_ = h.st.SavePluginOrigin(ctx, domain.PluginOrigin{
+				PluginID:    mf.ID,
+				SourceID:    preview.MarketSourceID,
+				SourceName:  preview.MarketSourceName,
+				Version:     mf.Version,
+				SHA256:      preview.SHA256,
+				Signed:      preview.Signed,
+				InstalledAt: time.Now().Unix(),
+			})
+		}
 		list := h.mgr.List()
 		cancel()
 		h.win.Update(func() {
@@ -331,10 +346,24 @@ func (h *pluginHost) confirmImport() {
 			h.ctrl.SetPluginEnabledSetting(mf.ID, true)
 			h.ctrl.SetPlugins(list)
 			h.ctrl.SelectPlugin(mf.ID)
+			h.ctrl.SetPluginsTab(domain.PluginsTabInstalled)
 			h.ctrl.SetNotice(fmt.Sprintf("已安装并启用插件“%s”（v%s）", mf.Name, mf.Version))
 			h.ensureDefaultDiscover()
+			h.notifyPluginsChanged()
 		})
 	}()
+}
+
+func (h *pluginHost) notifyPluginsChanged() {
+	if h.onPluginsChanged != nil {
+		h.onPluginsChanged()
+	}
+}
+
+func cleanupPreviewTemp(p *domain.PluginImportPreview) {
+	if p != nil && p.TempFile && p.SourcePath != "" {
+		_ = os.Remove(p.SourcePath)
+	}
 }
 
 func (h *pluginHost) setEnabled(pluginID string, on bool) {
@@ -403,6 +432,7 @@ func (h *pluginHost) reloadAll() {
 				return
 			}
 			h.ensureDefaultDiscover()
+			h.notifyPluginsChanged()
 		})
 	}()
 }
@@ -430,6 +460,7 @@ func (h *pluginHost) uninstall(pluginID string) {
 			h.ctrl.SetPlugins(list)
 			h.ctrl.SetNotice(fmt.Sprintf("已卸载插件 %s（个人曲库标签、歌单与听歌记录均已保留）", pluginID))
 			h.ensureDefaultDiscover()
+			h.notifyPluginsChanged()
 		})
 	}()
 }

@@ -130,6 +130,7 @@ func (s *Store) DeletePluginState(ctx context.Context, pluginID string) error {
 	batch := []sqlite.Statement{
 		{SQL: `DELETE FROM plugin_kv WHERE plugin_id = ?`, Args: []any{pluginID}},
 		{SQL: `DELETE FROM plugin_settings WHERE plugin_id = ?`, Args: []any{pluginID}},
+		{SQL: `DELETE FROM plugin_origins WHERE plugin_id = ?`, Args: []any{pluginID}},
 		{SQL: `UPDATE tracks SET available = 0, updated_at = ? WHERE source_id = ?`, Args: []any{now, pluginID}},
 	}
 	if _, err := s.db.Transaction(ctx, batch); err != nil {

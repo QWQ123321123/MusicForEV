@@ -172,6 +172,10 @@ type Shell struct {
 	pluginDraftVals     []string
 	pluginDraftSecs     []string
 	localHostDraft      string
+	marketQuery         string
+	marketQueryEdited   bool
+	marketURLDraft      string
+	marketNameDraft     string
 }
 
 // NewShell wires snapshot lookup, action dispatch, and optional media lookup for the main window shell.

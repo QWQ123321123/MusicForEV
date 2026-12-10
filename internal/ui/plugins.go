@@ -53,7 +53,50 @@ func (s *Shell) syncPluginDraft(info domain.PluginInfo) {
 }
 
 func (s *Shell) renderPluginsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+	activeTab := snap.Market.Tab
+	if !activeTab.Valid() {
+		activeTab = domain.PluginsTabInstalled
+	}
+	updateCount := countMarketUpdates(snap)
+	installedLabel := fmt.Sprintf("已安装（%d）", len(snap.Plugins))
+	if updateCount > 0 {
+		installedLabel = fmt.Sprintf("已安装（%d · %d 更新）", len(snap.Plugins), updateCount)
+	}
+	marketLabel := "插件市场"
+	if len(snap.Market.Entries) > 0 {
+		marketLabel = fmt.Sprintf("插件市场（%d）", len(snap.Market.Entries))
+	}
+	sourcesLabel := "订阅源"
+	if len(snap.Market.Sources) > 0 {
+		sourcesLabel = fmt.Sprintf("订阅源（%d）", len(snap.Market.Sources))
+	}
+
 	mygoui.Column(c.Key("plugins-root")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
+		mygoui.Row(c.Key("plugins-tabs")).FillWidth().Wrap().Gap(6).AlignItems(mygoui.Center).Children(func() {
+			s.renderChoiceChip(c, tok, pal, mp, "plugins-tab", "ptab-installed", installedLabel, activeTab == domain.PluginsTabInstalled, func() {
+				s.dispatch(domain.Action{Kind: domain.ActionSetPluginsTab, PluginsTab: domain.PluginsTabInstalled})
+			})
+			s.renderChoiceChip(c, tok, pal, mp, "plugins-tab", "ptab-market", marketLabel, activeTab == domain.PluginsTabMarket, func() {
+				s.dispatch(domain.Action{Kind: domain.ActionSetPluginsTab, PluginsTab: domain.PluginsTabMarket})
+			})
+			s.renderChoiceChip(c, tok, pal, mp, "plugins-tab", "ptab-sources", sourcesLabel, activeTab == domain.PluginsTabSources, func() {
+				s.dispatch(domain.Action{Kind: domain.ActionSetPluginsTab, PluginsTab: domain.PluginsTabSources})
+			})
+		})
+
+		if snap.ImportPreview != nil {
+			s.renderImportPreviewCard(c, tok, pal, mp, *snap.ImportPreview)
+		}
+
+		switch activeTab {
+		case domain.PluginsTabMarket:
+			s.renderMarketTab(c, tok, pal, mp, snap)
+			return
+		case domain.PluginsTabSources:
+			s.renderMarketSourcesTab(c, tok, pal, mp, snap)
+			return
+		}
+
 		mygoui.Row(c.Key("plugins-toolbar")).FillWidth().Wrap().Gap(8).AlignItems(mygoui.Center).Children(func() {
 			s.renderChoiceChip(c, tok, pal, mp, "", "btn-import-plugin-folder", "导入文件夹", true, func() {
 				s.dispatch(domain.Action{Kind: domain.ActionImportPluginFolder})
@@ -70,10 +113,6 @@ func (s *Shell) renderPluginsPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 			mygoui.Spacer(c)
 			mygoui.Textf(c, "已发现 %d 个", len(snap.Plugins)).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 		})
-
-		if snap.ImportPreview != nil {
-			s.renderImportPreviewCard(c, tok, pal, mp, *snap.ImportPreview)
-		}
 
 		if len(snap.Plugins) == 0 {
 			card := s.newSurfaceCard(c.Key("plugins-empty-card"), tok, pal, mp)
@@ -150,13 +189,16 @@ func (s *Shell) renderPluginsPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 						if p.Manifest.Version != "" {
 							metaText = fmt.Sprintf("v%s · %s", p.Manifest.Version, statusText)
 						}
+						if upd, hasUpd := findMarketUpdate(snap, pid); hasUpd {
+							metaText += " · 可更新 v" + upd.Version
+						}
 						mygoui.Text(c, metaText).FontSize(tok.Metrics.FontXS).TextColor(toColor(statusCol))
 					})
 				}
 			})
 
 			mygoui.Column(c.Key("plugin-detail-wrap")).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				s.renderPluginDetailCard(c, tok, pal, mp, *selected)
+				s.renderPluginDetailCard(c, tok, pal, mp, snap, *selected)
 			})
 		})
 	})
@@ -208,6 +250,35 @@ func (s *Shell) renderImportPreviewCard(c *mygoui.Context, tok theme.Tokens, pal
 		s.renderPathRow(c, tok, pal, "prev-local", "本机/局域网", localText)
 		s.renderPathRow(c, tok, pal, "prev-secret", "机密存储", secretText)
 		s.renderPathRow(c, tok, pal, "prev-proc", "外部子进程", "已永久关闭")
+		if prev.FromMarket {
+			sigText := "未签名（已通过 SHA-256 与索引权限一致性校验）"
+			if prev.Signed {
+				sigText = "已验证发布者（Ed25519 签名匹配）"
+			}
+			s.renderPathRow(c, tok, pal, "prev-mk-src", "市场来源", prev.MarketSourceName)
+			s.renderPathRow(c, tok, pal, "prev-mk-sha", "SHA-256", shortDigest(prev.SHA256))
+			s.renderPathRow(c, tok, pal, "prev-mk-sig", "发布者签名", sigText)
+		}
+		if len(prev.PermissionEscalations) > 0 {
+			mygoui.Column(c.Key("prev-escalations")).
+				FillWidth().
+				Padding(10, 12, 10, 12).
+				Gap(4).
+				Radius(tok.Metrics.RadiusSM).
+				Background(toColor(tok.Colors.Danger.WithAlpha(0.10))).
+				Border(1, toColor(tok.Colors.Danger.WithAlpha(0.50))).
+				Children(func() {
+					mygoui.Text(c, "权限变更警示 · 请仔细确认后再更新").
+						FontSize(tok.Metrics.FontXS).
+						FontWeight(600).
+						TextColor(toColor(tok.Colors.Danger))
+					for i, esc := range prev.PermissionEscalations {
+						mygoui.Text(c.Key(fmt.Sprintf("prev-esc-%d", i)), "· "+esc).
+							FontSize(tok.Metrics.FontXS).
+							TextColor(toColor(pal.textPrimary))
+					}
+				})
+		}
 
 		for i, w := range prev.Warnings {
 			mygoui.Text(c.Key(fmt.Sprintf("prev-warn-%d", i)), "· "+w).
@@ -230,10 +301,11 @@ func (s *Shell) renderImportPreviewCard(c *mygoui.Context, tok theme.Tokens, pal
 	})
 }
 
-func (s *Shell) renderPluginDetailCard(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, info domain.PluginInfo) {
+func (s *Shell) renderPluginDetailCard(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, info domain.PluginInfo) {
 	s.syncPluginDraft(info)
 	mf := info.Manifest
 	pid := mf.ID
+	updEntry, hasUpdate := findMarketUpdate(snap, pid)
 
 	card := s.newSurfaceCard(c.Key("plugin-detail-"+pid), tok, pal, mp)
 	card.Children(func() {
@@ -257,6 +329,18 @@ func (s *Shell) renderPluginDetailCard(c *mygoui.Context, tok theme.Tokens, pal 
 			s.renderChoiceChip(c, tok, pal, mp, "", "btn-plugin-toggle-"+pid, toggleLabel, info.Enabled, func() {
 				s.dispatch(domain.Action{Kind: domain.ActionSetPluginEnabled, PluginID: pid, BoolValue: nextEnabled})
 			})
+			if hasUpdate {
+				updLabel := "更新至 v" + updEntry.Version
+				if snap.Market.DownloadingID == pid {
+					updLabel = "下载校验中…"
+				}
+				downloading := snap.Market.DownloadingID != ""
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-plugin-update-"+pid, updLabel, true, func() {
+					if !downloading {
+						s.dispatch(domain.Action{Kind: domain.ActionInstallMarketPlugin, PluginID: pid})
+					}
+				})
+			}
 			s.renderGhostButton(c, tok, pal, mp, "btn-plugin-reload-"+pid, "重载", "重载插件 "+mf.Name, func() {
 				s.dispatch(domain.Action{Kind: domain.ActionReloadPlugin, PluginID: pid})
 			})
@@ -280,6 +364,14 @@ func (s *Shell) renderPluginDetailCard(c *mygoui.Context, tok theme.Tokens, pal 
 			netSummary = strings.Join(mf.Permissions.Network, "，")
 		}
 		s.renderPathRow(c, tok, pal, "pd-net-"+pid, "网络白名单", netSummary)
+		if info.Origin != nil {
+			sigLabel := "未签名"
+			if info.Origin.Signed {
+				sigLabel = "已验证发布者"
+			}
+			origText := fmt.Sprintf("%s · %s · %s", info.Origin.SourceName, sigLabel, shortDigest(info.Origin.SHA256))
+			s.renderPathRow(c, tok, pal, "pd-origin-"+pid, "安装来源", origText)
+		}
 
 		// Per-source loudness offset control.
 		mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider))

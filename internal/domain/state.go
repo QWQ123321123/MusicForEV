@@ -54,6 +54,7 @@ type Snapshot struct {
 	Plugins          []PluginInfo
 	SelectedPluginID string
 	ImportPreview    *PluginImportPreview
+	Market           MarketState
 	Discover         DiscoverState
 	Search           SearchState
 	CurrentLyrics    *LyricDocument
@@ -117,6 +118,18 @@ const (
 	ActionImportPluginZip      ActionKind = "import_plugin_zip"
 	ActionConfirmPluginImport  ActionKind = "confirm_plugin_import"
 	ActionCancelPluginImport   ActionKind = "cancel_plugin_import"
+	ActionSetPluginsTab        ActionKind = "set_plugins_tab"
+	ActionAddMarketSource      ActionKind = "add_market_source"
+	ActionAddDemoMarketSource  ActionKind = "add_demo_market_source"
+	ActionToggleMarketSource   ActionKind = "toggle_market_source"
+	ActionMoveMarketSource     ActionKind = "move_market_source"
+	ActionRemoveMarketSource   ActionKind = "remove_market_source"
+	ActionRefreshMarket        ActionKind = "refresh_market"
+	ActionSelectMarketEntry    ActionKind = "select_market_entry"
+	ActionSetMarketQuery       ActionKind = "set_market_query"
+	ActionSetMarketCapFilter   ActionKind = "set_market_cap_filter"
+	ActionSetMarketTagFilter   ActionKind = "set_market_tag_filter"
+	ActionInstallMarketPlugin  ActionKind = "install_market_plugin"
 	ActionSetPluginEnabled     ActionKind = "set_plugin_enabled"
 	ActionReloadPlugin         ActionKind = "reload_plugin"
 	ActionReloadAllPlugins     ActionKind = "reload_all_plugins"
@@ -159,6 +172,9 @@ type Action struct {
 	CatalogKind   CatalogKind
 	Collection    *CatalogCollection
 	PluginID      string
+	PluginsTab    PluginsTab
+	PluginCap     PluginCapability
+	SecondaryText string
 	SettingsMap   map[string]string
 	SecretMap     map[string]string
 	Index         int

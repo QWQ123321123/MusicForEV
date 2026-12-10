@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "musicforev-example-index",
+  "name": "Example Community Index",
+  "homepage": "https://example.org/musicforev-plugins",
+  "publisherKeys": [],
+  "updatedAt": "2026-12-10T00:00:00Z",
+  "plugins": [
+    {
+      "id": "mock-catalog",
+      "name": "Mock Catalog（示例音源）",
+      "version": "1.0.0",
+      "minAppVersion": "0.1.0",
+      "author": "MusicForEV",
+      "license": "MIT",
+      "description": "无外部抓取的示例插件索引条目。请将 download.url、sha256 与 size 替换为实际发布的 HTTPS ZIP 包信息。",
+      "tags": ["demo", "lyrics"],
+      "homepage": "https://example.org/musicforev-plugins/mock-catalog",
+      "capabilities": ["browse", "search", "stream", "lyrics", "auth"],
+      "permissions": {
+        "network": [],
+        "localNetwork": true,
+        "secrets": true
+      },
+      "download": {
+        "url": "https://example.org/musicforev-plugins/mock-catalog-1.0.0.zip",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "size": 4096
+      },
+      "changelog": "Initial example schema v1 release."
+    }
+  ]
+}

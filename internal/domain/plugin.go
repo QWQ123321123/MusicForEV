@@ -174,6 +174,7 @@ type PluginInfo struct {
 	Auth       PluginAuthSession
 	GainDB     float64
 	LocalHosts []string
+	Origin     *PluginOrigin
 }
 
 // Clone returns a deep copy safe for frame rendering.
@@ -188,19 +189,27 @@ func (p PluginInfo) Clone() PluginInfo {
 	}
 	out.Auth = p.Auth.Clone()
 	out.LocalHosts = slices.Clone(p.LocalHosts)
+	out.Origin = p.Origin.Clone()
 	return out
 }
 
 // PluginImportPreview presents validated manifest metadata and requested permissions for explicit user approval.
 type PluginImportPreview struct {
-	SourcePath      string
-	IsZip           bool
-	FileCount       int
-	TotalBytes      int64
-	Replacing       bool
-	ExistingVersion string
-	Manifest        PluginManifest
-	Warnings        []string
+	SourcePath            string
+	TempFile              bool
+	FromMarket            bool
+	MarketSourceID        string
+	MarketSourceName      string
+	SHA256                string
+	Signed                bool
+	IsZip                 bool
+	FileCount             int
+	TotalBytes            int64
+	Replacing             bool
+	ExistingVersion       string
+	Manifest              PluginManifest
+	PermissionEscalations []string
+	Warnings              []string
 }
 
 // Clone detaches manifest and warnings slices.
@@ -210,6 +219,7 @@ func (p *PluginImportPreview) Clone() *PluginImportPreview {
 	}
 	cp := *p
 	cp.Manifest = p.Manifest.Clone()
+	cp.PermissionEscalations = slices.Clone(p.PermissionEscalations)
 	cp.Warnings = slices.Clone(p.Warnings)
 	return &cp
 }

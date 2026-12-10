@@ -109,6 +109,16 @@ func newTestShellWithMedia(initial domain.Snapshot, media WallpaperMediaProvider
 				state.Playback.Shuffle = !state.Playback.Shuffle
 			case domain.ActionToggleMute:
 				state.Playback.Muted = !state.Playback.Muted
+			case domain.ActionSetPluginsTab:
+				state.Market.Tab = action.PluginsTab
+			case domain.ActionSetMarketCapFilter:
+				state.Market.CapFilter = action.PluginCap
+			case domain.ActionSetMarketTagFilter:
+				state.Market.TagFilter = action.StringValue
+			case domain.ActionSetMarketQuery:
+				state.Market.Query = action.StringValue
+			case domain.ActionSelectMarketEntry:
+				state.Market.SelectedKey = action.StringValue
 			case domain.ActionDismissNotice:
 				state.StatusNotice = ""
 			}
@@ -749,6 +759,89 @@ func TestShellPluginsDiscoverAndSearchFlow(t *testing.T) {
 	} {
 		if !seen[want] {
 			t.Fatalf("missing dispatched action %q in %+v", want, actions)
+		}
+	}
+}
+
+func TestShellMarketplaceTabsPreviewAndEscalation(t *testing.T) {
+	entry := domain.MarketEntry{
+		Key:              "feed:mock-catalog",
+		SourceID:         "feed",
+		SourceName:       "Community Feed",
+		ID:               "mock-catalog",
+		Name:             "Mock Catalog",
+		Version:          "2.0.0",
+		Author:           "MusicForEV",
+		License:          "MIT",
+		Description:      "Demo plugin entry",
+		Tags:             []string{"lyrics"},
+		Capabilities:     []domain.PluginCapability{domain.CapSearch, domain.CapLyrics},
+		Download:         domain.MarketDownload{URL: "https://example.org/mock.zip", SHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", Size: 4096},
+		Signature:        "sig",
+		HasPublisherKeys: true,
+		Installed:        true,
+		InstalledVersion: "1.0.0",
+		UpdateAvailable:  true,
+	}
+	var actions []domain.Action
+	_, shell, tt := newTestShellWithMedia(domain.Snapshot{
+		Section: domain.NavPlugins,
+		Settings: domain.DefaultSettings(),
+		ImportPreview: &domain.PluginImportPreview{
+			SourcePath:            "tmp.zip",
+			TempFile:              true,
+			FromMarket:            true,
+			MarketSourceID:        "feed",
+			MarketSourceName:      "Community Feed",
+			SHA256:                entry.Download.SHA256,
+			Signed:                true,
+			Replacing:             true,
+			ExistingVersion:       "1.0.0",
+			Manifest:              domain.PluginManifest{SchemaVersion: 1, ID: "mock-catalog", Name: "Mock Catalog", Version: "2.0.0", Main: "index.js", Capabilities: entry.Capabilities},
+			PermissionEscalations: []string{"新增系统密钥环机密存储权限（secrets）"},
+		},
+		Market: domain.MarketState{
+			Tab:         domain.PluginsTabMarket,
+			Sources:     []domain.MarketSource{{ID: "feed", URL: "https://example.org/index.json", Name: "Community Feed", Enabled: true, PluginCount: 1}},
+			Entries:     []domain.MarketEntry{entry},
+			SelectedKey: entry.Key,
+		},
+	}, nil, func(a domain.Action) {
+		actions = append(actions, a)
+	})
+	tt.SetSize(1120, 1800)
+	settleTransitions(tt)
+
+	if !tt.HasText("权限变更警示 · 请仔细确认后再更新") || !tt.HasText("已验证发布者（Ed25519 签名匹配）") {
+		t.Fatalf("expected escalation warning and verified signature in preview: %q", tt.Texts())
+	}
+	if err := tt.Click("更新至 v2.0.0"); err != nil {
+		t.Fatalf("click market update failed: %v", err)
+	}
+	if err := tt.Click("订阅源（1）"); err != nil {
+		t.Fatalf("switch to sources tab failed: %v", err)
+	}
+	settleTransitions(tt)
+	shell.marketURLDraft = "https://another.example.org/market.json"
+	tt.Frame()
+	if err := tt.Click("添加订阅源"); err != nil {
+		t.Fatalf("add market source click failed: %v", err)
+	}
+	if err := tt.Click("载入离线 Mock Catalog 示例源"); err != nil {
+		t.Fatalf("load demo source click failed: %v", err)
+	}
+
+	seen := map[domain.ActionKind]bool{}
+	for _, a := range actions {
+		seen[a.Kind] = true
+	}
+	for _, want := range []domain.ActionKind{
+		domain.ActionInstallMarketPlugin,
+		domain.ActionAddMarketSource,
+		domain.ActionAddDemoMarketSource,
+	} {
+		if !seen[want] {
+			t.Fatalf("missing market action %q in %+v", want, actions)
 		}
 	}
 }

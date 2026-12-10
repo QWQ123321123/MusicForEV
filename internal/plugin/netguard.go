@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"musicforev/internal/domain"
 )
 
 const maxHTTPRedirects = 5
@@ -319,6 +321,7 @@ func matchesLocalGrant(host, port string, grants []string) bool {
 	return false
 }
 
+// effectivePort returns the explicit URL port or standard HTTP/HTTPS default.
 func effectivePort(scheme, port string) string {
 	if port != "" {
 		return port
@@ -327,4 +330,168 @@ func effectivePort(scheme, port string) string {
 		return "443"
 	}
 	return "80"
+}
+
+// ValidatePublicHTTPSURL enforces strict https-only URLs without embedded credentials or local/private literal hosts.
+func ValidatePublicHTTPSURL(rawURL string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return nil, ErrInvalidURL
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return nil, fmt.Errorf("%w: 仅允许 https 协议", ErrInvalidURL)
+	}
+	if u.User != nil {
+		return nil, fmt.Errorf("%w: 禁止在 URL 中嵌入用户名或密码", ErrInvalidURL)
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return nil, ErrInvalidURL
+	}
+	if isLocalHostLiteral(host) {
+		return nil, fmt.Errorf("%w (%s)", ErrLocalNetworkDenied, RedactURL(rawURL))
+	}
+	return u, nil
+}
+
+// NewPublicHTTPSClient builds an http.Client for host-initiated marketplace fetches: HTTPS-only, proxy disabled,
+// every resolved dial IP checked against SSRF ranges (DNS-rebinding resistant), and every redirect hop re-validated.
+func NewPublicHTTPSClient(timeout time.Duration) *http.Client {
+	return newPublicHTTPSClientWithLookup(timeout, defaultLookupIPs)
+}
+
+func newPublicHTTPSClientWithLookup(timeout time.Duration, lookup func(context.Context, string) ([]netip.Addr, error)) *http.Client {
+	dialTimeout := 10 * time.Second
+	if timeout > 0 && timeout < dialTimeout {
+		dialTimeout = timeout
+	}
+	dialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
+	transport := &http.Transport{
+		Proxy:                 nil,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          8,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			rawHost, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, ErrInvalidURL
+			}
+			host := strings.ToLower(strings.TrimSuffix(rawHost, "."))
+			var candidates []netip.Addr
+			if parsed, parseErr := netip.ParseAddr(host); parseErr == nil {
+				candidates = []netip.Addr{parsed.Unmap()}
+			} else {
+				ips, lerr := lookup(ctx, host)
+				if lerr != nil {
+					return nil, fmt.Errorf("解析主机 %s 失败：%w", host, lerr)
+				}
+				for _, ip := range ips {
+					candidates = append(candidates, ip.Unmap())
+				}
+			}
+			if len(candidates) == 0 {
+				return nil, fmt.Errorf("主机 %s 未返回可用 IP 地址", host)
+			}
+			for _, ip := range candidates {
+				if isBlockedLocalIP(ip) {
+					return nil, fmt.Errorf("%w (%s)", ErrLocalNetworkDenied, host)
+				}
+			}
+			var lastErr error
+			for _, ip := range candidates {
+				conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if derr == nil {
+					return conn, nil
+				}
+				lastErr = derr
+			}
+			return nil, lastErr
+		},
+	}
+	return &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxHTTPRedirects {
+				return fmt.Errorf("HTTP 重定向次数超过上限（%d 次）", maxHTTPRedirects)
+			}
+			if _, err := ValidatePublicHTTPSURL(req.URL.String()); err != nil {
+				return err
+			}
+			if len(via) > 0 && !strings.EqualFold(via[len(via)-1].URL.Host, req.URL.Host) {
+				req.Header.Del("Authorization")
+				req.Header.Del("Cookie")
+			}
+			return nil
+		},
+	}
+}
+
+// ValidateNetworkPattern exposes plugin.json v1 host pattern normalization/validation for marketplace indexes.
+func ValidateNetworkPattern(raw string) (string, error) {
+	return normalizeNetworkPattern(raw)
+}
+
+func patternCoveredBy(pat string, declared []string) bool {
+	p := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(pat), "."))
+	if p == "" {
+		return true
+	}
+	for _, d := range declared {
+		dn := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d), "."))
+		if p == dn {
+			return true
+		}
+		if strings.HasPrefix(dn, "*.") {
+			suffix := strings.TrimPrefix(dn, "*.")
+			if strings.HasPrefix(p, "*.") {
+				pSuffix := strings.TrimPrefix(p, "*.")
+				if pSuffix == suffix || strings.HasSuffix(pSuffix, "."+suffix) {
+					return true
+				}
+			} else if matchesAllowlist(p, []string{dn}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CheckPermissionsWithinDeclared ensures actual plugin.json permissions do not exceed what a marketplace index advertised.
+func CheckPermissionsWithinDeclared(declared, actual domain.PluginPermissions) error {
+	var excess []string
+	for _, pat := range actual.Network {
+		if !patternCoveredBy(pat, declared.Network) {
+			excess = append(excess, "网络域名 "+pat)
+		}
+	}
+	if actual.LocalNetwork && !declared.LocalNetwork {
+		excess = append(excess, "localNetwork（本机/局域网访问）")
+	}
+	if actual.Secrets && !declared.Secrets {
+		excess = append(excess, "secrets（系统密钥环凭据）")
+	}
+	if len(excess) > 0 {
+		return fmt.Errorf("插件包真实权限超出市场索引声明，已拒绝安装：%s", strings.Join(excess, "、"))
+	}
+	return nil
+}
+
+// ComparePermissionEscalations returns human-readable descriptions of any new permissions added between oldPerm and nextPerm.
+func ComparePermissionEscalations(oldPerm, nextPerm domain.PluginPermissions) []string {
+	var out []string
+	for _, pat := range nextPerm.Network {
+		if !patternCoveredBy(pat, oldPerm.Network) {
+			out = append(out, "新增网络白名单域名："+pat)
+		}
+	}
+	if nextPerm.LocalNetwork && !oldPerm.LocalNetwork {
+		out = append(out, "新增本机 / 局域网访问声明（localNetwork）")
+	}
+	if nextPerm.Secrets && !oldPerm.Secrets {
+		out = append(out, "新增系统密钥环机密存储权限（secrets）")
+	}
+	return out
 }

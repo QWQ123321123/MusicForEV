@@ -254,6 +254,7 @@ func inspectImportSource(sourcePath, pluginsDir string) (domain.PluginImportPrev
 				if existingMF, err := ParseAndValidateManifest(existingRaw); err == nil {
 					preview.Replacing = true
 					preview.ExistingVersion = existingMF.Version
+					preview.PermissionEscalations = ComparePermissionEscalations(existingMF.Permissions, manifest.Permissions)
 					preview.Warnings = append(preview.Warnings, fmt.Sprintf("将覆盖已安装版本 v%s（个人曲库元数据与凭据不会被删除）", existingMF.Version))
 				}
 			}

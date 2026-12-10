@@ -33,6 +33,7 @@ type Hooks struct {
 	OnCacheMaxBytes     func(maxBytes int64)
 	OnClearAudioCache   func()
 	OnPluginAction      func(action domain.Action)
+	OnMarketAction      func(action domain.Action)
 }
 
 // Options wires dependencies and host notification hooks into Controller.
@@ -74,6 +75,8 @@ type Controller struct {
 	plugins          []domain.PluginInfo
 	selectedPluginID string
 	importPreview    *domain.PluginImportPreview
+	market           domain.MarketState
+	pluginOrigins    map[string]domain.PluginOrigin
 	discover         domain.DiscoverState
 	search           domain.SearchState
 	currentLyrics    *domain.LyricDocument
@@ -127,6 +130,8 @@ func New(opts Options) *Controller {
 		libraryTracks: slices.Clone(opts.LibraryTracks),
 		playback:      pb,
 		cacheStats:    cacheStats,
+		market:        domain.MarketState{Tab: domain.PluginsTabInstalled},
+		pluginOrigins: map[string]domain.PluginOrigin{},
 		search:        domain.SearchState{Kind: domain.CatalogTrack, Page: 1},
 		systemDark:    opts.SystemDark,
 		statusNotice:  strings.Join(allWarnings, "；"),
@@ -210,6 +215,7 @@ func (c *Controller) Snapshot() domain.Snapshot {
 		Plugins:          plugins,
 		SelectedPluginID: c.selectedPluginID,
 		ImportPreview:    c.importPreview.Clone(),
+		Market:           c.market.Clone(),
 		Discover:         c.discover.Clone(),
 		Search:           c.search.Clone(),
 		CurrentLyrics:    c.currentLyrics.Clone(),
@@ -333,6 +339,10 @@ func (c *Controller) SetPlugins(list []domain.PluginInfo) {
 				cp.Auth = a
 			}
 		}
+		if orig, ok := c.pluginOrigins[cp.Manifest.ID]; ok {
+			ocp := orig
+			cp.Origin = &ocp
+		}
 		if cp.Manifest.ID == c.selectedPluginID {
 			hasSelected = true
 		}
@@ -368,10 +378,77 @@ func (c *Controller) SetPluginAuth(pluginID string, auth domain.PluginAuthSessio
 	c.mu.Unlock()
 }
 
-// SetImportPreview stores or clears the pending plugin permission approval card.
-func (c *Controller) SetImportPreview(preview *domain.PluginImportPreview) {
+// SetImportPreview stores or clears the pending plugin permission approval card, returning the previous preview if any.
+func (c *Controller) SetImportPreview(preview *domain.PluginImportPreview) *domain.PluginImportPreview {
 	c.mu.Lock()
+	prev := c.importPreview
 	c.importPreview = preview.Clone()
+	c.mu.Unlock()
+	return prev
+}
+
+// SetMarketCatalog updates sources, aggregated entries, install provenance, busy/error flags, and selection while keeping UI filters.
+func (c *Controller) SetMarketCatalog(sources []domain.MarketSource, entries []domain.MarketEntry, origins map[string]domain.PluginOrigin, busy bool, errMsg string) {
+	c.mu.Lock()
+	c.market.Sources = slices.Clone(sources)
+	nextEntries := make([]domain.MarketEntry, len(entries))
+	hasSel := false
+	for i, e := range entries {
+		nextEntries[i] = e.Clone()
+		if e.Key == c.market.SelectedKey {
+			hasSel = true
+		}
+	}
+	c.market.Entries = nextEntries
+	if !hasSel {
+		if len(nextEntries) > 0 {
+			c.market.SelectedKey = nextEntries[0].Key
+		} else {
+			c.market.SelectedKey = ""
+		}
+	}
+	c.market.Busy = busy
+	c.market.Error = errMsg
+	if origins != nil {
+		nextOrig := make(map[string]domain.PluginOrigin, len(origins))
+		for k, v := range origins {
+			nextOrig[k] = v
+		}
+		c.pluginOrigins = nextOrig
+		for i := range c.plugins {
+			if orig, ok := nextOrig[c.plugins[i].Manifest.ID]; ok {
+				cp := orig
+				c.plugins[i].Origin = &cp
+			} else {
+				c.plugins[i].Origin = nil
+			}
+		}
+	}
+	c.mu.Unlock()
+}
+
+// SetMarketBusy toggles the marketplace index synchronization indicator.
+func (c *Controller) SetMarketBusy(busy bool, errMsg string) {
+	c.mu.Lock()
+	c.market.Busy = busy
+	c.market.Error = errMsg
+	c.mu.Unlock()
+}
+
+// SetMarketDownloading marks which plugin ID is currently being downloaded and verified from the market.
+func (c *Controller) SetMarketDownloading(pluginID string) {
+	c.mu.Lock()
+	c.market.DownloadingID = pluginID
+	c.mu.Unlock()
+}
+
+// SetPluginsTab switches the active sub-tab inside NavPlugins.
+func (c *Controller) SetPluginsTab(tab domain.PluginsTab) {
+	if !tab.Valid() {
+		return
+	}
+	c.mu.Lock()
+	c.market.Tab = tab
 	c.mu.Unlock()
 }
 
@@ -559,6 +636,8 @@ func (c *Controller) Dispatch(action domain.Action) {
 		clearCacheHook    func()
 		pluginHook        func(domain.Action)
 		forwardedPlugin   domain.Action
+		marketHook        func(domain.Action)
+		forwardedMarket   domain.Action
 	)
 
 	c.mu.Lock()
@@ -785,7 +864,31 @@ func (c *Controller) Dispatch(action domain.Action) {
 	case domain.ActionSelectPlugin:
 		c.selectedPluginID = action.PluginID
 	case domain.ActionCancelPluginImport:
-		c.importPreview = nil
+		forwardedPlugin = action
+		pluginHook = c.hooks.OnPluginAction
+	case domain.ActionSetPluginsTab:
+		if action.PluginsTab.Valid() {
+			c.market.Tab = action.PluginsTab
+		}
+	case domain.ActionSelectMarketEntry:
+		c.market.SelectedKey = action.StringValue
+	case domain.ActionSetMarketQuery:
+		c.market.Query = action.StringValue
+	case domain.ActionSetMarketCapFilter:
+		if action.PluginCap == "" || action.PluginCap.Valid() {
+			c.market.CapFilter = action.PluginCap
+		}
+	case domain.ActionSetMarketTagFilter:
+		c.market.TagFilter = strings.ToLower(strings.TrimSpace(action.StringValue))
+	case domain.ActionAddMarketSource,
+		domain.ActionAddDemoMarketSource,
+		domain.ActionToggleMarketSource,
+		domain.ActionMoveMarketSource,
+		domain.ActionRemoveMarketSource,
+		domain.ActionRefreshMarket,
+		domain.ActionInstallMarketPlugin:
+		forwardedMarket = action
+		marketHook = c.hooks.OnMarketAction
 	case domain.ActionSetPluginGainDB:
 		v := action.FloatValue
 		if action.PluginID != "" && !math.IsNaN(v) && !math.IsInf(v, 0) {
@@ -912,6 +1015,9 @@ func (c *Controller) Dispatch(action domain.Action) {
 	}
 	if pluginHook != nil {
 		pluginHook(forwardedPlugin)
+	}
+	if marketHook != nil {
+		marketHook(forwardedMarket)
 	}
 }
 

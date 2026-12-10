@@ -2,7 +2,8 @@ package main
 
 import (
 	"context"
-	_ "embed"
+	"embed"
+	"io/fs"
 	"log"
 	"sync/atomic"
 	"time"
@@ -19,6 +20,9 @@ import (
 
 //go:embed resources/icon.png
 var appIconPNG []byte
+
+//go:embed plugins-example/mock-catalog/plugin.json plugins-example/mock-catalog/index.js
+var embeddedMockCatalog embed.FS
 
 func toMyGoThemeSource(mode domain.ThemeMode) mygo.ThemeSource {
 	switch mode {
@@ -55,6 +59,7 @@ func main() {
 		wpHost      *wallpaperHost
 		audHost     *audioHost
 		plgHost     *pluginHost
+		mktHost     *marketHost
 		tray        *mygo.Tray
 		offThemeSub func()
 		quitting    atomic.Bool
@@ -78,6 +83,9 @@ func main() {
 		}
 		if audHost != nil {
 			audHost.Close()
+		}
+		if mktHost != nil {
+			mktHost.Close()
 		}
 		if plgHost != nil {
 			plgHost.Close()
@@ -193,6 +201,14 @@ func main() {
 		wpHost = newWallpaperHost(win, st, ctrl, paths)
 		audHost = newAudioHost(win, st, ctrl, paths, settings, cacheMgr)
 		plgHost = newPluginHost(win, st, ctrl, audHost, cacheMgr, paths, settings)
+		demoFS, demoErr := fs.Sub(embeddedMockCatalog, "plugins-example/mock-catalog")
+		if demoErr != nil {
+			log.Printf("load embedded demo catalog fs: %v", demoErr)
+		}
+		mktHost = newMarketHost(win, st, ctrl, plgHost, paths, demoFS)
+		plgHost.onPluginsChanged = func() {
+			mktHost.ReloadCached()
+		}
 		audHost.onTrackChanged = func(tr *domain.Track) {
 			plgHost.LoadLyrics(tr, false)
 		}
@@ -240,10 +256,14 @@ func main() {
 			OnPluginAction: func(action domain.Action) {
 				plgHost.HandleAction(action)
 			},
+			OnMarketAction: func(action domain.Action) {
+				mktHost.HandleAction(action)
+			},
 		})
 		wpHost.Sync()
 		audHost.RestoreInitialState(libraryTracks, sessionTracks, session)
 		plgHost.Start()
+		mktHost.Start()
 
 		win.OnHide(func() {
 			wpHost.SetWindowHidden(true)

@@ -180,6 +180,36 @@ var migrations = []migration{
 			)`,
 		},
 	},
+	{
+		version: 3,
+		name:    "plugin_marketplace",
+		statements: []string{
+			// User-subscribed plugin marketplace feeds (HTTPS indexes or optional offline builtin demo feed).
+			`CREATE TABLE IF NOT EXISTS market_sources (
+				id              TEXT PRIMARY KEY,
+				url             TEXT NOT NULL UNIQUE,
+				name            TEXT NOT NULL DEFAULT '',
+				homepage        TEXT NOT NULL DEFAULT '',
+				enabled         INTEGER NOT NULL DEFAULT 1,
+				sort_order      INTEGER NOT NULL DEFAULT 0,
+				etag            TEXT NOT NULL DEFAULT '',
+				last_modified   TEXT NOT NULL DEFAULT '',
+				last_fetched_at INTEGER NOT NULL DEFAULT 0,
+				last_error      TEXT NOT NULL DEFAULT ''
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_market_sources_order ON market_sources(sort_order ASC, id ASC)`,
+			// Provenance metadata for plugins installed via a marketplace source (never stores secrets).
+			`CREATE TABLE IF NOT EXISTS plugin_origins (
+				plugin_id    TEXT PRIMARY KEY,
+				source_id    TEXT NOT NULL DEFAULT '',
+				source_name  TEXT NOT NULL DEFAULT '',
+				version      TEXT NOT NULL DEFAULT '',
+				sha256       TEXT NOT NULL DEFAULT '',
+				signed       INTEGER NOT NULL DEFAULT 0,
+				installed_at INTEGER NOT NULL DEFAULT 0
+			)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
