@@ -97,6 +97,18 @@ func newTestShellWithMedia(initial domain.Snapshot, media WallpaperMediaProvider
 				state.Playback.CrossfadeEnabled = action.BoolValue
 			case domain.ActionSetTrackGainDB:
 				state.Playback.TrackGainDB = action.FloatValue
+			case domain.ActionTogglePlayPause:
+				if state.Playback.Status == domain.PlaybackPlaying {
+					state.Playback.Status = domain.PlaybackPaused
+				} else {
+					state.Playback.Status = domain.PlaybackPlaying
+				}
+			case domain.ActionCycleRepeat:
+				state.Playback.RepeatMode = state.Playback.RepeatMode.Next()
+			case domain.ActionToggleShuffle:
+				state.Playback.Shuffle = !state.Playback.Shuffle
+			case domain.ActionToggleMute:
+				state.Playback.Muted = !state.Playback.Muted
 			case domain.ActionDismissNotice:
 				state.StatusNotice = ""
 			}
@@ -563,6 +575,41 @@ func TestShellLibraryQueueAndPlaybackControls(t *testing.T) {
 	} {
 		if !seen[want] {
 			t.Fatalf("expected dispatched action %q, got %v", want, actions)
+		}
+	}
+}
+
+func TestShellTransportButtonAnimationsSettleCleanly(t *testing.T) {
+	track := domain.Track{Key: "local:1", SourceID: "local", ItemID: "1", Title: "风铃", DurationMS: 180000, Available: true}
+	for _, reduced := range []bool{false, true} {
+		settings := domain.DefaultSettings()
+		settings.ReducedMotion = reduced
+		state, _, tt := newTestShell(domain.Snapshot{
+			Section:  domain.NavLibrary,
+			Settings: settings,
+			Playback: domain.PlaybackSnapshot{
+				Status:     domain.PlaybackPaused,
+				Current:    &track,
+				Queue:      []domain.Track{track},
+				QueueIndex: 0,
+				PositionMS: 30000,
+				DurationMS: 180000,
+				Volume:     0.8,
+				RepeatMode: domain.RepeatOff,
+			},
+		})
+		for _, label := range []string{"播放", "暂停", "循环模式", "循环模式", "静音", "取消静音", "上一首", "下一首", "随机播放"} {
+			if err := tt.Click(label); err != nil {
+				t.Fatalf("reduced=%v click %q failed: %v", reduced, label, err)
+			}
+			tt.Advance(40 * time.Millisecond)
+		}
+		if state.Playback.Status != domain.PlaybackPaused || state.Playback.RepeatMode != domain.RepeatOne || state.Playback.Muted || !state.Playback.Shuffle {
+			t.Fatalf("reduced=%v unexpected state after transport clicks: %+v", reduced, state.Playback)
+		}
+		settleTransitions(tt)
+		if tt.FramePending() {
+			t.Fatalf("reduced=%v expected transport animations to stop scheduling frames once settled", reduced)
 		}
 	}
 }

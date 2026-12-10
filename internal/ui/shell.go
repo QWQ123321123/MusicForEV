@@ -654,6 +654,8 @@ func (s *Shell) renderChoiceChip(c *mygoui.Context, tok theme.Tokens, pal uiPale
 		Label(label).
 		Focusable()
 
+	hovered := chip.Hovered()
+	pressed := chip.Pressed()
 	textColor := pal.textSecondary
 	baseBg := pal.controlBg
 	baseBorder := pal.controlBorder
@@ -671,11 +673,15 @@ func (s *Shell) renderChoiceChip(c *mygoui.Context, tok theme.Tokens, pal uiPale
 			baseBg = theme.Color{}
 			baseBorder = theme.Color{}
 		}
-	} else if chip.Hovered() {
+	} else if pressed {
+		baseBg = pal.surfaceActive
+		textColor = pal.textPrimary
+	} else if hovered {
 		baseBg = pal.controlHoverBg
 		textColor = pal.textPrimary
 	}
 	chip.Background(toColor(baseBg)).Border(1, toColor(baseBorder)).Transition(mp.hoverColors)
+	applyButtonPose(chip, mp, hovered, pressed, mygoui.Pose{Scale: 1.02}, mygoui.Pose{Scale: 0.94})
 	chip.OnClick(onClick)
 	chip.Children(func() {
 		if selected && group != "" {
@@ -706,13 +712,19 @@ func (s *Shell) renderGhostButton(c *mygoui.Context, tok theme.Tokens, pal uiPal
 		Label(label).
 		Focusable()
 
+	hovered := btn.Hovered()
+	pressed := btn.Pressed()
 	bg := mygoui.Transparent
 	textColor := pal.textSecondary
-	if btn.Hovered() {
+	if pressed {
+		bg = toColor(pal.surfaceActive)
+		textColor = pal.textPrimary
+	} else if hovered {
 		bg = toColor(pal.controlHoverBg)
 		textColor = pal.textPrimary
 	}
 	btn.Background(bg).Transition(mp.hoverColors)
+	applyButtonPose(btn, mp, hovered, pressed, mygoui.Pose{Scale: 1.03}, mygoui.Pose{Scale: 0.94})
 	btn.OnClick(onClick)
 	btn.Children(func() {
 		txt := mygoui.Text(c.Key("btn-label-"+key), text).FontSize(tok.Metrics.FontSM).NoWrap()

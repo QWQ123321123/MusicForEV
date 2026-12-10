@@ -22,10 +22,16 @@ type motionProfile struct {
 	chipSpring         mygoui.Animation
 	pageSpring         mygoui.Animation
 	hoverPose          mygoui.Animation
+	pressPose          mygoui.Animation
+	nudgePose          mygoui.Animation
 	surfaceColor       mygoui.Animation
 	hoverColor         mygoui.Animation
 	surfaceColors      mygoui.ElementTransition
 	hoverColors        mygoui.ElementTransition
+	glyphSwap          mygoui.ElementTransition
+	glyphExit          mygoui.Motion
+	repeatSwap         mygoui.ElementTransition
+	repeatExit         mygoui.Motion
 	notice             mygoui.ElementTransition
 	overlay            mygoui.ElementTransition
 	queueDrawer        mygoui.ElementTransition
@@ -41,10 +47,26 @@ func newMotionProfile(reduced bool) motionProfile {
 			chipSpring:    softFade,
 			pageSpring:    softFade,
 			hoverPose:     softFade,
+			pressPose:     softFade,
+			nudgePose:     softFade,
 			surfaceColor:  softFade,
 			hoverColor:    softFade,
 			surfaceColors: mygoui.ElementTransition{Colors: true, Animation: &softFade},
 			hoverColors:   mygoui.ElementTransition{Colors: true, Animation: &softFade},
+			glyphSwap: mygoui.ElementTransition{
+				Duration:     90 * time.Millisecond,
+				ExitDuration: 70 * time.Millisecond,
+				Ease:         mygoui.EaseOut,
+				Enter:        &mygoui.Motion{},
+				Exit:         &mygoui.Motion{},
+			},
+			repeatSwap: mygoui.ElementTransition{
+				Duration:     90 * time.Millisecond,
+				ExitDuration: 70 * time.Millisecond,
+				Ease:         mygoui.EaseOut,
+				Enter:        &mygoui.Motion{},
+				Exit:         &mygoui.Motion{},
+			},
 			notice:        mygoui.ElementTransition{Duration: -1, ExitDuration: -1},
 			overlay: mygoui.ElementTransition{
 				Duration:     110 * time.Millisecond,
@@ -84,6 +106,14 @@ func newMotionProfile(reduced bool) motionProfile {
 	hoverPose := mygoui.Animation{
 		Spring: mygoui.SpringOptions{Duration: 220 * time.Millisecond, Bounce: 0},
 	}
+	pressPose := mygoui.Animation{
+		Spring: mygoui.SpringOptions{Duration: 180 * time.Millisecond, Bounce: 0.16},
+	}
+	nudgePose := mygoui.Animation{
+		Spring: mygoui.SpringOptions{Duration: 240 * time.Millisecond, Bounce: 0.18},
+	}
+	glyphExit := mygoui.Motion{Scale: 0.72}
+	repeatExit := mygoui.Motion{Y: -5}
 	surfaceColor := mygoui.Animation{
 		Duration:  260 * time.Millisecond,
 		Ease:      mygoui.EaseOut,
@@ -103,10 +133,30 @@ func newMotionProfile(reduced bool) motionProfile {
 		chipSpring:    chipSpring,
 		pageSpring:    pageSpring,
 		hoverPose:     hoverPose,
+		pressPose:     pressPose,
+		nudgePose:     nudgePose,
 		surfaceColor:  surfaceColor,
 		hoverColor:    hoverColor,
 		surfaceColors: mygoui.ElementTransition{Colors: true, Animation: &surfaceColor},
 		hoverColors:   mygoui.ElementTransition{Colors: true, Animation: &hoverColor},
+		glyphSwap: mygoui.ElementTransition{
+			Duration:     160 * time.Millisecond,
+			ExitDuration: 110 * time.Millisecond,
+			Ease:         mygoui.CubicBezier(0.22, 1, 0.36, 1),
+			ExitEase:     mygoui.EaseIn,
+			Enter:        &mygoui.Motion{Scale: 0.72},
+			Exit:         &mygoui.Motion{Scale: 0.72},
+		},
+		glyphExit: glyphExit,
+		repeatSwap: mygoui.ElementTransition{
+			Duration:     170 * time.Millisecond,
+			ExitDuration: 110 * time.Millisecond,
+			Ease:         mygoui.CubicBezier(0.22, 1, 0.36, 1),
+			ExitEase:     mygoui.EaseIn,
+			Enter:        &mygoui.Motion{Y: 5},
+			Exit:         &mygoui.Motion{Y: -5},
+		},
+		repeatExit: repeatExit,
 		notice: mygoui.ElementTransition{
 			Duration:     220 * time.Millisecond,
 			ExitDuration: 160 * time.Millisecond,

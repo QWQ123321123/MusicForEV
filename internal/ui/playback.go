@@ -13,6 +13,20 @@ import (
 
 var playbackSpeedPresets = []float64{0.75, 1.0, 1.25, 1.5, 2.0}
 
+func applyButtonPose(el mygoui.Element, mp motionProfile, hovered, pressed bool, hoverPose, pressPose mygoui.Pose) {
+	if mp.reduced {
+		return
+	}
+	switch {
+	case pressed:
+		el.AnimatePose(pressPose, mp.pressPose)
+	case hovered:
+		el.AnimatePose(hoverPose, mp.hoverPose)
+	default:
+		el.AnimatePose(mygoui.Pose{}, mp.pressPose)
+	}
+}
+
 func (s *Shell) coverImage(ref string) mygoui.ImageSource {
 	if s.media == nil || ref == "" {
 		return nil
@@ -363,7 +377,7 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 		})
 }
 
-func (s *Shell) renderProgressBar(c *mygoui.Context, pal uiPalette, handle *mygoui.Handle, key, label string, pb domain.PlaybackSnapshot, hitHeight, railHeight float32, alignTop, showLoop bool) {
+func (s *Shell) renderProgressBar(c *mygoui.Context, pal uiPalette, mp motionProfile, handle *mygoui.Handle, key, label string, pb domain.PlaybackSnapshot, hitHeight, railHeight float32, alignTop, showLoop bool) {
 	dur := pb.DurationMS
 	playedRatio := float32(0)
 	if dur > 0 {
@@ -391,6 +405,7 @@ func (s *Shell) renderProgressBar(c *mygoui.Context, pal uiPalette, handle *mygo
 		bar.Cursor(mygoui.CursorPointer)
 	}
 	px, _, over := bar.PointerPosition()
+	pressed := bar.Pressed() && dur > 0
 	bounds := handle.Bounds(c)
 	canSeek := dur > 0 && over && bounds.W > 0
 	var targetMS int64
@@ -407,9 +422,23 @@ func (s *Shell) renderProgressBar(c *mygoui.Context, pal uiPalette, handle *mygo
 	}
 
 	hovered := over && dur > 0
-	effectiveRail := railHeight
-	if hovered {
-		effectiveRail = railHeight + 1.5
+	targetRail := railHeight
+	if hovered || pressed {
+		targetRail = railHeight + 1.8
+	}
+	targetKnob := float32(0)
+	if !alignTop {
+		if pressed {
+			targetKnob = 1.22
+		} else if hovered {
+			targetKnob = 1
+		}
+	}
+	effectiveRail := targetRail
+	knobScale := targetKnob
+	if !mp.reduced {
+		effectiveRail = bar.AnimateTo("rail", targetRail, mp.hoverPose)
+		knobScale = bar.AnimateTo("knob", targetKnob, mp.pressPose)
 	}
 	railCol := toColor(pal.trackRail)
 	bufCol := toColor(pal.trackBuffer)
@@ -447,9 +476,12 @@ func (s *Shell) renderProgressBar(c *mygoui.Context, pal uiPalette, handle *mygo
 			bx := r.X + r.W*loopEndRatio
 			p.Fill(mygoui.Rect{X: bx - 1, Y: ry - 2.5, W: 2, H: effectiveRail + 5}, markerCol, 1)
 		}
-		if hovered && !alignTop {
-			kx := r.X + min(max(hoverX, 0), r.W)
-			ks := effectiveRail + 5
+		if knobScale > 0.04 && !alignTop {
+			kx := r.X + r.W*playedRatio
+			if hovered {
+				kx = r.X + min(max(hoverX, 0), r.W)
+			}
+			ks := (effectiveRail + 5.5) * knobScale
 			p.Fill(mygoui.Rect{X: kx - ks/2, Y: ry + (effectiveRail-ks)/2, W: ks, H: ks}, fillCol, ks/2)
 		}
 	})
@@ -460,21 +492,24 @@ func (s *Shell) renderTransportControls(c *mygoui.Context, tok theme.Tokens, pal
 	isLoading := pb.Status == domain.PlaybackLoading
 
 	playGlyph := "▷"
+	playStateKey := "paused"
 	playLabel := labelPrefix + "播放"
 	if isLoading {
 		playGlyph = "…"
+		playStateKey = "loading"
 		playLabel = labelPrefix + "暂停"
 	} else if isPlaying {
 		playGlyph = "❚❚"
+		playStateKey = "playing"
 		playLabel = labelPrefix + "暂停"
 	}
 
 	repeatActive := pb.RepeatMode != domain.RepeatOff
 	mygoui.Row(c.Key(prefix + "-transport")).Shrink(0).Gap(10).AlignItems(mygoui.Center).Children(func() {
-		s.renderTransportTextButton(c, tok, pal, mp, prefix+"-repeat", repeatModeShort(pb.RepeatMode), labelPrefix+"循环模式", repeatActive, func() {
+		s.renderSwapTextButton(c, tok, pal, mp, prefix+"-repeat", repeatModeShort(pb.RepeatMode), labelPrefix+"循环模式", 32, repeatActive, mp.repeatSwap, mp.repeatExit, func() {
 			s.dispatch(domain.Action{Kind: domain.ActionCycleRepeat})
 		})
-		s.renderTransportIconButton(c, pal, mp, prefix+"-prev", "‹‹", labelPrefix+"上一首", func() {
+		s.renderTransportIconButton(c, pal, mp, prefix+"-prev", "‹‹", labelPrefix+"上一首", -1, func() {
 			s.dispatch(domain.Action{Kind: domain.ActionPrevTrack})
 		})
 
@@ -482,36 +517,64 @@ func (s *Shell) renderTransportControls(c *mygoui.Context, tok theme.Tokens, pal
 			Width(circleSize).
 			Height(circleSize).
 			Radius(tok.Metrics.RadiusPill).
-			Border(1, toColor(pal.borderStrong)).
-			Background(toColor(pal.controlBg)).
 			Cursor(mygoui.CursorPointer).
 			Role(mygoui.RoleButton).
 			Label(playLabel).
 			Focusable().
 			Center()
-		if playCircle.Hovered() {
-			playCircle.Background(toColor(pal.controlHoverBg))
+		playHovered := playCircle.Hovered()
+		playPressed := playCircle.Pressed()
+		circleBg := pal.controlBg
+		circleBorder := pal.borderStrong
+		if isPlaying {
+			circleBg = pal.accentSoft
+			circleBorder = pal.accentBorder
 		}
-		playCircle.Transition(mp.hoverColors)
-		if !mp.reduced {
-			playPose := mygoui.Pose{}
-			if playCircle.Hovered() {
-				playPose = mygoui.Pose{Scale: 1.05}
-			}
-			playCircle.AnimatePose(playPose, mp.hoverPose)
+		if playPressed {
+			circleBg = pal.surfaceActive
+		} else if playHovered {
+			circleBg = pal.controlHoverBg
+			circleBorder = pal.accentBorder
 		}
+		playCircle.
+			Background(toColor(circleBg)).
+			Border(1, toColor(circleBorder)).
+			Transition(mp.hoverColors)
+		applyButtonPose(playCircle, mp, playHovered, playPressed, mygoui.Pose{Scale: 1.07}, mygoui.Pose{Scale: 0.91})
 		playCircle.OnClick(func() {
 			s.dispatch(domain.Action{Kind: domain.ActionTogglePlayPause})
 		})
 		playCircle.Children(func() {
-			fontSize := float32(13)
-			if isPlaying {
-				fontSize = 11
-			}
-			mygoui.Text(c, playGlyph).FontSize(fontSize).TextColor(toColor(pal.textPrimary))
+			mygoui.Box(c.Key(prefix + "-play-glyph-stage")).
+				Width(20).
+				Height(20).
+				Clip().
+				ChildExit(mp.glyphExit).
+				Children(func() {
+					slot := mygoui.Box(c.Key(prefix + "-play-glyph-" + playStateKey)).
+						Absolute().
+						Fill().
+						Center().
+						Transition(mp.glyphSwap)
+					if playStateKey == "paused" {
+						slot.Padding(0, 0, 0, 2)
+					}
+					slot.Children(func() {
+						fontSize := float32(13)
+						if isPlaying {
+							fontSize = 11
+						}
+						glyphColor := pal.textPrimary
+						if isPlaying && !tok.IsDark() {
+							glyphColor = pal.accent
+						}
+						glyph := mygoui.Text(c, playGlyph).FontSize(fontSize)
+						glyph.TextColor(glyph.AnimateColor("fg", toColor(glyphColor), mp.hoverColor))
+					})
+				})
 		})
 
-		s.renderTransportIconButton(c, pal, mp, prefix+"-next", "››", labelPrefix+"下一首", func() {
+		s.renderTransportIconButton(c, pal, mp, prefix+"-next", "››", labelPrefix+"下一首", 1, func() {
 			s.dispatch(domain.Action{Kind: domain.ActionNextTrack})
 		})
 		s.renderTransportTextButton(c, tok, pal, mp, prefix+"-shuffle", "随机", labelPrefix+"随机播放", pb.Shuffle, func() {
@@ -520,24 +583,92 @@ func (s *Shell) renderTransportControls(c *mygoui.Context, tok theme.Tokens, pal
 	})
 }
 
-func (s *Shell) renderTransportIconButton(c *mygoui.Context, pal uiPalette, mp motionProfile, key, glyph, label string, onClick func()) {
+func (s *Shell) renderTransportIconButton(c *mygoui.Context, pal uiPalette, mp motionProfile, key, glyph, label string, dir float32, onClick func()) {
 	btn := mygoui.Box(c.Key(key)).
-		Width(30).
-		Height(30).
+		Width(32).
+		Height(32).
 		Radius(999).
 		Cursor(mygoui.CursorPointer).
 		Role(mygoui.RoleButton).
 		Label(label).
 		Focusable().
 		Center()
+	hovered := btn.Hovered()
+	pressed := btn.Pressed()
+	bg := mygoui.Transparent
 	fg := pal.textSecondary
-	if btn.Hovered() {
-		btn.Background(toColor(pal.controlHoverBg))
+	if pressed {
+		bg = toColor(pal.surfaceActive)
+		fg = pal.textPrimary
+	} else if hovered {
+		bg = toColor(pal.controlHoverBg)
 		fg = pal.textPrimary
 	}
-	btn.Transition(mp.hoverColors).OnClick(onClick)
+	btn.Background(bg).Transition(mp.hoverColors).OnClick(onClick)
+	applyButtonPose(btn, mp, hovered, pressed, mygoui.Pose{Scale: 1.08}, mygoui.Pose{Scale: 0.88})
 	btn.Children(func() {
-		mygoui.Text(c, glyph).FontSize(15).TextColor(toColor(fg))
+		txt := mygoui.Text(c.Key(key+"-glyph"), glyph).FontSize(15)
+		txt.TextColor(txt.AnimateColor("fg", toColor(fg), mp.hoverColor))
+		if !mp.reduced {
+			pose := mygoui.Pose{}
+			anim := mp.nudgePose
+			if pressed {
+				pose = mygoui.Pose{X: 3.8 * dir, Scale: 0.94}
+			} else if hovered {
+				pose = mygoui.Pose{X: 1.4 * dir}
+				anim = mp.hoverPose
+			}
+			txt.AnimatePose(pose, anim)
+		}
+	})
+}
+
+func (s *Shell) renderSwapTextButton(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, key, text, label string, innerWidth float32, active bool, swap mygoui.ElementTransition, exit mygoui.Motion, onClick func()) {
+	btn := mygoui.Box(c.Key(key)).
+		Padding(4, 7, 4, 7).
+		Radius(tok.Metrics.RadiusSM).
+		Cursor(mygoui.CursorPointer).
+		Role(mygoui.RoleButton).
+		Label(label).
+		Focusable().
+		Center()
+	hovered := btn.Hovered()
+	pressed := btn.Pressed()
+	bg := mygoui.Transparent
+	fg := pal.textMuted
+	if active {
+		fg = pal.accent
+		if tok.IsDark() {
+			fg = pal.textPrimary
+		}
+		bg = toColor(pal.accentSoft)
+	}
+	if pressed {
+		bg = toColor(pal.surfaceActive)
+		fg = pal.textPrimary
+	} else if hovered && !active {
+		fg = pal.textPrimary
+		bg = toColor(pal.controlHoverBg)
+	}
+	btn.Background(bg).Transition(mp.hoverColors).OnClick(onClick)
+	applyButtonPose(btn, mp, hovered, pressed, mygoui.Pose{Scale: 1.04}, mygoui.Pose{Scale: 0.92})
+	btn.Children(func() {
+		mygoui.Box(c.Key(key + "-stage")).
+			Width(innerWidth).
+			Height(17).
+			Clip().
+			ChildExit(exit).
+			Children(func() {
+				mygoui.Box(c.Key(key + "-v-" + text)).
+					Absolute().
+					Fill().
+					Center().
+					Transition(swap).
+					Children(func() {
+						txt := mygoui.Text(c, text).FontSize(tok.Metrics.FontXS).NoWrap()
+						txt.TextColor(txt.AnimateColor("fg", toColor(fg), mp.hoverColor))
+					})
+			})
 	})
 }
 
@@ -549,17 +680,29 @@ func (s *Shell) renderTransportTextButton(c *mygoui.Context, tok theme.Tokens, p
 		Role(mygoui.RoleButton).
 		Label(label).
 		Focusable()
+	hovered := btn.Hovered()
+	pressed := btn.Pressed()
+	bg := mygoui.Transparent
 	fg := pal.textMuted
 	if active {
 		fg = pal.accent
-		btn.Background(toColor(pal.accentSoft))
-	} else if btn.Hovered() {
-		fg = pal.textPrimary
-		btn.Background(toColor(pal.controlHoverBg))
+		if tok.IsDark() {
+			fg = pal.textPrimary
+		}
+		bg = toColor(pal.accentSoft)
 	}
-	btn.Transition(mp.hoverColors).OnClick(onClick)
+	if pressed {
+		bg = toColor(pal.surfaceActive)
+		fg = pal.textPrimary
+	} else if hovered && !active {
+		fg = pal.textPrimary
+		bg = toColor(pal.controlHoverBg)
+	}
+	btn.Background(bg).Transition(mp.hoverColors).OnClick(onClick)
+	applyButtonPose(btn, mp, hovered, pressed, mygoui.Pose{Scale: 1.04}, mygoui.Pose{Scale: 0.92})
 	btn.Children(func() {
-		mygoui.Text(c, text).FontSize(tok.Metrics.FontXS).TextColor(toColor(fg)).NoWrap()
+		txt := mygoui.Text(c.Key(key+"-label"), text).FontSize(tok.Metrics.FontXS).NoWrap()
+		txt.TextColor(txt.AnimateColor("fg", toColor(fg), mp.hoverColor))
 	})
 }
 
@@ -585,7 +728,7 @@ func (s *Shell) renderPlayerBar(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 		Transition(mp.surfaceColors).
 		AlignItems(mygoui.Stretch)
 	bar.Children(func() {
-		s.renderProgressBar(c, pal, &s.barProgressHandle, "progress-rail", "播放进度", pb, 6, 2, true, false)
+		s.renderProgressBar(c, pal, mp, &s.barProgressHandle, "progress-rail", "播放进度", pb, 6, 2, true, false)
 
 		mygoui.Row(c.Key("player-bar-inner")).
 			Grow(1).
@@ -608,11 +751,15 @@ func (s *Shell) renderPlayerBar(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 					Label("展开正在播放").
 					Focusable()
 				hovered := trackTrigger.Hovered()
+				pressed := trackTrigger.Pressed()
 				triggerBg := mygoui.Transparent
-				if hovered {
+				if pressed {
+					triggerBg = toColor(pal.surfaceActive)
+				} else if hovered {
 					triggerBg = toColor(tok.Colors.SurfaceHover)
 				}
 				trackTrigger.Background(triggerBg).Transition(mp.hoverColors)
+				applyButtonPose(trackTrigger, mp, hovered, pressed, mygoui.Pose{}, mygoui.Pose{Scale: 0.985})
 				trackTrigger.OnClick(func() {
 					s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: true})
 				})
@@ -626,13 +773,7 @@ func (s *Shell) renderPlayerBar(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 						Background(toColor(pal.artworkBg)).
 						Border(1, toColor(pal.controlBorder)).
 						Transition(mp.surfaceColors)
-					if !mp.reduced {
-						coverPose := mygoui.Pose{}
-						if hovered {
-							coverPose = mygoui.Pose{Y: -1, Scale: 1.04}
-						}
-						cover.AnimatePose(coverPose, mp.hoverPose)
-					}
+					applyButtonPose(cover, mp, hovered, pressed, mygoui.Pose{Y: -1, Scale: 1.05}, mygoui.Pose{Scale: 0.94})
 					if coverImg != nil {
 						cover.Children(func() {
 							mygoui.Image(c, coverImg).Fill().Fit(mygoui.Cover)
@@ -678,7 +819,7 @@ func (s *Shell) renderPlayerBar(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 							muteText = "静"
 							muteLabel = "取消静音"
 						}
-						s.renderTransportTextButton(c, tok, pal, mp, "btn-mute", muteText, muteLabel, pb.Muted, func() {
+						s.renderSwapTextButton(c, tok, pal, mp, "btn-mute", muteText, muteLabel, 18, pb.Muted, mp.glyphSwap, mp.glyphExit, func() {
 							s.dispatch(domain.Action{Kind: domain.ActionToggleMute})
 						})
 
@@ -940,14 +1081,20 @@ func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, pal
 							Role(mygoui.RoleButton).
 							Label("收起正在播放").
 							Focusable()
+						closeHovered := closeBtn.Hovered()
+						closePressed := closeBtn.Pressed()
 						btnBg := pal.controlBg
-						if closeBtn.Hovered() {
+						if closePressed {
+							btnBg = pal.surfaceActive
+						} else if closeHovered {
 							btnBg = pal.controlHoverBg
 						}
 						closeBtn.Background(toColor(btnBg)).Transition(mp.hoverColors)
+						applyButtonPose(closeBtn, mp, closeHovered, closePressed, mygoui.Pose{Y: 1, Scale: 1.03}, mygoui.Pose{Y: 2.5, Scale: 0.94})
 						closeBtn.OnClick(dismiss)
 						closeBtn.Children(func() {
-							mygoui.Text(c, "⌄").FontSize(15).FontWeight(600).TextColor(toColor(pal.textPrimary))
+							chev := mygoui.Text(c.Key("close-np-chev"), "⌄").FontSize(15).FontWeight(600).TextColor(toColor(pal.textPrimary))
+							applyButtonPose(chev, mp, closeHovered, closePressed, mygoui.Pose{Y: 1.5}, mygoui.Pose{Y: 3})
 							mygoui.Text(c, "收起").FontSize(tok.Metrics.FontSM).FontWeight(500).TextColor(toColor(pal.textPrimary)).NoWrap()
 						})
 					})
@@ -960,18 +1107,21 @@ func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, pal
 						Role(mygoui.RoleButton).
 						Label("下拉收起正在播放").
 						Focusable()
+					grabHovered := grabber.Hovered()
+					grabPressed := grabber.Pressed()
 					barColor := pal.borderStrong
-					if grabber.Hovered() {
+					if grabHovered || grabPressed {
 						barColor = pal.accent
 					}
 					grabber.OnClick(dismiss)
 					grabber.Children(func() {
-						mygoui.Box(c.Key("np-grabber-pill")).
+						pill := mygoui.Box(c.Key("np-grabber-pill")).
 							Width(52).
 							Height(4.5).
 							Radius(tok.Metrics.RadiusPill).
 							Background(toColor(barColor)).
 							Transition(mp.hoverColors)
+						applyButtonPose(pill, mp, grabHovered, grabPressed, mygoui.Pose{Scale: 1.08}, mygoui.Pose{Y: 2.5, Scale: 0.94})
 						mygoui.Text(c, "NOW PLAYING · "+snap.Settings.NowPlayingSkin).
 							FontSize(tok.Metrics.FontXS).
 							FontWeight(600).
@@ -1051,7 +1201,7 @@ func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, pal
 					})
 
 					mygoui.Column(c.Key("np-progress-wrap")).FillWidth().MaxWidth(480).Gap(4).Children(func() {
-						s.renderProgressBar(c, pal, &s.npProgressHandle, "np-progress", "播放页进度", pb, 16, 3, false, true)
+						s.renderProgressBar(c, pal, mp, &s.npProgressHandle, "np-progress", "播放页进度", pb, 16, 3, false, true)
 						mygoui.Row(c.Key("np-times")).FillWidth().AlignItems(mygoui.Center).Children(func() {
 							mygoui.Text(c, formatDurationMS(pb.PositionMS)).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 							mygoui.Spacer(c)
