@@ -10,7 +10,9 @@ import (
 	"github.com/egoist/mygo"
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/app"
+	"musicforev/internal/cache"
 	"musicforev/internal/domain"
+	"musicforev/internal/player"
 	"musicforev/internal/store"
 	"musicforev/internal/ui"
 )
@@ -51,6 +53,7 @@ func main() {
 		st          *store.Store
 		ctrl        *app.Controller
 		wpHost      *wallpaperHost
+		audHost     *audioHost
 		tray        *mygo.Tray
 		offThemeSub func()
 		quitting    atomic.Bool
@@ -60,6 +63,9 @@ func main() {
 
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		quitting.Store(true)
+		if audHost != nil {
+			audHost.SaveSession()
+		}
 	})
 
 	mygo.App.OnQuit(func() {
@@ -68,6 +74,9 @@ func main() {
 		}
 		if tray != nil {
 			tray.Destroy()
+		}
+		if audHost != nil {
+			audHost.Close()
 		}
 		if wpHost != nil {
 			wpHost.Close()
@@ -110,26 +119,61 @@ func main() {
 			warnings = append(warnings, "自定义缓存目录不可用，已回退默认缓存路径")
 		}
 		wallpapers, wpErr := st.ListWallpapers(initCtx, paths)
-		cancel()
 		if wpErr != nil {
 			log.Printf("list wallpapers: %v", wpErr)
+		}
+		libraryTracks, libErr := st.ListLibraryTracks(initCtx)
+		if libErr != nil {
+			log.Printf("list library tracks: %v", libErr)
+		}
+		session, sessErr := st.LoadPlaybackSession(initCtx)
+		if sessErr != nil {
+			log.Printf("load playback session: %v", sessErr)
+			session = domain.DefaultPlaybackSession()
+		}
+		sessionTracks, sessTrackErr := st.GetTracksByKeys(initCtx, session.QueueKeys)
+		if sessTrackErr != nil {
+			log.Printf("load playback session tracks: %v", sessTrackErr)
+		}
+		cancel()
+
+		cacheMgr, cacheErr := cache.NewManager(paths.AudioCacheDir, settings.CacheMaxBytes)
+		if cacheErr != nil {
+			log.Fatalf("init audio cache: %v", cacheErr)
 		}
 
 		mygo.App.SetWindowStateStore(st)
 		mygo.Theme.SetSource(toMyGoThemeSource(settings.ThemeMode))
+
+		initialPlayback := domain.PlaybackSnapshot{
+			Status:           domain.PlaybackStopped,
+			QueueIndex:       -1,
+			RepeatMode:       domain.RepeatOff,
+			Volume:           session.Volume,
+			Muted:            session.Muted,
+			Speed:            settings.PlaybackSpeed,
+			PreservesPitch:   settings.PreservesPitch,
+			CrossfadeEnabled: settings.CrossfadeEnabled,
+			CrossfadeSec:     settings.CrossfadeSec,
+			AACSupported:     player.AACSupported(),
+		}
 
 		ctrl = app.New(app.Options{
 			Settings:        settings,
 			InitialWarnings: warnings,
 			Storage:         paths.StorageInfo(),
 			Wallpapers:      wallpapers,
+			LibraryTracks:   libraryTracks,
+			Playback:        initialPlayback,
+			Cache:           cacheMgr.Stats(),
 			SystemDark:      mygo.Theme.IsDark(),
 			Repo:            st,
 		})
-		var wpProvider ui.WallpaperMediaProvider
-		lazyMedia := lazyWallpaperProvider{get: func() *wallpaperHost { return wpHost }}
-		wpProvider = lazyMedia
-		shell := ui.NewShell(ctrl.Snapshot, ctrl.Dispatch, wpProvider)
+		mediaProvider := lazyMediaProvider{
+			wallpaper: func() *wallpaperHost { return wpHost },
+			audio:     func() *audioHost { return audHost },
+		}
+		shell := ui.NewShell(ctrl.Snapshot, ctrl.Dispatch, mediaProvider)
 
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:         domain.AppName,
@@ -143,6 +187,7 @@ func main() {
 			Content:       mygoui.View(shell.View),
 		})
 		wpHost = newWallpaperHost(win, st, ctrl, paths)
+		audHost = newAudioHost(win, st, ctrl, paths, settings, cacheMgr)
 
 		ctrl.SetHooks(app.Hooks{
 			PostUpdate: func(fn func()) {
@@ -160,8 +205,33 @@ func main() {
 			OnAppearanceSync: func() {
 				wpHost.Sync()
 			},
+			OnAddLocalFolder: func() {
+				audHost.PickLocalFolder()
+			},
+			OnRescanLocal: func() {
+				audHost.RescanLocal()
+			},
+			OnRemoveLocalFolder: func(string) {
+				audHost.RescanLocal()
+			},
+			OnPlaybackAction: func(action domain.Action) {
+				audHost.HandlePlaybackAction(action)
+			},
+			OnPickCacheDir: func() {
+				audHost.PickCacheDir()
+			},
+			OnResetCacheDir: func() {
+				audHost.ResetCacheDir()
+			},
+			OnCacheMaxBytes: func(maxBytes int64) {
+				audHost.SetCacheMaxBytes(maxBytes)
+			},
+			OnClearAudioCache: func() {
+				audHost.ClearAudioCache()
+			},
 		})
 		wpHost.Sync()
+		audHost.RestoreInitialState(libraryTracks, sessionTracks, session)
 
 		win.OnHide(func() {
 			wpHost.SetWindowHidden(true)
@@ -248,20 +318,30 @@ func main() {
 	}
 }
 
-type lazyWallpaperProvider struct {
-	get func() *wallpaperHost
+type lazyMediaProvider struct {
+	wallpaper func() *wallpaperHost
+	audio     func() *audioHost
 }
 
-func (p lazyWallpaperProvider) Active(id string) ui.WallpaperMedia {
-	if h := p.get(); h != nil {
+func (p lazyMediaProvider) Active(id string) ui.WallpaperMedia {
+	if h := p.wallpaper(); h != nil {
 		return h.Active(id)
 	}
 	return ui.WallpaperMedia{}
 }
 
-func (p lazyWallpaperProvider) Thumb(id string) mygoui.ImageSource {
-	if h := p.get(); h != nil {
+func (p lazyMediaProvider) Thumb(id string) mygoui.ImageSource {
+	if h := p.wallpaper(); h != nil {
 		return h.Thumb(id)
 	}
 	return nil
 }
+
+func (p lazyMediaProvider) Cover(ref string) mygoui.ImageSource {
+	if h := p.audio(); h != nil {
+		return h.Cover(ref)
+	}
+	return nil
+}
+
+var _ ui.WallpaperMediaProvider = lazyMediaProvider{}

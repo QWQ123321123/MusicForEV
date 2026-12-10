@@ -25,6 +25,10 @@ func (m stubWallpaperMedia) Thumb(id string) mygoui.ImageSource {
 	return m.bitmaps[id]
 }
 
+func (m stubWallpaperMedia) Cover(ref string) mygoui.ImageSource {
+	return m.bitmaps[ref]
+}
+
 func solidBitmap(c color.RGBA) *mygoui.Bitmap {
 	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
 	for y := range 4 {
@@ -78,6 +82,21 @@ func newTestShellWithMedia(initial domain.Snapshot, media WallpaperMediaProvider
 				state.NowPlayingOpen = action.BoolValue
 			case domain.ActionToggleNowPlaying:
 				state.NowPlayingOpen = !state.NowPlayingOpen
+			case domain.ActionToggleQueueDrawer:
+				state.QueueOpen = !state.QueueOpen
+			case domain.ActionSetQueueDrawerOpen:
+				state.QueueOpen = action.BoolValue
+			case domain.ActionSetPlaybackSpeed:
+				state.Settings.PlaybackSpeed = action.FloatValue
+				state.Playback.Speed = action.FloatValue
+			case domain.ActionTogglePreservesPitch:
+				state.Settings.PreservesPitch = !state.Settings.PreservesPitch
+				state.Playback.PreservesPitch = state.Settings.PreservesPitch
+			case domain.ActionSetCrossfadeEnabled:
+				state.Settings.CrossfadeEnabled = action.BoolValue
+				state.Playback.CrossfadeEnabled = action.BoolValue
+			case domain.ActionSetTrackGainDB:
+				state.Playback.TrackGainDB = action.FloatValue
 			case domain.ActionDismissNotice:
 				state.StatusNotice = ""
 			}
@@ -118,6 +137,9 @@ func TestShellNavigationDirectionAndSettingsControls(t *testing.T) {
 	if !tt.HasText("全部曲库") || !tt.HasText("测试回退提示") || !tt.HasText("便携模式") {
 		t.Fatalf("missing expected initial text: %q", tt.Texts())
 	}
+	if tt.HasText("和纸浅色") || tt.HasText("标准模式") {
+		t.Fatalf("sidebar footer should hide theme name and standard mode label: %q", tt.Texts())
+	}
 
 	if err := tt.Click("关闭提示"); err != nil {
 		t.Fatalf("dismiss notice click failed: %v", err)
@@ -150,6 +172,7 @@ func TestShellNavigationDirectionAndSettingsControls(t *testing.T) {
 	if err := tt.Click("外观与设置"); err != nil {
 		t.Fatalf("navigate settings failed: %v", err)
 	}
+	tt.SetSize(1120, 1800)
 	settleTransitions(tt)
 	if !tt.HasText(`D:\MusicForEV\data`) {
 		t.Fatalf("expected storage path rendered in settings, texts=%q", tt.Texts())
@@ -399,5 +422,147 @@ func TestShellWallpaperBackdropActuallyRenders(t *testing.T) {
 	t.Logf("dark card over white wallpaper (11%% scrim) = %+v", darkCard)
 	if darkCard.R > 90 || darkCard.G > 90 || darkCard.B > 90 {
 		t.Fatalf("dark frosted card washed out over white wallpaper: %+v", darkCard)
+	}
+}
+
+func TestShellLibraryQueueAndPlaybackControls(t *testing.T) {
+	t1 := domain.Track{Key: "local:1", SourceID: "local", ItemID: "1", Title: "青空", Artist: "Haru", Album: "Morning", DurationMS: 185000, CoverRef: "c1.png", Available: true}
+	t2 := domain.Track{Key: "local:2", SourceID: "local", ItemID: "2", Title: "夜风", Artist: "Sora", Album: "Quiet", DurationMS: 210000, Available: true}
+	settings := domain.DefaultSettings()
+	settings.LocalFolders = []string{`D:\MusicLibrary`}
+	settings.CacheDir = `D:\CustomCache`
+
+	var actions []domain.Action
+	media := stubWallpaperMedia{bitmaps: map[string]*mygoui.Bitmap{"c1.png": solidBitmap(color.RGBA{R: 120, G: 150, B: 170, A: 255})}}
+	state, _, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:       domain.NavLibrary,
+		Settings:      settings,
+		LibraryTracks: []domain.Track{t1, t2},
+		Playback: domain.PlaybackSnapshot{
+			Status:         domain.PlaybackPaused,
+			Current:        &t1,
+			Queue:          []domain.Track{t1, t2},
+			QueueIndex:     0,
+			PositionMS:     45000,
+			DurationMS:     185000,
+			BufferedRatio:  0.8,
+			Volume:         0.8,
+			RepeatMode:     domain.RepeatOff,
+			Speed:          1.0,
+			PreservesPitch: true,
+			AACSupported:   true,
+		},
+		Cache: domain.CacheStats{UsedBytes: 12 * 1024 * 1024, MaxBytes: settings.CacheMaxBytes, EntryCount: 3},
+	}, media, func(a domain.Action) {
+		actions = append(actions, a)
+	})
+
+	if tt.HasText("和纸浅色") || tt.HasText("便携模式") || tt.HasText("标准模式") {
+		t.Fatalf("standard mode sidebar footer must stay blank: %q", tt.Texts())
+	}
+	if !tt.HasText("MusicLibrary") || !tt.HasText("青空") || !tt.HasText("夜风") {
+		t.Fatalf("expected folder chip and library tracks rendered: %q", tt.Texts())
+	}
+
+	// Row click, play-next, enqueue, and transport actions.
+	if err := tt.Click("夜风"); err != nil {
+		t.Fatalf("library row click failed: %v", err)
+	}
+	if err := tt.Click("下一首播放 夜风"); err != nil {
+		t.Fatalf("play next click failed: %v", err)
+	}
+	if err := tt.Click("加入队列 夜风"); err != nil {
+		t.Fatalf("enqueue click failed: %v", err)
+	}
+	if err := tt.Click("播放"); err != nil {
+		t.Fatalf("play toggle click failed: %v", err)
+	}
+	if err := tt.Click("循环模式"); err != nil {
+		t.Fatalf("repeat cycle click failed: %v", err)
+	}
+	if err := tt.Click("随机播放"); err != nil {
+		t.Fatalf("shuffle toggle click failed: %v", err)
+	}
+
+	// Open queue drawer, then open Now Playing above it; first Esc closes Now Playing, second Esc closes queue.
+	if err := tt.Click("切换播放队列"); err != nil {
+		t.Fatalf("open queue drawer failed: %v", err)
+	}
+	settleTransitions(tt)
+	if !state.QueueOpen || !tt.HasText("播放队列") {
+		t.Fatalf("expected queue drawer visible, state=%+v", state)
+	}
+	if err := tt.Click("从队列移除 夜风"); err != nil {
+		t.Fatalf("remove queue item failed: %v", err)
+	}
+
+	if err := tt.Click("打开播放页"); err != nil {
+		t.Fatalf("open now playing failed: %v", err)
+	}
+	settleTransitions(tt)
+	if err := tt.Click("1.5×"); err != nil {
+		t.Fatalf("select speed 1.5x failed: %v", err)
+	}
+	if err := tt.Click("不变调"); err != nil {
+		t.Fatalf("toggle preserves pitch failed: %v", err)
+	}
+	if err := tt.Click("设 A"); err != nil {
+		t.Fatalf("set loop A failed: %v", err)
+	}
+	if err := tt.Click("+"); err != nil {
+		t.Fatalf("increment track gain failed: %v", err)
+	}
+	if state.Settings.PlaybackSpeed != 1.5 || state.Settings.PreservesPitch || state.Playback.TrackGainDB != 0.5 {
+		t.Fatalf("unexpected now playing tuning state: speed=%v pitch=%v gain=%v", state.Settings.PlaybackSpeed, state.Settings.PreservesPitch, state.Playback.TrackGainDB)
+	}
+
+	tt.Key(0, mygoui.KeyEscape)
+	settleTransitions(tt)
+	if state.NowPlayingOpen || !state.QueueOpen {
+		t.Fatalf("first Escape should close NowPlaying only: np=%v queue=%v", state.NowPlayingOpen, state.QueueOpen)
+	}
+	tt.Key(0, mygoui.KeyEscape)
+	settleTransitions(tt)
+	if state.QueueOpen {
+		t.Fatal("second Escape should close queue drawer")
+	}
+
+	// Verify playback & cache card controls inside settings.
+	if err := tt.Click("外观与设置"); err != nil {
+		t.Fatalf("navigate settings failed: %v", err)
+	}
+	tt.SetSize(1120, 1800)
+	settleTransitions(tt)
+	if !tt.HasText("播放与缓存") || !tt.HasText("AAC-LC") {
+		t.Fatalf("expected playback & cache card and AAC status in settings, texts=%q", tt.Texts())
+	}
+	if err := tt.Click("已关闭"); err != nil {
+		t.Fatalf("toggle crossfade failed: %v", err)
+	}
+	if err := tt.Click("清空在线音频缓存"); err != nil {
+		t.Fatalf("clear cache click failed: %v", err)
+	}
+	if !state.Settings.CrossfadeEnabled {
+		t.Fatal("expected crossfade enabled after toggle")
+	}
+
+	seen := map[domain.ActionKind]bool{}
+	for _, a := range actions {
+		seen[a.Kind] = true
+	}
+	for _, want := range []domain.ActionKind{
+		domain.ActionPlayLibraryIndex,
+		domain.ActionPlayNext,
+		domain.ActionEnqueueTrack,
+		domain.ActionTogglePlayPause,
+		domain.ActionCycleRepeat,
+		domain.ActionToggleShuffle,
+		domain.ActionRemoveQueueIndex,
+		domain.ActionSetLoopPointA,
+		domain.ActionClearAudioCache,
+	} {
+		if !seen[want] {
+			t.Fatalf("expected dispatched action %q, got %v", want, actions)
+		}
 	}
 }

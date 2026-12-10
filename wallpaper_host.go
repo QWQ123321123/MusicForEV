@@ -486,5 +486,3 @@ func formatVideoError(err error) string {
 	}
 	return fmt.Sprintf("无法播放该视频壁纸（Windows 播放 WebM / HEVC 需安装对应 Microsoft Store 扩展，建议使用 H.264 MP4）：%v", err)
 }
-
-var _ ui.WallpaperMediaProvider = (*wallpaperHost)(nil)

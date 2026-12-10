@@ -42,6 +42,7 @@ type AppSettings struct {
 	CloseAction            CloseAction         `json:"close_action"`
 	CacheDir               string              `json:"cache_dir"`
 	CacheMaxBytes          int64               `json:"cache_max_bytes"`
+	LocalFolders           []string            `json:"local_folders,omitempty"`
 	FluidInMainWindow      bool                `json:"fluid_in_main_window"`
 	ReducedMotion          bool                `json:"reduced_motion"`
 	Wallpaper              WallpaperSettings   `json:"wallpaper"`
@@ -89,6 +90,9 @@ func (s AppSettings) Clone() AppSettings {
 	if s.PluginGainDB != nil {
 		out.PluginGainDB = maps.Clone(s.PluginGainDB)
 	}
+	if s.LocalFolders != nil {
+		out.LocalFolders = slices.Clone(s.LocalFolders)
+	}
 	if s.LyricsSourcePriority != nil {
 		out.LyricsSourcePriority = slices.Clone(s.LyricsSourcePriority)
 	}
@@ -131,6 +135,25 @@ func (s AppSettings) Normalize() (AppSettings, []string) {
 			warnings = append(warnings, "音频缓存上限过小，已回退为默认 2 GB")
 		}
 		out.CacheMaxBytes = def.CacheMaxBytes
+	} else if out.CacheMaxBytes > MaxCacheMaxBytes {
+		out.CacheMaxBytes = MaxCacheMaxBytes
+	}
+	if len(out.LocalFolders) > 0 {
+		seen := make(map[string]bool, len(out.LocalFolders))
+		dedup := make([]string, 0, len(out.LocalFolders))
+		for _, folder := range out.LocalFolders {
+			trimmed := strings.TrimSpace(folder)
+			if trimmed == "" {
+				continue
+			}
+			key := strings.ToLower(trimmed)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			dedup = append(dedup, trimmed)
+		}
+		out.LocalFolders = dedup
 	}
 	out.Wallpaper = out.Wallpaper.Normalize()
 	if strings.TrimSpace(out.NowPlayingSkin) == "" {

@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"math"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -17,11 +19,19 @@ type SettingsRepository interface {
 
 // Hooks connects Controller side effects to window-thread and host platform handlers.
 type Hooks struct {
-	PostUpdate         func(fn func())
-	OnThemeModeChanged func(mode domain.ThemeMode)
-	OnPickWallpaper    func(slot domain.WallpaperSlot)
-	OnDeleteWallpaper  func(id string)
-	OnAppearanceSync   func()
+	PostUpdate          func(fn func())
+	OnThemeModeChanged  func(mode domain.ThemeMode)
+	OnPickWallpaper     func(slot domain.WallpaperSlot)
+	OnDeleteWallpaper   func(id string)
+	OnAppearanceSync    func()
+	OnAddLocalFolder    func()
+	OnRescanLocal       func()
+	OnRemoveLocalFolder func(folder string)
+	OnPlaybackAction    func(action domain.Action)
+	OnPickCacheDir      func()
+	OnResetCacheDir     func()
+	OnCacheMaxBytes     func(maxBytes int64)
+	OnClearAudioCache   func()
 }
 
 // Options wires dependencies and host notification hooks into Controller.
@@ -30,6 +40,9 @@ type Options struct {
 	InitialWarnings []string
 	Storage         domain.StorageInfo
 	Wallpapers      []domain.WallpaperItem
+	LibraryTracks   []domain.Track
+	Playback        domain.PlaybackSnapshot
+	Cache           domain.CacheStats
 	SystemDark      bool
 	Repo            SettingsRepository
 	// Legacy convenience callbacks kept for focused unit tests.
@@ -50,8 +63,13 @@ type Controller struct {
 	storage        domain.StorageInfo
 	wallpapers     []domain.WallpaperItem
 	wallpaperBusy  bool
+	libraryTracks  []domain.Track
+	libraryBusy    bool
 	systemDark     bool
 	nowPlayingOpen bool
+	queueOpen      bool
+	playback       domain.PlaybackSnapshot
+	cacheStats     domain.CacheStats
 	statusNotice   string
 	saveSeq        uint64
 	repo           SettingsRepository
@@ -73,14 +91,37 @@ func New(opts Options) *Controller {
 	live := slices.Clone(opts.Wallpapers)
 	pruned := pruneMissingWallpaperBindings(&normalized, live)
 
+	pb := opts.Playback.Clone()
+	if pb.Status == "" {
+		pb.Status = domain.PlaybackStopped
+		pb.QueueIndex = -1
+		pb.RepeatMode = domain.RepeatOff
+		pb.Volume = domain.DefaultPlaybackSession().Volume
+		pb.Speed = normalized.PlaybackSpeed
+		pb.PreservesPitch = normalized.PreservesPitch
+		pb.CrossfadeEnabled = normalized.CrossfadeEnabled
+		pb.CrossfadeSec = normalized.CrossfadeSec
+	}
+
+	cacheStats := opts.Cache
+	if cacheStats.Dir == "" {
+		cacheStats.Dir = opts.Storage.CacheDir
+	}
+	if cacheStats.MaxBytes <= 0 {
+		cacheStats.MaxBytes = normalized.CacheMaxBytes
+	}
+
 	c := &Controller{
-		section:      domain.NavLibrary,
-		settings:     normalized,
-		storage:      opts.Storage,
-		wallpapers:   live,
-		systemDark:   opts.SystemDark,
-		statusNotice: strings.Join(allWarnings, "；"),
-		repo:         opts.Repo,
+		section:       domain.NavLibrary,
+		settings:      normalized,
+		storage:       opts.Storage,
+		wallpapers:    live,
+		libraryTracks: slices.Clone(opts.LibraryTracks),
+		playback:      pb,
+		cacheStats:    cacheStats,
+		systemDark:    opts.SystemDark,
+		statusNotice:  strings.Join(allWarnings, "；"),
+		repo:          opts.Repo,
 		hooks: Hooks{
 			PostUpdate:         opts.PostUpdate,
 			OnThemeModeChanged: opts.OnThemeModeChanged,
@@ -141,10 +182,15 @@ func (c *Controller) Snapshot() domain.Snapshot {
 		Settings:       c.settings.Clone(),
 		SystemDark:     c.systemDark,
 		NowPlayingOpen: c.nowPlayingOpen,
+		QueueOpen:      c.queueOpen,
 		StatusNotice:   c.statusNotice,
 		Storage:        c.storage,
 		Wallpapers:     slices.Clone(c.wallpapers),
 		WallpaperBusy:  c.wallpaperBusy,
+		LibraryTracks:  slices.Clone(c.libraryTracks),
+		LibraryBusy:    c.libraryBusy,
+		Playback:       c.playback.Clone(),
+		Cache:          c.cacheStats,
 	}
 }
 
@@ -171,6 +217,72 @@ func (c *Controller) SetWallpaperBusy(busy bool) {
 	c.mu.Lock()
 	c.wallpaperBusy = busy
 	c.mu.Unlock()
+}
+
+// SetLibraryBusy toggles the scanning indicator for local folder imports.
+func (c *Controller) SetLibraryBusy(busy bool) {
+	c.mu.Lock()
+	c.libraryBusy = busy
+	c.mu.Unlock()
+}
+
+// SetLibraryTracks replaces the visible library track list snapshot.
+func (c *Controller) SetLibraryTracks(tracks []domain.Track) {
+	c.mu.Lock()
+	c.libraryTracks = slices.Clone(tracks)
+	c.mu.Unlock()
+}
+
+// AddLocalFolder records a cleaned, deduplicated local library folder and persists updated settings.
+func (c *Controller) AddLocalFolder(folder string) bool {
+	trimmed := strings.TrimSpace(folder)
+	if trimmed == "" {
+		return false
+	}
+	cleaned := filepath.Clean(trimmed)
+	c.mu.Lock()
+	for _, existing := range c.settings.LocalFolders {
+		if strings.EqualFold(filepath.Clean(existing), cleaned) {
+			c.mu.Unlock()
+			return false
+		}
+	}
+	c.settings.LocalFolders = append(c.settings.LocalFolders, cleaned)
+	c.saveSeq++
+	seq := c.saveSeq
+	snap := c.settings.Clone()
+	c.mu.Unlock()
+
+	c.enqueueSave(saveRequest{seq: seq, settings: snap})
+	return true
+}
+
+// SetPlayback updates the immutable playback snapshot published to the UI layer.
+func (c *Controller) SetPlayback(pb domain.PlaybackSnapshot) {
+	c.mu.Lock()
+	c.playback = pb.Clone()
+	c.mu.Unlock()
+}
+
+// SetCacheStats refreshes reported disk usage for the audio LRU cache.
+func (c *Controller) SetCacheStats(stats domain.CacheStats) {
+	c.mu.Lock()
+	c.cacheStats = stats
+	c.mu.Unlock()
+}
+
+// ApplyCacheDir persists a newly verified custom (or empty default) cache root alongside refreshed paths and stats.
+func (c *Controller) ApplyCacheDir(customDir string, storage domain.StorageInfo, stats domain.CacheStats) {
+	c.mu.Lock()
+	c.settings.CacheDir = strings.TrimSpace(customDir)
+	c.storage = storage
+	c.cacheStats = stats
+	c.saveSeq++
+	seq := c.saveSeq
+	snap := c.settings.Clone()
+	c.mu.Unlock()
+
+	c.enqueueSave(saveRequest{seq: seq, settings: snap})
 }
 
 // SetNotice displays a non-fatal banner message in the main workspace.
@@ -262,17 +374,28 @@ func (c *Controller) ClearWallpaperBindings(id string) {
 // Dispatch applies a discrete user action and triggers persistence or host callbacks when needed.
 func (c *Controller) Dispatch(action domain.Action) {
 	var (
-		shouldSave   bool
-		syncMedia    bool
-		saveSnapshot domain.AppSettings
-		seq          uint64
-		themeHook    func(domain.ThemeMode)
-		newThemeMode domain.ThemeMode
-		pickHook     func(domain.WallpaperSlot)
-		pickSlot     domain.WallpaperSlot
-		deleteHook   func(string)
-		deleteID     string
-		syncHook     func()
+		shouldSave        bool
+		syncMedia         bool
+		saveSnapshot      domain.AppSettings
+		seq               uint64
+		themeHook         func(domain.ThemeMode)
+		newThemeMode      domain.ThemeMode
+		pickHook          func(domain.WallpaperSlot)
+		pickSlot          domain.WallpaperSlot
+		deleteHook        func(string)
+		deleteID          string
+		syncHook          func()
+		addFolderHook     func()
+		rescanHook        func()
+		removeFolderHook  func(string)
+		removedFolder     string
+		playbackHook      func(domain.Action)
+		forwardedPlayback domain.Action
+		pickCacheHook     func()
+		resetCacheHook    func()
+		cacheMaxHook      func(int64)
+		cacheMaxVal       int64
+		clearCacheHook    func()
 	)
 
 	c.mu.Lock()
@@ -377,6 +500,124 @@ func (c *Controller) Dispatch(action domain.Action) {
 		c.nowPlayingOpen = action.BoolValue
 	case domain.ActionToggleNowPlaying:
 		c.nowPlayingOpen = !c.nowPlayingOpen
+	case domain.ActionToggleQueueDrawer:
+		c.queueOpen = !c.queueOpen
+	case domain.ActionSetQueueDrawerOpen:
+		c.queueOpen = action.BoolValue
+	case domain.ActionAddLocalFolder:
+		if !c.libraryBusy {
+			addFolderHook = c.hooks.OnAddLocalFolder
+		}
+	case domain.ActionRescanLocal:
+		if !c.libraryBusy {
+			rescanHook = c.hooks.OnRescanLocal
+		}
+	case domain.ActionRemoveLocalFolder:
+		target := strings.TrimSpace(action.StringValue)
+		if !c.libraryBusy && target != "" {
+			cleanTarget := filepath.Clean(target)
+			filtered := make([]string, 0, len(c.settings.LocalFolders))
+			removed := false
+			for _, f := range c.settings.LocalFolders {
+				if strings.EqualFold(filepath.Clean(f), cleanTarget) {
+					removed = true
+					continue
+				}
+				filtered = append(filtered, f)
+			}
+			if removed {
+				c.settings.LocalFolders = filtered
+				shouldSave = true
+				removeFolderHook = c.hooks.OnRemoveLocalFolder
+				removedFolder = cleanTarget
+			}
+		}
+	case domain.ActionSetPlaybackSpeed:
+		v := action.FloatValue
+		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+			v = min(max(math.Round(v*100)/100, 0.5), 4.0)
+			if c.settings.PlaybackSpeed != v {
+				c.settings.PlaybackSpeed = v
+				shouldSave = true
+			}
+			c.playback.Speed = v
+			forwardedPlayback = action
+			forwardedPlayback.FloatValue = v
+			playbackHook = c.hooks.OnPlaybackAction
+		}
+	case domain.ActionTogglePreservesPitch:
+		next := !c.settings.PreservesPitch
+		c.settings.PreservesPitch = next
+		c.playback.PreservesPitch = next
+		shouldSave = true
+		forwardedPlayback = domain.Action{Kind: domain.ActionTogglePreservesPitch, BoolValue: next}
+		playbackHook = c.hooks.OnPlaybackAction
+	case domain.ActionSetCrossfadeEnabled:
+		if c.settings.CrossfadeEnabled != action.BoolValue {
+			c.settings.CrossfadeEnabled = action.BoolValue
+			shouldSave = true
+		}
+		c.playback.CrossfadeEnabled = action.BoolValue
+		forwardedPlayback = domain.Action{
+			Kind:       domain.ActionSetCrossfadeEnabled,
+			BoolValue:  action.BoolValue,
+			FloatValue: c.settings.CrossfadeSec,
+		}
+		playbackHook = c.hooks.OnPlaybackAction
+	case domain.ActionSetCrossfadeSec:
+		v := action.FloatValue
+		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+			v = min(max(math.Round(v*10)/10, 0), 12)
+			if c.settings.CrossfadeSec != v {
+				c.settings.CrossfadeSec = v
+				shouldSave = true
+			}
+			c.playback.CrossfadeSec = v
+			forwardedPlayback = domain.Action{
+				Kind:       domain.ActionSetCrossfadeSec,
+				BoolValue:  c.settings.CrossfadeEnabled,
+				FloatValue: v,
+			}
+			playbackHook = c.hooks.OnPlaybackAction
+		}
+	case domain.ActionPickCacheDir:
+		pickCacheHook = c.hooks.OnPickCacheDir
+	case domain.ActionResetCacheDir:
+		if c.settings.CacheDir != "" {
+			resetCacheHook = c.hooks.OnResetCacheDir
+		}
+	case domain.ActionSetCacheMaxBytes:
+		val := min(max(action.Int64Value, domain.MinCacheMaxBytes), domain.MaxCacheMaxBytes)
+		if c.settings.CacheMaxBytes != val {
+			c.settings.CacheMaxBytes = val
+			c.cacheStats.MaxBytes = val
+			shouldSave = true
+			cacheMaxHook = c.hooks.OnCacheMaxBytes
+			cacheMaxVal = val
+		}
+	case domain.ActionClearAudioCache:
+		clearCacheHook = c.hooks.OnClearAudioCache
+	case domain.ActionPlayLibraryIndex,
+		domain.ActionPlayQueueIndex,
+		domain.ActionPlayNext,
+		domain.ActionEnqueueTrack,
+		domain.ActionRemoveQueueIndex,
+		domain.ActionClearQueue,
+		domain.ActionTogglePlayPause,
+		domain.ActionStop,
+		domain.ActionNextTrack,
+		domain.ActionPrevTrack,
+		domain.ActionSeekMS,
+		domain.ActionSetVolume,
+		domain.ActionToggleMute,
+		domain.ActionCycleRepeat,
+		domain.ActionToggleShuffle,
+		domain.ActionSetTrackGainDB,
+		domain.ActionSetLoopPointA,
+		domain.ActionSetLoopPointB,
+		domain.ActionClearLoopRange:
+		forwardedPlayback = action
+		playbackHook = c.hooks.OnPlaybackAction
 	case domain.ActionDismissNotice:
 		c.statusNotice = ""
 	}
@@ -404,6 +645,30 @@ func (c *Controller) Dispatch(action domain.Action) {
 	}
 	if deleteHook != nil {
 		deleteHook(deleteID)
+	}
+	if addFolderHook != nil {
+		addFolderHook()
+	}
+	if rescanHook != nil {
+		rescanHook()
+	}
+	if removeFolderHook != nil {
+		removeFolderHook(removedFolder)
+	}
+	if playbackHook != nil {
+		playbackHook(forwardedPlayback)
+	}
+	if pickCacheHook != nil {
+		pickCacheHook()
+	}
+	if resetCacheHook != nil {
+		resetCacheHook()
+	}
+	if cacheMaxHook != nil {
+		cacheMaxHook(cacheMaxVal)
+	}
+	if clearCacheHook != nil {
+		clearCacheHook()
 	}
 }
 

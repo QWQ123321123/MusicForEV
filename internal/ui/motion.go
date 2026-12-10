@@ -28,6 +28,7 @@ type motionProfile struct {
 	hoverColors        mygoui.ElementTransition
 	notice             mygoui.ElementTransition
 	overlay            mygoui.ElementTransition
+	queueDrawer        mygoui.ElementTransition
 	wallpaperCrossfade mygoui.ElementTransition
 }
 
@@ -48,6 +49,13 @@ func newMotionProfile(reduced bool) motionProfile {
 			overlay: mygoui.ElementTransition{
 				Duration:     110 * time.Millisecond,
 				ExitDuration: 90 * time.Millisecond,
+				Ease:         mygoui.EaseOut,
+				Enter:        &mygoui.Motion{},
+				Exit:         &mygoui.Motion{},
+			},
+			queueDrawer: mygoui.ElementTransition{
+				Duration:     100 * time.Millisecond,
+				ExitDuration: 80 * time.Millisecond,
 				Ease:         mygoui.EaseOut,
 				Enter:        &mygoui.Motion{},
 				Exit:         &mygoui.Motion{},
@@ -114,6 +122,14 @@ func newMotionProfile(reduced bool) motionProfile {
 			ExitEase:     mygoui.CubicBezier(0.4, 0, 1, 1),
 			Enter:        &mygoui.Motion{Y: 26},
 			Exit:         &mygoui.Motion{Y: 20},
+		},
+		queueDrawer: mygoui.ElementTransition{
+			Duration:     200 * time.Millisecond,
+			Ease:         mygoui.CubicBezier(0.22, 1, 0.36, 1),
+			ExitDuration: 150 * time.Millisecond,
+			ExitEase:     mygoui.CubicBezier(0.4, 0, 1, 1),
+			Enter:        &mygoui.Motion{X: 28},
+			Exit:         &mygoui.Motion{X: 24},
 		},
 		wallpaperCrossfade: mygoui.ElementTransition{
 			Duration:     380 * time.Millisecond,

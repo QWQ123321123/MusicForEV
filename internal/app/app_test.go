@@ -142,3 +142,60 @@ func TestControllerWallpaperBindingsAndCleanup(t *testing.T) {
 	}
 	ctrl.Close()
 }
+
+func TestControllerPlaybackLibraryAndCacheActions(t *testing.T) {
+	repo := &stubRepo{}
+	var (
+		forwarded []domain.Action
+		removed   string
+		rescanCnt int
+		cacheCap  int64
+		cleared   bool
+	)
+	ctrl := New(Options{
+		Settings: domain.DefaultSettings(),
+		Repo:     repo,
+	})
+	ctrl.SetHooks(Hooks{
+		OnRescanLocal:       func() { rescanCnt++ },
+		OnRemoveLocalFolder: func(f string) { removed = f },
+		OnPlaybackAction:    func(a domain.Action) { forwarded = append(forwarded, a) },
+		OnCacheMaxBytes:     func(v int64) { cacheCap = v },
+		OnClearAudioCache:   func() { cleared = true },
+	})
+
+	if !ctrl.AddLocalFolder(`D:\Music`) {
+		t.Fatal("expected folder addition to succeed")
+	}
+	if ctrl.AddLocalFolder(`d:\music\`) {
+		t.Fatal("expected case-insensitive duplicate folder to be ignored")
+	}
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionToggleQueueDrawer})
+	if !ctrl.Snapshot().QueueOpen {
+		t.Fatal("expected queue drawer open")
+	}
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionSetPlaybackSpeed, FloatValue: 1.5})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionTogglePreservesPitch})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionSetCrossfadeEnabled, BoolValue: true})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionSetCrossfadeSec, FloatValue: 4.0})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionTogglePlayPause})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionSetCacheMaxBytes, Int64Value: 4 * 1024 * 1024 * 1024})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionClearAudioCache})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionRescanLocal})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionRemoveLocalFolder, StringValue: `D:\Music`})
+	ctrl.Close()
+
+	snap := ctrl.Snapshot()
+	if snap.Settings.PlaybackSpeed != 1.5 || snap.Settings.PreservesPitch || !snap.Settings.CrossfadeEnabled || snap.Settings.CrossfadeSec != 4.0 {
+		t.Fatalf("unexpected persisted playback prefs: %+v", snap.Settings)
+	}
+	if len(snap.Settings.LocalFolders) != 0 || removed != `D:\Music` || rescanCnt != 1 {
+		t.Fatalf("unexpected local folder handling: folders=%v removed=%q rescans=%d", snap.Settings.LocalFolders, removed, rescanCnt)
+	}
+	if cacheCap != 4*1024*1024*1024 || !cleared {
+		t.Fatalf("unexpected cache hooks: cap=%d cleared=%v", cacheCap, cleared)
+	}
+	if len(forwarded) != 5 {
+		t.Fatalf("expected 5 forwarded playback actions, got %d (%+v)", len(forwarded), forwarded)
+	}
+}

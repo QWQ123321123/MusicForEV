@@ -22,6 +22,11 @@ type uiPalette struct {
 	cardShadow     theme.Color
 	artworkBg      theme.Color
 	trackRail      theme.Color
+	trackBuffer    theme.Color
+	trackFill      theme.Color
+	surfaceHover   theme.Color
+	surfaceActive  theme.Color
+	drawerBg       theme.Color
 	textPrimary    theme.Color
 	textSecondary  theme.Color
 	textMuted      theme.Color
@@ -51,6 +56,11 @@ func resolvePalette(tok theme.Tokens, hasWallpaper, vibrancy bool) uiPalette {
 			cardShadow:     cl.GlassShadow,
 			artworkBg:      cl.GlassArtworkBg,
 			trackRail:      cl.GlassTrackRail,
+			trackBuffer:    cl.TrackBuffer,
+			trackFill:      cl.TrackFill,
+			surfaceHover:   cl.GlassControlHoverBg,
+			surfaceActive:  cl.SurfaceActive,
+			drawerBg:       cl.OverlayBg.WithAlpha(0.92),
 			textPrimary:    cl.TextPrimary,
 			textSecondary:  cl.WallpaperTextSecondary,
 			textMuted:      cl.WallpaperTextMuted,
@@ -80,6 +90,11 @@ func resolvePalette(tok theme.Tokens, hasWallpaper, vibrancy bool) uiPalette {
 		divider:        cl.BorderSubtle,
 		artworkBg:      cl.ArtworkPlaceholder,
 		trackRail:      cl.TrackRail,
+		trackBuffer:    cl.TrackBuffer,
+		trackFill:      cl.TrackFill,
+		surfaceHover:   cl.SurfaceHover,
+		surfaceActive:  cl.SurfaceActive,
+		drawerBg:       cl.Surface,
 		textPrimary:    cl.TextPrimary,
 		textSecondary:  cl.TextSecondary,
 		textMuted:      cl.TextMuted,

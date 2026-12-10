@@ -22,10 +22,11 @@ func (m WallpaperMedia) Ready() bool {
 	return m.Image != nil || m.Video != nil
 }
 
-// WallpaperMediaProvider supplies pre-decoded active wallpapers and thumbnails without exposing I/O to internal/ui.
+// WallpaperMediaProvider supplies pre-decoded active wallpapers, thumbnails, and track covers without exposing I/O to internal/ui.
 type WallpaperMediaProvider interface {
 	Active(id string) WallpaperMedia
 	Thumb(id string) mygoui.ImageSource
+	Cover(ref string) mygoui.ImageSource
 }
 
 type anchorCell struct {

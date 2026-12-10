@@ -1,0 +1,249 @@
+package cache
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func makePayload(size int) []byte {
+	b := make([]byte, size)
+	for i := range b {
+		b[i] = byte((i*31 + 17) & 0xFF)
+	}
+	return b
+}
+
+func rangeHandler(payload []byte, hits *atomic.Int64, delaySecondChunk time.Duration) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		rng := r.Header.Get("Range")
+		if !strings.HasPrefix(rng, "bytes=") {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload)
+			return
+		}
+		parts := strings.Split(strings.TrimPrefix(rng, "bytes="), "-")
+		start, _ := strconv.Atoi(parts[0])
+		end := len(payload) - 1
+		if len(parts) > 1 && parts[1] != "" {
+			if parsed, err := strconv.Atoi(parts[1]); err == nil && parsed < end {
+				end = parsed
+			}
+		}
+		if start > 0 && delaySecondChunk > 0 {
+			select {
+			case <-time.After(delaySecondChunk):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[start : end+1])
+	}
+}
+
+func TestRangeCacheSeekReuseAndConcurrentReads(t *testing.T) {
+	payload := makePayload(10 * 4096)
+	var hits atomic.Int64
+	srv := httptest.NewServer(rangeHandler(payload, &hits, 0))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	mgr, err := NewManagerWithChunkSize(dir, 1024*1024, 4096)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	ctx := context.Background()
+	st, err := mgr.Open(ctx, FetchRequest{CacheKey: "track-1", URL: srv.URL + "/song.flac?token=secret", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	// Jump straight to the tail chunk first, then read from start to verify full cache reconstruction.
+	if pos, err := st.Seek(-1234, io.SeekEnd); err != nil || pos != int64(len(payload)-1234) {
+		t.Fatalf("Seek end = (%d, %v)", pos, err)
+	}
+	tail := make([]byte, 1234)
+	if _, err := io.ReadFull(st, tail); err != nil {
+		t.Fatalf("Read tail: %v", err)
+	}
+	if !bytes.Equal(tail, payload[len(payload)-1234:]) {
+		t.Fatal("tail content mismatch")
+	}
+
+	if _, err := st.Seek(0, io.SeekStart); err != nil {
+		t.Fatalf("Seek start: %v", err)
+	}
+	got, err := io.ReadAll(st)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("full payload mismatch")
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Reopening across a fresh Manager instance must serve straight from disk with zero HTTP hits.
+	mgr2, err := NewManagerWithChunkSize(dir, 1024*1024, 4096)
+	if err != nil {
+		t.Fatalf("reopen Manager: %v", err)
+	}
+	hitsBefore := hits.Load()
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			s2, err := mgr2.Open(ctx, FetchRequest{CacheKey: "track-1", URL: srv.URL + "/song.flac", HTTPClient: srv.Client()})
+			if err != nil {
+				t.Errorf("reopen Open: %v", err)
+				return
+			}
+			defer s2.Close()
+			data, err := io.ReadAll(s2)
+			if err != nil || !bytes.Equal(data, payload) {
+				t.Errorf("cached read mismatch: len=%d err=%v", len(data), err)
+			}
+		})
+	}
+	wg.Wait()
+	if hits.Load() != hitsBefore {
+		t.Fatalf("expected 0 HTTP requests on cached reopen, got %d", hits.Load()-hitsBefore)
+	}
+}
+
+func TestRangeCacheSequential200Fallback(t *testing.T) {
+	payload := makePayload(13000)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	mgr, err := NewManagerWithChunkSize(t.TempDir(), 1024*1024, 4096)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	st, err := mgr.Open(context.Background(), FetchRequest{CacheKey: "seq-1", URL: srv.URL, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+	got, err := io.ReadAll(st)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("sequential fallback mismatch: len=%d err=%v", len(got), err)
+	}
+	if st.BufferedRatio() != 1 {
+		t.Fatalf("expected BufferedRatio=1, got %v", st.BufferedRatio())
+	}
+}
+
+func TestRangeCacheCancelUnblocksReadPromptly(t *testing.T) {
+	payload := makePayload(4 * 4096)
+	var hits atomic.Int64
+	srv := httptest.NewServer(rangeHandler(payload, &hits, 5*time.Second))
+	defer srv.Close()
+
+	mgr, err := NewManagerWithChunkSize(t.TempDir(), 1024*1024, 4096)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	st, err := mgr.Open(ctx, FetchRequest{CacheKey: "slow-1", URL: srv.URL, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+	if _, err := st.Seek(4096, io.SeekStart); err != nil {
+		t.Fatalf("Seek: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 512)
+		_, rerr := st.Read(buf)
+		done <- rerr
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+	cancel()
+	select {
+	case rerr := <-done:
+		if !errors.Is(rerr, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", rerr)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("Read stayed blocked after context cancellation")
+	}
+}
+
+func TestRangeCacheLRUEvictionProtectsOpenStreamAndClear(t *testing.T) {
+	payload := makePayload(8192)
+	var hits atomic.Int64
+	srv := httptest.NewServer(rangeHandler(payload, &hits, 0))
+	defer srv.Close()
+
+	mgr, err := NewManagerWithChunkSize(t.TempDir(), 16384, 4096)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	ctx := context.Background()
+
+	openAndFill := func(key string) *Stream {
+		st, err := mgr.Open(ctx, FetchRequest{CacheKey: key, URL: srv.URL + "/" + key, HTTPClient: srv.Client()})
+		if err != nil {
+			t.Fatalf("Open %s: %v", key, err)
+		}
+		if _, err := io.ReadAll(st); err != nil {
+			t.Fatalf("ReadAll %s: %v", key, err)
+		}
+		return st
+	}
+
+	s1 := openAndFill("k1") // keep pinned open
+	s2 := openAndFill("k2")
+	_ = s2.Close()
+	s3 := openAndFill("k3")
+	_ = s3.Close()
+
+	stats := mgr.Stats()
+	if stats.EntryCount != 2 || stats.UsedBytes != 16384 {
+		t.Fatalf("expected k2 evicted while open k1 stays, stats=%+v", stats)
+	}
+	if err := mgr.Clear(); err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	if got := mgr.Stats(); got.EntryCount != 1 {
+		t.Fatalf("expected active k1 spared by Clear, stats=%+v", got)
+	}
+	_ = s1.Close()
+	if err := mgr.Clear(); err != nil {
+		t.Fatalf("Clear after close: %v", err)
+	}
+	if got := mgr.Stats(); got.EntryCount != 0 || got.UsedBytes != 0 {
+		t.Fatalf("expected empty cache, stats=%+v", got)
+	}
+}
+
+func TestSanitizeURLStripsCredentialsAndQuery(t *testing.T) {
+	got := sanitizeURLForLog("https://user:pass@cdn.example.com/a/b.mp3?sig=secret#frag")
+	if got != "https://cdn.example.com/a/b.mp3" {
+		t.Fatalf("got %q", got)
+	}
+}

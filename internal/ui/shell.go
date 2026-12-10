@@ -129,28 +129,42 @@ type Shell struct {
 	snapshot           func() domain.Snapshot
 	dispatch           func(domain.Action)
 	media              WallpaperMediaProvider
-	openOverlayHandle  mygoui.Handle
-	closeOverlayHandle mygoui.Handle
-	hasSection         bool
-	lastSection        domain.NavSection
-	navDir             float32
-	hasPolarity        bool
-	lastDark           bool
-	editSlot           domain.WallpaperSlot
-	slidersInit        bool
-	scrimVal           float64
-	blurVal            float64
-	lastSnapScrim      float64
-	lastSnapBlur       float64
+	openOverlayHandle   mygoui.Handle
+	closeOverlayHandle  mygoui.Handle
+	barProgressHandle   mygoui.Handle
+	npProgressHandle    mygoui.Handle
+	libraryList         mygoui.ListState
+	librarySelected     int
+	queueList           mygoui.ListState
+	hasSection          bool
+	lastSection         domain.NavSection
+	navDir              float32
+	hasPolarity         bool
+	lastDark            bool
+	editSlot            domain.WallpaperSlot
+	slidersInit         bool
+	scrimVal            float64
+	blurVal             float64
+	lastSnapScrim       float64
+	lastSnapBlur        float64
+	volSliderInit       bool
+	volVal              float64
+	lastSnapVol         float64
+	playbackSlidersInit bool
+	crossfadeVal        float64
+	lastSnapCrossfade   float64
+	cacheGBVal          float64
+	lastSnapCacheGB     float64
 }
 
-// NewShell wires snapshot lookup, action dispatch, and optional wallpaper media lookup for the main window shell.
+// NewShell wires snapshot lookup, action dispatch, and optional media lookup for the main window shell.
 func NewShell(snapshot func() domain.Snapshot, dispatch func(domain.Action), media WallpaperMediaProvider) *Shell {
 	return &Shell{
-		snapshot: snapshot,
-		dispatch: dispatch,
-		media:    media,
-		navDir:   1,
+		snapshot:        snapshot,
+		dispatch:        dispatch,
+		media:           media,
+		librarySelected: -1,
+		navDir:          1,
 	}
 }
 
@@ -182,6 +196,7 @@ func (s *Shell) View(c *mygoui.Context) {
 	mp := newMotionProfile(reduced)
 	dir := s.updateNavDirection(snap.Section)
 	s.syncWallpaperSliders(snap.Settings.Wallpaper)
+	s.syncPlaybackSliders(snap)
 
 	activeWPID, wpMedia := s.resolveActiveWallpaper(tok, snap)
 	hasWallpaper := wpMedia.Ready()
@@ -199,6 +214,10 @@ func (s *Shell) View(c *mygoui.Context) {
 	if snap.NowPlayingOpen {
 		c.OnWindowShortcut(0, mygoui.KeyEscape, func() {
 			s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: false})
+		})
+	} else if snap.QueueOpen {
+		c.OnWindowShortcut(0, mygoui.KeyEscape, func() {
+			s.dispatch(domain.Action{Kind: domain.ActionSetQueueDrawerOpen, BoolValue: false})
 		})
 	}
 
@@ -225,6 +244,10 @@ func (s *Shell) View(c *mygoui.Context) {
 			})
 			s.renderPlayerBar(c, tok, pal, mp, snap)
 		})
+
+		if snap.QueueOpen {
+			s.renderQueueDrawer(c, tok, pal, mp, snap)
+		}
 
 		if snap.NowPlayingOpen {
 			s.renderNowPlayingOverlay(c, tok, pal, mp, snap)
@@ -271,23 +294,17 @@ func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, pal uiPalette
 			})
 		})
 
-		modeLabel := "标准模式"
 		if snap.Storage.Portable {
-			modeLabel = "便携模式"
+			mygoui.Row(c.Key("sidebar-footer")).
+				FillWidth().
+				Padding(tok.Metrics.SpaceSM, tok.Metrics.SpaceSM, 0, tok.Metrics.SpaceSM).
+				AlignItems(mygoui.Center).
+				Children(func() {
+					mygoui.Text(c, "便携模式").
+						FontSize(tok.Metrics.FontXS).
+						TextColor(toColor(pal.textMuted))
+				})
 		}
-		mygoui.Row(c.Key("sidebar-footer")).
-			FillWidth().
-			Padding(tok.Metrics.SpaceSM, tok.Metrics.SpaceSM, 0, tok.Metrics.SpaceSM).
-			AlignItems(mygoui.Center).
-			Children(func() {
-				mygoui.Text(c, tok.Name).
-					FontSize(tok.Metrics.FontXS).
-					TextColor(toColor(pal.textMuted))
-				mygoui.Spacer(c)
-				mygoui.Text(c, modeLabel).
-					FontSize(tok.Metrics.FontXS).
-					TextColor(toColor(pal.textMuted))
-			})
 	})
 }
 
@@ -409,6 +426,16 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 				Clip().
 				ChildExit(pageExit).
 				Children(func() {
+					if snap.Section == domain.NavLibrary {
+						mygoui.Column(c.Key("page-" + string(snap.Section))).
+							Absolute().
+							Fill().
+							Transition(pageTr).
+							Children(func() {
+								s.renderLibraryPage(c, tok, pal, mp, snap)
+							})
+						return
+					}
 					mygoui.Scroll(c.Key("page-" + string(snap.Section))).
 						Absolute().
 						Fill().
@@ -533,6 +560,8 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 		})
 
 		s.renderWallpaperSettingsCard(c, tok, pal, mp, snap)
+
+		s.renderPlaybackSettingsCard(c, tok, pal, mp, snap)
 
 		s.renderSettingsCard(c, tok, pal, mp, "settings-window", "窗口与托盘", func() {
 			s.renderSettingRow(c, tok, pal, "row-close-action", "关闭主窗口时", "选择隐藏到系统托盘继续播放，或直接结束程序。", func() {
@@ -690,244 +719,4 @@ func (s *Shell) renderGhostButton(c *mygoui.Context, tok theme.Tokens, pal uiPal
 		txt.TextColor(txt.AnimateColor("fg", toColor(textColor), mp.hoverColor))
 	})
 	return btn
-}
-
-func (s *Shell) renderPlayerBar(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, _ domain.Snapshot) {
-	bar := mygoui.Column(c.Key("player-bar")).
-		FillWidth().
-		Height(tok.Metrics.PlayerBarHeight).
-		Background(toColor(pal.playerBarBg)).
-		Transition(mp.surfaceColors).
-		AlignItems(mygoui.Stretch)
-	bar.Children(func() {
-		// Minimal hairline progress track (buffered and played segments will animate starting in Phase 1).
-		mygoui.Box(c.Key("progress-rail")).
-			FillWidth().
-			Height(2).
-			Background(toColor(pal.trackRail)).
-			Transition(mp.surfaceColors)
-
-		mygoui.Row(c.Key("player-bar-inner")).
-			Grow(1).
-			FillWidth().
-			Padding(0, 24, 0, 20).
-			Gap(tok.Metrics.SpaceMD).
-			AlignItems(mygoui.Center).
-			Children(func() {
-				trackTrigger := mygoui.Row(c.Key("open-now-playing")).
-					Bind(&s.openOverlayHandle).
-					Width(264).
-					Gap(12).
-					AlignItems(mygoui.Center).
-					Padding(6, 8, 6, 6).
-					Radius(tok.Metrics.RadiusSM).
-					Cursor(mygoui.CursorPointer).
-					Role(mygoui.RoleButton).
-					Label("展开正在播放").
-					Focusable()
-				hovered := trackTrigger.Hovered()
-				triggerBg := mygoui.Transparent
-				if hovered {
-					triggerBg = toColor(tok.Colors.SurfaceHover)
-				}
-				trackTrigger.Background(triggerBg).Transition(mp.hoverColors)
-				trackTrigger.OnClick(func() {
-					s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: true})
-				})
-				trackTrigger.Children(func() {
-					cover := mygoui.Box(c.Key("cover-placeholder")).
-						Width(44).
-						Height(44).
-						Radius(tok.Metrics.RadiusSM).
-						Background(toColor(pal.artworkBg)).
-						Border(1, toColor(pal.controlBorder)).
-						Transition(mp.surfaceColors)
-					if !mp.reduced {
-						coverPose := mygoui.Pose{}
-						if hovered {
-							coverPose = mygoui.Pose{Y: -1, Scale: 1.04}
-						}
-						cover.AnimatePose(coverPose, mp.hoverPose)
-					}
-					mygoui.Column(c).Gap(2).Children(func() {
-						mygoui.Text(c, "尚未播放").
-							FontSize(tok.Metrics.FontBody).
-							FontWeight(500).
-							TextColor(toColor(pal.textPrimary))
-						mygoui.Text(c, "点击展开播放浮层").
-							FontSize(tok.Metrics.FontXS).
-							TextColor(toColor(pal.textMuted))
-					})
-				})
-
-				mygoui.Spacer(c)
-
-				mygoui.Row(c.Key("transport-placeholder")).Gap(20).AlignItems(mygoui.Center).Children(func() {
-					mygoui.Text(c, "‹‹").FontSize(15).TextColor(toColor(pal.textSecondary))
-					playCircle := mygoui.Box(c.Key("play-circle")).
-						Width(38).
-						Height(38).
-						Radius(tok.Metrics.RadiusPill).
-						Border(1, toColor(pal.borderStrong)).
-						Background(toColor(pal.controlBg)).
-						Transition(mp.surfaceColors).
-						Center()
-					if !mp.reduced {
-						playPose := mygoui.Pose{}
-						if playCircle.Hovered() {
-							playPose = mygoui.Pose{Scale: 1.05}
-						}
-						playCircle.AnimatePose(playPose, mp.hoverPose)
-					}
-					playCircle.Children(func() {
-						mygoui.Text(c, "▷").FontSize(13).TextColor(toColor(pal.textPrimary))
-					})
-					mygoui.Text(c, "››").FontSize(15).TextColor(toColor(pal.textSecondary))
-				})
-
-				mygoui.Spacer(c)
-
-				mygoui.Row(c.Key("player-bar-actions")).Width(264).Justify(mygoui.End).AlignItems(mygoui.Center).Gap(10).Children(func() {
-					mygoui.Text(c, "00:00 / 00:00").
-						FontSize(tok.Metrics.FontXS).
-						TextColor(toColor(pal.textSecondary))
-					s.renderGhostButton(c, tok, pal, mp, "btn-expand-np", "播放页", "打开播放页", func() {
-						s.dispatch(domain.Action{Kind: domain.ActionToggleNowPlaying})
-					})
-				})
-			})
-	})
-}
-
-func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
-	bar := c.TitleBar()
-	topHeight := max(bar.Height, tok.Metrics.TitleBarMinHeight) + 12
-	discColor := toColor(tok.Colors.VinylDisc)
-	grooveColor := toColor(tok.Colors.VinylGroove)
-	labelColor := toColor(tok.Colors.ArtworkPlaceholder)
-	spindleColor := toColor(tok.Colors.OverlayBg)
-	borderColor := toColor(pal.borderStrong)
-	overlayBg := tok.Colors.OverlayBg
-	syncedOverlay := pal.hasWallpaper && snap.Settings.Wallpaper.ApplyToNowPlaying
-	if syncedOverlay {
-		overlayAlpha := min(max(float32(snap.Settings.Wallpaper.ScrimOpacity)+0.38, 0.62), 0.90)
-		overlayBg = tok.Colors.OverlayBg.WithAlpha(overlayAlpha)
-	}
-	dismiss := func() {
-		s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: false})
-	}
-
-	mygoui.Column(c.Key("now-playing-overlay")).
-		Absolute().
-		Top(0).
-		Right(0).
-		Bottom(0).
-		Left(0).
-		ZIndex(20).
-		Background(toColor(overlayBg)).
-		Transition(mp.overlay).
-		AlignItems(mygoui.Stretch).
-		Children(func() {
-			// Equal horizontal insets keep the grabber pill dead-center above the vinyl disc; right column remains empty for window buttons.
-			mygoui.Row(c.Key("np-header")).
-				FillWidth().
-				Height(topHeight+28).
-				Padding(max(bar.Bottom-2, 20), 28, 8, 28).
-				AlignItems(mygoui.Center).
-				DragWindow().
-				Children(func() {
-					mygoui.Row(c.Key("np-header-left")).Grow(1).AlignItems(mygoui.Center).Children(func() {
-						closeBtn := mygoui.Row(c.Key("close-now-playing")).
-							Bind(&s.closeOverlayHandle).
-							Padding(8, 18, 8, 14).
-							Gap(7).
-							AlignItems(mygoui.Center).
-							Radius(tok.Metrics.RadiusPill).
-							Border(1, toColor(pal.borderStrong)).
-							Cursor(mygoui.CursorPointer).
-							Role(mygoui.RoleButton).
-							Label("收起正在播放").
-							Focusable()
-						btnBg := pal.controlBg
-						if closeBtn.Hovered() {
-							btnBg = pal.controlHoverBg
-						}
-						closeBtn.Background(toColor(btnBg)).Transition(mp.hoverColors)
-						closeBtn.OnClick(dismiss)
-						closeBtn.Children(func() {
-							mygoui.Text(c, "⌄").FontSize(15).FontWeight(600).TextColor(toColor(pal.textPrimary))
-							mygoui.Text(c, "收起").FontSize(tok.Metrics.FontSM).FontWeight(500).TextColor(toColor(pal.textPrimary)).NoWrap()
-						})
-					})
-
-					grabber := mygoui.Column(c.Key("np-grabber")).
-						Padding(8, 24, 6, 24).
-						Gap(8).
-						Center().
-						Cursor(mygoui.CursorPointer).
-						Role(mygoui.RoleButton).
-						Label("下拉收起正在播放").
-						Focusable()
-					barColor := pal.borderStrong
-					if grabber.Hovered() {
-						barColor = pal.accent
-					}
-					grabber.OnClick(dismiss)
-					grabber.Children(func() {
-						mygoui.Box(c.Key("np-grabber-pill")).
-							Width(52).
-							Height(4.5).
-							Radius(tok.Metrics.RadiusPill).
-							Background(toColor(barColor)).
-							Transition(mp.hoverColors)
-						mygoui.Text(c, "NOW PLAYING · "+snap.Settings.NowPlayingSkin).
-							FontSize(tok.Metrics.FontXS).
-							FontWeight(600).
-							TextColor(toColor(pal.textSecondary))
-					})
-
-					mygoui.Box(c.Key("np-header-right")).Grow(1)
-				})
-
-			mygoui.Column(c.Key("np-body")).
-				Grow(1).
-				FillWidth().
-				Center().
-				Gap(tok.Metrics.SpaceLG).
-				Padding(0, tok.Metrics.SpaceXL, tok.Metrics.SpaceXL+20, tok.Metrics.SpaceXL).
-				Children(func() {
-					// Static vinyl preview disc; rides directly with the overlay transition with zero extra redraws.
-					mygoui.Box(c.Key("np-vinyl-preview")).
-						Width(232).
-						Height(232).
-						Draw(func(p *mygoui.Painter, r mygoui.Rect) {
-							size := min(r.W, r.H)
-							ox := r.X + (r.W-size)/2
-							oy := r.Y + (r.H-size)/2
-							discRect := mygoui.Rect{X: ox, Y: oy, W: size, H: size}
-							p.Fill(discRect, discColor, size/2)
-							p.Stroke(discRect, borderColor, size/2, 1)
-							for _, inset := range [4]float32{18, 34, 50, 66} {
-								gs := size - inset*2
-								p.Stroke(mygoui.Rect{X: ox + inset, Y: oy + inset, W: gs, H: gs}, grooveColor, gs/2, 1)
-							}
-							ls := size * 0.34
-							lo := (size - ls) / 2
-							p.Fill(mygoui.Rect{X: ox + lo, Y: oy + lo, W: ls, H: ls}, labelColor, ls/2)
-							ss := float32(10)
-							so := (size - ss) / 2
-							p.Fill(mygoui.Rect{X: ox + so, Y: oy + so, W: ss, H: ss}, spindleColor, ss/2)
-						})
-
-					mygoui.Column(c.Key("np-caption")).Center().Gap(8).Children(func() {
-						mygoui.Text(c, "暂未播放曲目").
-							FontSize(22).
-							FontWeight(500).
-							TextColor(toColor(pal.textPrimary))
-						mygoui.Text(c, "Phase 4 将在此呈现雾感流体背景与可切换的黑胶 / 沉浸歌词 / 极简皮肤").
-							FontSize(tok.Metrics.FontSM).
-							TextColor(toColor(pal.textSecondary))
-					})
-				})
-		})
 }

@@ -16,11 +16,11 @@ MusicForEV 的主仓库源代码采用 **MIT** 协议（见 [LICENSE](LICENSE)�
 ## 3. go-aac (`github.com/tphakala/go-aac`, via `github.com/egoist/mygo/audio/aac`)
 - **协议**：**GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later)**
 - **仓库**：https://github.com/tphakala/go-aac
-- **用途**：默认启用时（自 Phase 1 音频解码模块接入起）提供纯 Go AAC-LC 解码（不支持 HE-AAC / AAC+）。
+- **用途**：默认启用时提供纯 Go AAC-LC 解码（不支持 HE-AAC / AAC+），版本 `v0.7.1`。
 - **重要说明**：
   - `go-aac` 采用 LGPL-2.1-or-later，与 MusicForEV 主仓库的 MIT 协议不同。
   - 分发默认构建的含 AAC 二进制文件时，须保留本声明与 LGPL-2.1+ 许可文本，并提供对应的完整源代码或目标文件，以便接收者按 LGPL 条款修改/替换 `go-aac` 并重新构建应用。
-  - `github.com/egoist/mygo/audio/aac` 的导入将被严格隔离在 `//go:build !noaac` 构建标签文件中。如需构建**不包含** LGPL AAC 解码器的纯 MIT 兼容版本，请使用：
+  - `github.com/egoist/mygo/audio/aac` 的导入已严格隔离在 `internal/player/codec_aac.go`（`//go:build !noaac`）中，并配对 `internal/player/codec_noaac.go`（`//go:build noaac`）。如需构建**不包含** LGPL AAC 解码器的纯 MIT 兼容版本，请使用：
     ```sh
     CGO_ENABLED=0 go build -tags noaac .
     ```

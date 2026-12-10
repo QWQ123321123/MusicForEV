@@ -1,0 +1,441 @@
+package player
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"math"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/audio"
+	"musicforev/internal/domain"
+	"musicforev/internal/source"
+)
+
+type fakeDecoder struct {
+	samples []float32
+	pos     int
+	closed  atomic.Bool
+}
+
+func (d *fakeDecoder) SampleRate() int { return 48000 }
+func (d *fakeDecoder) Channels() int   { return 2 }
+func (d *fakeDecoder) Len() int64      { return int64(len(d.samples) / 2) }
+func (d *fakeDecoder) SetPosition(frame int64) error {
+	d.pos = int(frame) * 2
+	return nil
+}
+func (d *fakeDecoder) Read(buf []float32) (int, error) {
+	if d.pos >= len(d.samples) {
+		return 0, io.EOF
+	}
+	n := copy(buf, d.samples[d.pos:])
+	d.pos += n
+	return n, nil
+}
+func (d *fakeDecoder) Close() error {
+	d.closed.Store(true)
+	return nil
+}
+
+type trackingCloser struct {
+	closed atomic.Int32
+}
+
+func (c *trackingCloser) Close() error {
+	c.closed.Add(1)
+	return nil
+}
+
+type fakeBackend struct {
+	mu             sync.Mutex
+	dec            audio.Decoder
+	playing        bool
+	closed         bool
+	pos            time.Duration
+	dur            time.Duration
+	vol            float64
+	volHistory     []float64
+	speed          float64
+	preservesPitch bool
+	loop           bool
+	loopStart      time.Duration
+	loopEnd        time.Duration
+	onEnd          func()
+}
+
+func (b *fakeBackend) Play()  { b.mu.Lock(); b.playing = true; b.mu.Unlock() }
+func (b *fakeBackend) Pause() { b.mu.Lock(); b.playing = false; b.mu.Unlock() }
+func (b *fakeBackend) Stop()  { b.mu.Lock(); b.playing = false; b.pos = 0; b.mu.Unlock() }
+func (b *fakeBackend) Close() {
+	b.mu.Lock()
+	already := b.closed
+	b.closed = true
+	b.playing = false
+	dec := b.dec
+	b.mu.Unlock()
+	if !already {
+		if c, ok := dec.(io.Closer); ok {
+			_ = c.Close()
+		}
+	}
+}
+func (b *fakeBackend) Seek(t time.Duration) { b.mu.Lock(); b.pos = t; b.mu.Unlock() }
+func (b *fakeBackend) Position() time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.pos
+}
+func (b *fakeBackend) Duration() time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.dur
+}
+func (b *fakeBackend) Playing() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.playing
+}
+func (b *fakeBackend) SetVolume(v float64) {
+	b.mu.Lock()
+	b.vol = v
+	b.volHistory = append(b.volHistory, v)
+	b.mu.Unlock()
+}
+func (b *fakeBackend) SetSpeed(s float64)        { b.mu.Lock(); b.speed = s; b.mu.Unlock() }
+func (b *fakeBackend) SetPreservesPitch(on bool) { b.mu.Lock(); b.preservesPitch = on; b.mu.Unlock() }
+func (b *fakeBackend) SetLoop(loop bool)         { b.mu.Lock(); b.loop = loop; b.mu.Unlock() }
+func (b *fakeBackend) SetLoopRange(start, end time.Duration) {
+	b.mu.Lock()
+	b.loopStart = start
+	b.loopEnd = end
+	if end > start {
+		b.loop = true
+	}
+	b.mu.Unlock()
+}
+func (b *fakeBackend) OnEnd(fn func()) func() {
+	b.mu.Lock()
+	b.onEnd = fn
+	b.mu.Unlock()
+	return func() {
+		b.mu.Lock()
+		b.onEnd = nil
+		b.mu.Unlock()
+	}
+}
+func (b *fakeBackend) fireEnd() {
+	b.mu.Lock()
+	fn := b.onEnd
+	b.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+type funcOpener func(ctx context.Context, track domain.Track) (*source.StreamHandle, error)
+
+func (f funcOpener) OpenStream(ctx context.Context, track domain.Track) (*source.StreamHandle, error) {
+	return f(ctx, track)
+}
+
+func sampleTrack(id string, durMS int64) domain.Track {
+	return domain.Track{
+		Key:        domain.TrackKey("local:" + id),
+		SourceID:   "local",
+		ItemID:     id,
+		Title:      "Track " + id,
+		Artist:     "Artist",
+		DurationMS: durMS,
+		Available:  true,
+	}
+}
+
+func waitFor(t *testing.T, timeout time.Duration, cond func() bool, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal(msg)
+}
+
+func TestDSPDecoderGainSoftClipEnergyAndClose(t *testing.T) {
+	inner := &fakeDecoder{samples: []float32{0.5, -0.5, 0.9, -0.9}}
+	closer := &trackingCloser{}
+	stageCalled := false
+	dsp := newDSPDecoder(inner, closer, 6.0, func(buf []float32, sr, ch int) {
+		stageCalled = sr == 48000 && ch == 2 && len(buf) == 4
+	})
+
+	buf := make([]float32, 4)
+	n, err := dsp.Read(buf)
+	if err != nil || n != 4 {
+		t.Fatalf("Read got n=%d err=%v", n, err)
+	}
+	if !stageCalled {
+		t.Fatal("expected reserved DSP stage to run")
+	}
+	for i, v := range buf {
+		if math.Abs(float64(v)) > 1.0 {
+			t.Fatalf("sample %d exceeded [-1, 1] after soft clipping: %v", i, v)
+		}
+	}
+	if buf[2] <= softClipKnee || buf[3] >= -softClipKnee {
+		t.Fatalf("expected loud samples to enter soft-clip knee cleanly, got %v", buf)
+	}
+	if dsp.Energy() <= 0 {
+		t.Fatalf("expected positive RMS energy readout, got %v", dsp.Energy())
+	}
+	if err := dsp.Close(); err != nil {
+		t.Fatalf("first close failed: %v", err)
+	}
+	_ = dsp.Close()
+	if !inner.closed.Load() || closer.closed.Load() != 1 {
+		t.Fatalf("expected inner decoder and closer closed once, inner=%v closer=%d", inner.closed.Load(), closer.closed.Load())
+	}
+}
+
+func TestQueueOrderRepeatShufflePlayNextAndRemove(t *testing.T) {
+	q := newQueueState()
+	t1, t2, t3, t4 := sampleTrack("1", 1000), sampleTrack("2", 1000), sampleTrack("3", 1000), sampleTrack("4", 1000)
+	cur, ok := q.Set([]domain.Track{t1, t2}, 0)
+	if !ok || cur.Key != t1.Key {
+		t.Fatalf("unexpected initial current: %+v %v", cur, ok)
+	}
+	if q.PlayNext(t3) {
+		t.Fatal("PlayNext on non-empty queue should not signal becameActive")
+	}
+	q.Enqueue(t4)
+	if got := q.Keys(); len(got) != 4 || got[1] != t3.Key || got[3] != t4.Key {
+		t.Fatalf("unexpected queue order: %v", got)
+	}
+
+	q.SetShuffle(true)
+	if q.order[0] != 0 || q.index != 0 {
+		t.Fatalf("shuffle must anchor active item at order[0], order=%v idx=%d", q.order, q.index)
+	}
+	q.SetShuffle(false)
+
+	q.SetRepeat(domain.RepeatOne)
+	if nxt, ok := q.AdvanceNext(false); !ok || nxt.Key != t1.Key {
+		t.Fatalf("repeat-one auto advance should replay current, got %+v %v", nxt, ok)
+	}
+	if nxt, ok := q.AdvanceNext(true); !ok || nxt.Key != t3.Key {
+		t.Fatalf("repeat-one manual advance should skip forward, got %+v %v", nxt, ok)
+	}
+
+	q.SetRepeat(domain.RepeatAll)
+	removedCur, next, hasNext := q.RemoveAt(1)
+	if !removedCur || !hasNext || next.Key != t2.Key {
+		t.Fatalf("unexpected remove result: removed=%v hasNext=%v next=%+v", removedCur, hasNext, next)
+	}
+}
+
+func TestEngineStaleGenerationDiscardedAndClosed(t *testing.T) {
+	firstGate := make(chan struct{})
+	firstCloser := &trackingCloser{}
+	secondCloser := &trackingCloser{}
+	var mu sync.Mutex
+	var backends []*fakeBackend
+
+	eng := New(Options{
+		Opener: funcOpener(func(ctx context.Context, track domain.Track) (*source.StreamHandle, error) {
+			if track.ItemID == "slow" {
+				<-firstGate
+				return &source.StreamHandle{Reader: bytes.NewReader(nil), Closer: firstCloser}, nil
+			}
+			return &source.StreamHandle{Reader: bytes.NewReader(nil), Closer: secondCloser}, nil
+		}),
+		decodeFunc: func(io.ReadSeeker) (audio.Decoder, string, error) {
+			return &fakeDecoder{samples: make([]float32, 64)}, "fake", nil
+		},
+		buildBackend: func(dec audio.Decoder) playerBackend {
+			fb := &fakeBackend{dec: dec, dur: 10 * time.Second}
+			mu.Lock()
+			backends = append(backends, fb)
+			mu.Unlock()
+			return fb
+		},
+		tickInterval: 20 * time.Millisecond,
+	})
+	defer eng.Close()
+
+	slow := sampleTrack("slow", 10000)
+	fast := sampleTrack("fast", 10000)
+	eng.PlayTracks([]domain.Track{slow, fast}, 0)
+	eng.PlayQueueIndex(1)
+
+	waitFor(t, time.Second, func() bool {
+		snap := eng.Snapshot()
+		return snap.Status == domain.PlaybackPlaying && snap.Current != nil && snap.Current.Key == fast.Key
+	}, "expected fast track to become active")
+
+	close(firstGate)
+	waitFor(t, time.Second, func() bool {
+		return firstCloser.closed.Load() == 1
+	}, "expected stale slow stream handle to be closed immediately")
+
+	mu.Lock()
+	if len(backends) != 1 {
+		mu.Unlock()
+		t.Fatalf("expected exactly 1 backend created, got %d", len(backends))
+	}
+	firstActive := backends[0]
+	mu.Unlock()
+
+	eng.Close()
+	if secondCloser.closed.Load() != 1 || !firstActive.closed {
+		t.Fatalf("expected active backend and stream closed on engine.Close()")
+	}
+}
+
+func TestEngineSpeedLoopPrefsAndSessionRestore(t *testing.T) {
+	var mu sync.Mutex
+	var backends []*fakeBackend
+	var savedKey domain.TrackKey
+	var savedPrefs domain.TrackAudioPrefs
+	openCalls := atomic.Int32{}
+
+	t1 := sampleTrack("a", 60000)
+	t2 := sampleTrack("b", 90000)
+	eng := New(Options{
+		Opener: funcOpener(func(ctx context.Context, track domain.Track) (*source.StreamHandle, error) {
+			openCalls.Add(1)
+			return &source.StreamHandle{
+				Reader:        bytes.NewReader(nil),
+				Closer:        &trackingCloser{},
+				BufferedRatio: func() float64 { return 0.75 },
+			}, nil
+		}),
+		decodeFunc: func(io.ReadSeeker) (audio.Decoder, string, error) {
+			return &fakeDecoder{}, "fake", nil
+		},
+		buildBackend: func(dec audio.Decoder) playerBackend {
+			fb := &fakeBackend{dec: dec, dur: 90 * time.Second}
+			mu.Lock()
+			backends = append(backends, fb)
+			mu.Unlock()
+			return fb
+		},
+		OnPrefsChanged: func(k domain.TrackKey, p domain.TrackAudioPrefs) {
+			mu.Lock()
+			savedKey = k
+			savedPrefs = p
+			mu.Unlock()
+		},
+		InitialSpeed:   1.25,
+		PreservesPitch: true,
+		tickInterval:   20 * time.Millisecond,
+	})
+	defer eng.Close()
+
+	eng.RestoreSession(
+		map[domain.TrackKey]domain.Track{t1.Key: t1, t2.Key: t2},
+		domain.PlaybackSession{
+			QueueKeys:    []domain.TrackKey{t1.Key, t2.Key},
+			CurrentIndex: 1,
+			PositionMS:   15000,
+			Volume:       0.6,
+			RepeatMode:   domain.RepeatAll,
+		},
+	)
+	if openCalls.Load() != 0 {
+		t.Fatal("RestoreSession must stay lazy and not open streams until Play")
+	}
+	eng.Play()
+	waitFor(t, time.Second, func() bool {
+		return eng.Snapshot().Status == domain.PlaybackPlaying
+	}, "expected restored session to start playing")
+
+	mu.Lock()
+	fb := backends[0]
+	mu.Unlock()
+	if fb.Position() != 15*time.Second || fb.speed != 1.25 || !fb.preservesPitch {
+		t.Fatalf("unexpected backend init: pos=%v speed=%v pitch=%v", fb.Position(), fb.speed, fb.preservesPitch)
+	}
+
+	eng.SeekMS(20000)
+	eng.SetLoopPointA()
+	eng.SeekMS(40000)
+	eng.SetLoopPointB()
+	eng.SetTrackGainDB(2.5)
+	if !fb.loop || fb.loopStart != 20*time.Second || fb.loopEnd != 40*time.Second {
+		t.Fatalf("expected A-B loop applied to backend, got loop=%v [%v, %v]", fb.loop, fb.loopStart, fb.loopEnd)
+	}
+	mu.Lock()
+	if savedKey != t2.Key || savedPrefs.GainOffsetDB != 2.5 || savedPrefs.LoopStartMS != 20000 || savedPrefs.LoopEndMS != 40000 {
+		mu.Unlock()
+		t.Fatalf("unexpected saved track prefs: key=%q prefs=%+v", savedKey, savedPrefs)
+	}
+	mu.Unlock()
+
+	eng.ClearLoopRange()
+	if fb.loop || eng.Snapshot().LoopActive {
+		t.Fatal("expected ClearLoopRange to disable backend loop")
+	}
+
+	// Simulate EOF advancing to t1 under RepeatAll and ensure stale fireEnd does nothing.
+	fb.fireEnd()
+	waitFor(t, time.Second, func() bool {
+		snap := eng.Snapshot()
+		return snap.Status == domain.PlaybackPlaying && snap.Current != nil && snap.Current.Key == t1.Key
+	}, "expected RepeatAll end callback to wrap to t1")
+	fb.fireEnd()
+	time.Sleep(25 * time.Millisecond)
+	if snap := eng.Snapshot(); snap.Current == nil || snap.Current.Key != t1.Key {
+		t.Fatalf("stale OnEnd callback must be ignored, got %+v", snap.Current)
+	}
+}
+
+func TestEngineCrossfadeFadesOutAndClosesPrevious(t *testing.T) {
+	var mu sync.Mutex
+	var backends []*fakeBackend
+
+	eng := New(Options{
+		Opener: funcOpener(func(ctx context.Context, track domain.Track) (*source.StreamHandle, error) {
+			return &source.StreamHandle{Reader: bytes.NewReader(nil), Closer: &trackingCloser{}}, nil
+		}),
+		decodeFunc: func(io.ReadSeeker) (audio.Decoder, string, error) {
+			return &fakeDecoder{}, "fake", nil
+		},
+		buildBackend: func(dec audio.Decoder) playerBackend {
+			fb := &fakeBackend{dec: dec, dur: 10 * time.Second}
+			mu.Lock()
+			backends = append(backends, fb)
+			mu.Unlock()
+			return fb
+		},
+		CrossfadeOn:  true,
+		CrossfadeSec: 0.12,
+		tickInterval: 15 * time.Millisecond,
+		fadeStep:     10 * time.Millisecond,
+	})
+	defer eng.Close()
+
+	t1 := sampleTrack("1", 10000)
+	t2 := sampleTrack("2", 10000)
+	eng.PlayTracks([]domain.Track{t1, t2}, 0)
+	waitFor(t, time.Second, func() bool {
+		return eng.Snapshot().Status == domain.PlaybackPlaying
+	}, "expected first track playing")
+
+	mu.Lock()
+	first := backends[0]
+	mu.Unlock()
+	first.Seek(9920 * time.Millisecond)
+
+	waitFor(t, time.Second, func() bool {
+		snap := eng.Snapshot()
+		first.mu.Lock()
+		closed := first.closed
+		first.mu.Unlock()
+		return closed && snap.Status == domain.PlaybackPlaying && snap.Current != nil && snap.Current.Key == t2.Key
+	}, "expected crossfade to start track 2 and close faded-out track 1")
+}

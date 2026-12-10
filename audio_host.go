@@ -1,0 +1,629 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"math"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+	mygoui "github.com/egoist/mygo/ui"
+	"musicforev/internal/app"
+	"musicforev/internal/cache"
+	"musicforev/internal/domain"
+	"musicforev/internal/player"
+	"musicforev/internal/source"
+	"musicforev/internal/store"
+)
+
+const (
+	maxCachedCovers        = 96
+	initialCoverPrefetch   = 48
+	nowPlayingDriftMS      = 1500
+	nowPlayingSupportedCmd = mygo.MediaPlay | mygo.MediaPause | mygo.MediaStop | mygo.MediaNext | mygo.MediaPrevious | mygo.MediaSeek
+)
+
+type cachedCover struct {
+	bmp      *mygoui.Bitmap
+	shown    bool
+	released bool
+	rawBytes []byte
+}
+
+type nowPlayingState struct {
+	hasTrack bool
+	key      domain.TrackKey
+	title    string
+	artist   string
+	album    string
+	durMS    int64
+	coverRef string
+	hasArt   bool
+	rate     float64
+	state    mygo.PlaybackState
+	posMS    int64
+	posAt    time.Time
+}
+
+// audioHost owns the audio engine, Range cache manager, local scanner lifecycle,
+// OS media session sync (mygo.NowPlaying), and bounded off-thread decoded track covers.
+type audioHost struct {
+	win      *mygo.Window
+	st       *store.Store
+	ctrl     *app.Controller
+	cacheMgr *cache.Manager
+	local    *source.LocalProvider
+	registry *source.Registry
+	engine   *player.Engine
+
+	pathsMu sync.RWMutex
+	paths   store.Paths
+
+	scanMu     sync.Mutex
+	scanGen    uint64
+	scanCancel context.CancelFunc
+
+	// Cover map and nowPlaying diff state are read/written exclusively on the UI main thread.
+	covers        map[string]*cachedCover
+	coverOrder    []string
+	coverInFlight map[string]bool
+	lastNP        nowPlayingState
+	offNowPlaying func()
+	closed        bool
+}
+
+func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths store.Paths, settings domain.AppSettings, cacheMgr *cache.Manager) *audioHost {
+	local := source.NewLocalProvider(player.AACSupported())
+	reg := source.NewRegistry()
+	reg.Register(local)
+
+	h := &audioHost{
+		win:           win,
+		st:            st,
+		ctrl:          ctrl,
+		cacheMgr:      cacheMgr,
+		local:         local,
+		registry:      reg,
+		paths:         paths,
+		covers:        map[string]*cachedCover{},
+		coverInFlight: map[string]bool{},
+	}
+
+	h.engine = player.New(player.Options{
+		Opener:         reg,
+		PrefsLookup:    st.GetTrackAudioPrefs,
+		InitialSpeed:   settings.PlaybackSpeed,
+		PreservesPitch: settings.PreservesPitch,
+		CrossfadeOn:    settings.CrossfadeEnabled,
+		CrossfadeSec:   settings.CrossfadeSec,
+		PluginGains:    settings.PluginGainDB,
+		OnChange: func(pb domain.PlaybackSnapshot) {
+			h.win.Update(func() {
+				if h.closed {
+					return
+				}
+				h.ctrl.SetPlayback(pb)
+				if pb.Current != nil && pb.Current.CoverRef != "" {
+					h.prefetchCoverRefs([]string{pb.Current.CoverRef})
+				}
+				h.syncNowPlaying(pb)
+			})
+		},
+		OnError: func(msg string) {
+			h.win.Update(func() {
+				if !h.closed {
+					h.ctrl.SetNotice(msg)
+				}
+			})
+		},
+		OnPrefsChanged: func(key domain.TrackKey, prefs domain.TrackAudioPrefs) {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				if err := h.st.UpdateTrackAudioPrefs(ctx, key, prefs); err != nil {
+					log.Printf("save track audio prefs: %v", err)
+				}
+			}()
+		},
+	})
+
+	h.offNowPlaying = mygo.NowPlaying.OnCommand(func(cmd mygo.MediaCommand, pos time.Duration) {
+		switch cmd {
+		case mygo.MediaPlay:
+			h.engine.Play()
+		case mygo.MediaPause:
+			h.engine.Pause()
+		case mygo.MediaStop:
+			h.engine.Stop()
+		case mygo.MediaNext:
+			h.engine.Next()
+		case mygo.MediaPrevious:
+			h.engine.Prev()
+		case mygo.MediaSeek:
+			h.engine.SeekMS(pos.Milliseconds())
+		}
+	})
+	return h
+}
+
+// RestoreInitialState hydrates library cover previews and the saved playback session without opening audio output.
+// Must be called on the UI main thread.
+func (h *audioHost) RestoreInitialState(tracks []domain.Track, byKey map[domain.TrackKey]domain.Track, session domain.PlaybackSession) {
+	h.prefetchTrackCovers(tracks, initialCoverPrefetch)
+	h.engine.RestoreSession(byKey, session)
+	pb := h.engine.Snapshot()
+	h.ctrl.SetPlayback(pb)
+	if pb.Current != nil && pb.Current.CoverRef != "" {
+		h.prefetchCoverRefs([]string{pb.Current.CoverRef})
+	}
+	h.syncNowPlaying(pb)
+}
+
+// Cover performs a pure main-thread lookup for a previously prefetched album cover bitmap.
+func (h *audioHost) Cover(ref string) mygoui.ImageSource {
+	if h.closed || ref == "" {
+		return nil
+	}
+	entry := h.covers[ref]
+	if entry == nil || entry.bmp == nil {
+		return nil
+	}
+	if entry.shown && !entry.released {
+		entry.released = true
+		entry.bmp.ReleasePixels()
+	} else {
+		entry.shown = true
+	}
+	return entry.bmp
+}
+
+// HandlePlaybackAction maps UI playback commands onto player.Engine off the main lock.
+func (h *audioHost) HandlePlaybackAction(action domain.Action) {
+	if h.closed {
+		return
+	}
+	switch action.Kind {
+	case domain.ActionPlayLibraryIndex:
+		tracks := h.ctrl.Snapshot().LibraryTracks
+		if action.Index >= 0 && action.Index < len(tracks) {
+			h.engine.PlayTracks(tracks, action.Index)
+		}
+	case domain.ActionPlayQueueIndex:
+		h.engine.PlayQueueIndex(action.Index)
+	case domain.ActionPlayNext:
+		if action.Track != nil {
+			h.engine.PlayNext(*action.Track)
+		}
+	case domain.ActionEnqueueTrack:
+		if action.Track != nil {
+			h.engine.Enqueue(*action.Track)
+		}
+	case domain.ActionRemoveQueueIndex:
+		h.engine.RemoveQueueIndex(action.Index)
+	case domain.ActionClearQueue:
+		h.engine.ClearQueue()
+	case domain.ActionTogglePlayPause:
+		h.engine.TogglePlayPause()
+	case domain.ActionStop:
+		h.engine.Stop()
+	case domain.ActionNextTrack:
+		h.engine.Next()
+	case domain.ActionPrevTrack:
+		h.engine.Prev()
+	case domain.ActionSeekMS:
+		h.engine.SeekMS(action.Int64Value)
+	case domain.ActionSetVolume:
+		h.engine.SetVolume(action.FloatValue)
+	case domain.ActionToggleMute:
+		h.engine.ToggleMute()
+	case domain.ActionCycleRepeat:
+		h.engine.CycleRepeat()
+	case domain.ActionToggleShuffle:
+		h.engine.ToggleShuffle()
+	case domain.ActionSetPlaybackSpeed:
+		h.engine.SetSpeed(action.FloatValue)
+	case domain.ActionTogglePreservesPitch:
+		h.engine.SetPreservesPitch(action.BoolValue)
+	case domain.ActionSetCrossfadeEnabled, domain.ActionSetCrossfadeSec:
+		h.engine.SetCrossfade(action.BoolValue, action.FloatValue)
+	case domain.ActionSetTrackGainDB:
+		h.engine.SetTrackGainDB(action.FloatValue)
+	case domain.ActionSetLoopPointA:
+		h.engine.SetLoopPointA()
+	case domain.ActionSetLoopPointB:
+		h.engine.SetLoopPointB()
+	case domain.ActionClearLoopRange:
+		h.engine.ClearLoopRange()
+	}
+}
+
+// PickLocalFolder opens the native directory chooser off the UI thread and kicks off a rescan when confirmed.
+func (h *audioHost) PickLocalFolder() {
+	go func() {
+		selected, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:    h.win,
+			Title:     "选择本地音乐文件夹",
+			Directory: true,
+		})
+		if err != nil {
+			h.win.Update(func() {
+				if !h.closed {
+					h.ctrl.SetNotice("打开文件夹选择器失败：" + err.Error())
+				}
+			})
+			return
+		}
+		if len(selected) == 0 {
+			return
+		}
+		h.win.Update(func() {
+			if h.closed {
+				return
+			}
+			added := h.ctrl.AddLocalFolder(selected[0])
+			if !added {
+				h.ctrl.SetNotice("该本地文件夹已在曲库列表中，已重新扫描")
+			}
+			h.RescanLocal()
+		})
+	}()
+}
+
+// RescanLocal cancels any in-flight local folder scan and refreshes SQLite tracks on a worker goroutine.
+func (h *audioHost) RescanLocal() {
+	if h.closed {
+		return
+	}
+	folders := h.ctrl.Snapshot().Settings.LocalFolders
+	coversDir := h.currentPaths().CoversCacheDir
+
+	h.scanMu.Lock()
+	if h.scanCancel != nil {
+		h.scanCancel()
+	}
+	h.scanGen++
+	gen := h.scanGen
+	ctx, cancel := context.WithCancel(context.Background())
+	h.scanCancel = cancel
+	h.scanMu.Unlock()
+
+	h.ctrl.SetLibraryBusy(true)
+	go func() {
+		defer cancel()
+		res, scanErr := h.local.ScanFolders(ctx, folders, coversDir)
+		if scanErr != nil || ctx.Err() != nil {
+			h.win.Update(func() {
+				if h.closed || !h.isCurrentScan(gen) {
+					return
+				}
+				h.ctrl.SetLibraryBusy(false)
+				if scanErr != nil && ctx.Err() == nil {
+					h.ctrl.SetNotice("扫描本地曲库失败：" + scanErr.Error())
+				}
+			})
+			return
+		}
+		syncCtx, syncCancel := context.WithTimeout(ctx, 30*time.Second)
+		err := h.st.SyncLocalTracks(syncCtx, res.Tracks)
+		var tracks []domain.Track
+		if err == nil {
+			tracks, err = h.st.ListLibraryTracks(syncCtx)
+		}
+		syncCancel()
+
+		h.win.Update(func() {
+			if h.closed || !h.isCurrentScan(gen) {
+				return
+			}
+			h.ctrl.SetLibraryBusy(false)
+			if err != nil {
+				h.ctrl.SetNotice("同步本地曲库失败：" + err.Error())
+				return
+			}
+			h.ctrl.SetLibraryTracks(tracks)
+			h.prefetchTrackCovers(tracks, initialCoverPrefetch)
+			if res.SkippedUnok > 0 {
+				h.ctrl.SetNotice(fmt.Sprintf("本地扫描完成，共 %d 首可播放曲目（已跳过 %d 个暂不支持或损坏的文件）", len(tracks), res.SkippedUnok))
+			}
+		})
+	}()
+}
+
+// PickCacheDir lets the user relocate the audio cache root off the UI thread.
+func (h *audioHost) PickCacheDir() {
+	go func() {
+		selected, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:    h.win,
+			Title:     "选择音频缓存目录",
+			Directory: true,
+		})
+		if err != nil {
+			h.win.Update(func() {
+				if !h.closed {
+					h.ctrl.SetNotice("打开缓存目录选择器失败：" + err.Error())
+				}
+			})
+			return
+		}
+		if len(selected) == 0 {
+			return
+		}
+		h.applyCacheRootAsync(selected[0])
+	}()
+}
+
+// ResetCacheDir switches the audio cache root back to the resolved system or portable default path.
+func (h *audioHost) ResetCacheDir() {
+	go h.applyCacheRootAsync("")
+}
+
+func (h *audioHost) applyCacheRootAsync(customDir string) {
+	nextPaths := h.currentPaths().WithCacheDir(customDir)
+	if err := nextPaths.EnsureDirs(); err != nil {
+		h.win.Update(func() {
+			if !h.closed {
+				h.ctrl.SetNotice("无法创建缓存目录：" + err.Error())
+			}
+		})
+		return
+	}
+	if err := h.cacheMgr.SetDir(nextPaths.AudioCacheDir); err != nil {
+		h.win.Update(func() {
+			if !h.closed {
+				h.ctrl.SetNotice("切换音频缓存目录失败：" + err.Error())
+			}
+		})
+		return
+	}
+	h.pathsMu.Lock()
+	h.paths = nextPaths
+	h.pathsMu.Unlock()
+
+	stats := h.cacheMgr.Stats()
+	h.win.Update(func() {
+		if !h.closed {
+			h.ctrl.ApplyCacheDir(customDir, nextPaths.StorageInfo(), stats)
+		}
+	})
+}
+
+// SetCacheMaxBytes updates the audio LRU disk cache byte cap on a background goroutine.
+func (h *audioHost) SetCacheMaxBytes(maxBytes int64) {
+	go func() {
+		err := h.cacheMgr.SetMaxBytes(maxBytes)
+		stats := h.cacheMgr.Stats()
+		h.win.Update(func() {
+			if h.closed {
+				return
+			}
+			h.ctrl.SetCacheStats(stats)
+			if err != nil {
+				h.ctrl.SetNotice("更新缓存上限失败：" + err.Error())
+			}
+		})
+	}()
+}
+
+// ClearAudioCache purges idle cached chunks on disk off the UI thread.
+func (h *audioHost) ClearAudioCache() {
+	go func() {
+		err := h.cacheMgr.Clear()
+		stats := h.cacheMgr.Stats()
+		h.win.Update(func() {
+			if h.closed {
+				return
+			}
+			h.ctrl.SetCacheStats(stats)
+			if err != nil {
+				h.ctrl.SetNotice("清空音频缓存失败：" + err.Error())
+				return
+			}
+			h.ctrl.SetNotice("已清空在线音频缓存")
+		})
+	}()
+}
+
+// SaveSession snapshots the active queue and playhead into SQLite during shutdown.
+func (h *audioHost) SaveSession() {
+	if h == nil || h.engine == nil || h.st == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := h.st.SavePlaybackSession(ctx, h.engine.Session()); err != nil {
+		log.Printf("save playback session: %v", err)
+	}
+}
+
+// Close releases OS media hooks, cancels running scans, and shuts down player.Engine cleanly.
+func (h *audioHost) Close() {
+	if h == nil || h.closed {
+		return
+	}
+	h.closed = true
+	if h.offNowPlaying != nil {
+		h.offNowPlaying()
+		h.offNowPlaying = nil
+	}
+	mygo.NowPlaying.Clear()
+
+	h.scanMu.Lock()
+	if h.scanCancel != nil {
+		h.scanCancel()
+		h.scanCancel = nil
+	}
+	h.scanMu.Unlock()
+
+	if h.engine != nil {
+		h.engine.Close()
+	}
+	h.covers = nil
+	h.coverOrder = nil
+	h.coverInFlight = nil
+}
+
+func (h *audioHost) currentPaths() store.Paths {
+	h.pathsMu.RLock()
+	defer h.pathsMu.RUnlock()
+	return h.paths
+}
+
+func (h *audioHost) isCurrentScan(gen uint64) bool {
+	h.scanMu.Lock()
+	defer h.scanMu.Unlock()
+	return h.scanGen == gen
+}
+
+func (h *audioHost) prefetchTrackCovers(tracks []domain.Track, limit int) {
+	if h.closed || len(tracks) == 0 {
+		return
+	}
+	refs := make([]string, 0, min(len(tracks), limit))
+	seen := make(map[string]bool, min(len(tracks), limit))
+	for _, tr := range tracks {
+		if tr.CoverRef == "" || seen[tr.CoverRef] {
+			continue
+		}
+		seen[tr.CoverRef] = true
+		refs = append(refs, tr.CoverRef)
+		if len(refs) >= limit {
+			break
+		}
+	}
+	h.prefetchCoverRefs(refs)
+}
+
+func (h *audioHost) prefetchCoverRefs(refs []string) {
+	coversDir := h.currentPaths().CoversCacheDir
+	for _, ref := range refs {
+		if ref == "" || h.covers[ref] != nil || h.coverInFlight[ref] {
+			continue
+		}
+		fullPath, err := store.ResolveWallpaperFile(coversDir, ref)
+		if err != nil {
+			continue
+		}
+		key := ref
+		h.coverInFlight[key] = true
+		go func() {
+			raw, err := os.ReadFile(fullPath)
+			var bmp *mygoui.Bitmap
+			if err == nil {
+				bmp, err = mygoui.DecodeBitmap(raw)
+			}
+			h.win.Update(func() {
+				delete(h.coverInFlight, key)
+				if h.closed || err != nil || bmp == nil {
+					return
+				}
+				h.storeCover(key, &cachedCover{bmp: bmp, rawBytes: raw})
+				pb := h.ctrl.Snapshot().Playback
+				if pb.Current != nil && pb.Current.CoverRef == key {
+					h.syncNowPlaying(pb)
+				}
+			})
+		}()
+	}
+}
+
+func (h *audioHost) storeCover(ref string, entry *cachedCover) {
+	if _, exists := h.covers[ref]; exists {
+		h.covers[ref] = entry
+		return
+	}
+	for len(h.coverOrder) >= maxCachedCovers {
+		oldest := h.coverOrder[0]
+		h.coverOrder = h.coverOrder[1:]
+		delete(h.covers, oldest)
+	}
+	h.covers[ref] = entry
+	h.coverOrder = append(h.coverOrder, ref)
+}
+
+func toNowPlayingState(status domain.PlaybackStatus) mygo.PlaybackState {
+	switch status {
+	case domain.PlaybackPlaying:
+		return mygo.PlaybackPlaying
+	case domain.PlaybackPaused:
+		return mygo.PlaybackPaused
+	default:
+		return mygo.PlaybackStopped
+	}
+}
+
+func (h *audioHost) syncNowPlaying(pb domain.PlaybackSnapshot) {
+	if pb.Current == nil {
+		if h.lastNP.hasTrack {
+			mygo.NowPlaying.Clear()
+			h.lastNP = nowPlayingState{}
+		}
+		return
+	}
+	cur := *pb.Current
+	state := toNowPlayingState(pb.Status)
+	var artwork []byte
+	if entry := h.covers[cur.CoverRef]; entry != nil && len(entry.rawBytes) > 0 {
+		artwork = entry.rawBytes
+	}
+	rate := pb.Speed
+	if rate <= 0 {
+		rate = 1
+	}
+	now := time.Now()
+	metaChanged := !h.lastNP.hasTrack ||
+		h.lastNP.key != cur.Key ||
+		h.lastNP.title != cur.Title ||
+		h.lastNP.artist != cur.Artist ||
+		h.lastNP.album != cur.Album ||
+		h.lastNP.durMS != pb.DurationMS ||
+		h.lastNP.coverRef != cur.CoverRef ||
+		h.lastNP.hasArt != (len(artwork) > 0) ||
+		math.Abs(h.lastNP.rate-rate) > 1e-4
+
+	if metaChanged {
+		mygo.NowPlaying.Set(mygo.NowPlayingInfo{
+			Title:    cur.Title,
+			Artist:   cur.Artist,
+			Album:    cur.Album,
+			Artwork:  artwork,
+			Duration: time.Duration(max(pb.DurationMS, 0)) * time.Millisecond,
+			Position: time.Duration(max(pb.PositionMS, 0)) * time.Millisecond,
+			Rate:     rate,
+			State:    state,
+			Commands: nowPlayingSupportedCmd,
+		})
+		h.lastNP = nowPlayingState{
+			hasTrack: true,
+			key:      cur.Key,
+			title:    cur.Title,
+			artist:   cur.Artist,
+			album:    cur.Album,
+			durMS:    pb.DurationMS,
+			coverRef: cur.CoverRef,
+			hasArt:   len(artwork) > 0,
+			rate:     rate,
+			state:    state,
+			posMS:    pb.PositionMS,
+			posAt:    now,
+		}
+		return
+	}
+
+	expectedMS := h.lastNP.posMS
+	if h.lastNP.state == mygo.PlaybackPlaying {
+		expectedMS += int64(float64(now.Sub(h.lastNP.posAt).Milliseconds()) * rate)
+	}
+	drift := pb.PositionMS - expectedMS
+	if drift < 0 {
+		drift = -drift
+	}
+	if h.lastNP.state != state || drift >= nowPlayingDriftMS {
+		mygo.NowPlaying.SetPlayback(state, time.Duration(max(pb.PositionMS, 0))*time.Millisecond)
+		h.lastNP.state = state
+		h.lastNP.posMS = pb.PositionMS
+		h.lastNP.posAt = now
+	}
+}
