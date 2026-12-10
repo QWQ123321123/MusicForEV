@@ -103,6 +103,7 @@ type Metrics struct {
 	FontXS            float32 `json:"font_xs"`
 	FontSM            float32 `json:"font_sm"`
 	FontBody          float32 `json:"font_body"`
+	FontEyebrow       float32 `json:"font_eyebrow"`
 	FontBrand         float32 `json:"font_brand"`
 	FontHeading       float32 `json:"font_heading"`
 	FontTitle         float32 `json:"font_title"`
@@ -110,6 +111,28 @@ type Metrics struct {
 	PlayerBarHeight   float32 `json:"player_bar_height"`
 	TitleBarMinHeight float32 `json:"title_bar_min_height"`
 	ContentMaxWidth   float32 `json:"content_max_width"`
+}
+
+const (
+	// DisplayFontName is the registered family name of the bundled SIL OFL gothic display face.
+	DisplayFontName = "UnifrakturMaguntia"
+	// DisplayFontStack resolves decorative English headings with graceful serif fallback.
+	DisplayFontStack = "UnifrakturMaguntia, Georgia, serif"
+	// EditorialFontStack pairs airy italic serif captions beneath the blackletter display mark.
+	EditorialFontStack = "Georgia, Times New Roman, serif"
+)
+
+// Fonts defines named font-family stacks referenced by internal/ui.
+type Fonts struct {
+	Display   string `json:"display"`
+	Editorial string `json:"editorial"`
+}
+
+func defaultFonts() Fonts {
+	return Fonts{
+		Display:   DisplayFontStack,
+		Editorial: EditorialFontStack,
+	}
 }
 
 // Tokens is the complete visual contract passed into UI rendering.
@@ -120,6 +143,7 @@ type Tokens struct {
 	Variant       Variant `json:"variant"`
 	Colors        Colors  `json:"colors"`
 	Metrics       Metrics `json:"metrics"`
+	Fonts         Fonts   `json:"fonts"`
 }
 
 // IsDark reports whether this token set represents a dark palette.
@@ -141,7 +165,8 @@ func defaultMetrics() Metrics {
 		FontXS:            12,
 		FontSM:            13,
 		FontBody:          14,
-		FontBrand:         16,
+		FontEyebrow:       20,
+		FontBrand:         26,
 		FontHeading:       17,
 		FontTitle:         28,
 		SidebarWidth:      224,
@@ -209,6 +234,7 @@ func WashiLight() Tokens {
 			VinylGroove:            rgba(247, 245, 240, 0.08),
 		},
 		Metrics: defaultMetrics(),
+		Fonts:   defaultFonts(),
 	}
 }
 
@@ -270,6 +296,7 @@ func SumiDark() Tokens {
 			VinylGroove:            rgba(245, 243, 239, 0.09),
 		},
 		Metrics: defaultMetrics(),
+		Fonts:   defaultFonts(),
 	}
 }
 

@@ -48,65 +48,75 @@ var navGroups = []navGroupSpec{
 }
 
 type pageMeta struct {
-	eyebrow string
-	title   string
-	summary string
-	detail  string
+	displayHeader string
+	eyebrow       string
+	title         string
+	summary       string
+	detail        string
 }
 
 var sectionMeta = map[domain.NavSection]pageMeta{
 	domain.NavDiscover: {
-		eyebrow: "DISCOVER",
-		title:   "发现",
-		summary: "尚未启用在线音源插件。",
-		detail:  "Phase 2 将接入 MusicForEV 插件宿主，用于浏览第三方插件提供的首页推荐与分区榜单。",
+		displayHeader: "Discover",
+		eyebrow:       "DISCOVER",
+		title:         "发现",
+		summary:       "尚未启用在线音源插件。",
+		detail:        "Phase 2 将接入 MusicForEV 插件宿主，用于浏览第三方插件提供的首页推荐与分区榜单。",
 	},
 	domain.NavSearch: {
-		eyebrow: "SEARCH",
-		title:   "搜索",
-		summary: "跨音源与本地曲库检索入口已就绪。",
-		detail:  "后续将在这里聚合在线插件搜索结果与本地 SQLite FTS5 全文检索；试听不会自动写入个人曲库。",
+		displayHeader: "Search",
+		eyebrow:       "SEARCH",
+		title:         "搜索",
+		summary:       "跨音源与本地曲库检索入口已就绪。",
+		detail:        "后续将在这里聚合在线插件搜索结果与本地 SQLite FTS5 全文检索；试听不会自动写入个人曲库。",
 	},
 	domain.NavLibrary: {
-		eyebrow: "LIBRARY",
-		title:   "全部曲库",
-		summary: "这里还很安静。",
-		detail:  "收藏、点红心、打标签、评分或加入歌单的曲目都会沉淀在此，与音源缓存分离保存，不会因插件刷新或卸载而丢失。",
+		displayHeader: "Library",
+		eyebrow:       "LIBRARY",
+		title:         "全部曲库",
+		summary:       "这里还很安静。",
+		detail:        "收藏、点红心、打标签、评分或加入歌单的曲目都会沉淀在此，与音源缓存分离保存，不会因插件刷新或卸载而丢失。",
 	},
 	domain.NavPlaylists: {
-		eyebrow: "PLAYLISTS",
-		title:   "歌单",
-		summary: "尚未创建歌单。",
-		detail:  "支持混排来自不同插件与本地目录的曲目，并在原音源失效时保留曲目快照以便手动重新匹配。",
+		displayHeader: "Playlists",
+		eyebrow:       "PLAYLISTS",
+		title:         "歌单",
+		summary:       "尚未创建歌单。",
+		detail:        "支持混排来自不同插件与本地目录的曲目，并在原音源失效时保留曲目快照以便手动重新匹配。",
 	},
 	domain.NavSmartPlaylists: {
-		eyebrow: "SMART PLAYLISTS",
-		title:   "智能歌单",
-		summary: "用克制的条件组合整理常听与遗忘的歌。",
-		detail:  "Phase 3 将提供嵌套 且 / 或 / 非 可视化条件构造器与实时命中数预览，底层统一编译为参数化 SQL。",
+		displayHeader: "Smart Playlists",
+		eyebrow:       "SMART PLAYLISTS",
+		title:         "智能歌单",
+		summary:       "用克制的条件组合整理常听与遗忘的歌。",
+		detail:        "Phase 3 将提供嵌套 且 / 或 / 非 可视化条件构造器与实时命中数预览，底层统一编译为参数化 SQL。",
 	},
 	domain.NavTags: {
-		eyebrow: "TAGS",
-		title:   "标签",
-		summary: "尚未建立个人标签。",
-		detail:  "支持命名空间分组（如 mood/night、lang/jp、scene/focus）、批量打标以及交集 / 并集 / 排除筛选。",
+		displayHeader: "Tags",
+		eyebrow:       "TAGS",
+		title:         "标签",
+		summary:       "尚未建立个人标签。",
+		detail:        "支持命名空间分组（如 mood/night、lang/jp、scene/focus）、批量打标以及交集 / 并集 / 排除筛选。",
 	},
 	domain.NavStats: {
-		eyebrow: "STATISTICS",
-		title:   "听歌统计",
-		summary: "暂无听歌记录。",
-		detail:  "全部有效播放（含未入库的在线试听）都会记入本地流水，按 7 天、30 天、今年与全部汇总时长、常听排行与时段分布。",
+		displayHeader: "Statistics",
+		eyebrow:       "STATISTICS",
+		title:         "听歌统计",
+		summary:       "暂无听歌记录。",
+		detail:        "全部有效播放（含未入库的在线试听）都会记入本地流水，按 7 天、30 天、今年与全部汇总时长、常听排行与时段分布。",
 	},
 	domain.NavPlugins: {
-		eyebrow: "PLUGINS",
-		title:   "插件",
-		summary: "插件运行时将在下一阶段启用。",
-		detail:  "支持目录加载与本地文件夹 / ZIP 导入（先校验 manifest 并预览权限）、纯 Go goja 沙盒隔离、凭据密钥环保存与可选扫码登录。",
+		displayHeader: "Plugins",
+		eyebrow:       "PLUGINS",
+		title:         "插件",
+		summary:       "插件运行时将在下一阶段启用。",
+		detail:        "支持目录加载与本地文件夹 / ZIP 导入（先校验 manifest 并预览权限）、纯 Go goja 沙盒隔离、凭据密钥环保存与可选扫码登录。",
 	},
 	domain.NavSettings: {
-		eyebrow: "PREFERENCES",
-		title:   "外观与设置",
-		summary: "调整纸感明暗基调、窗口关闭行为并查看本地存储位置。",
+		displayHeader: "Preferences",
+		eyebrow:       "PREFERENCES",
+		title:         "外观与设置",
+		summary:       "调整纸感明暗基调、窗口关闭行为并查看本地存储位置。",
 	},
 }
 
@@ -159,6 +169,7 @@ type Shell struct {
 
 // NewShell wires snapshot lookup, action dispatch, and optional media lookup for the main window shell.
 func NewShell(snapshot func() domain.Snapshot, dispatch func(domain.Action), media WallpaperMediaProvider) *Shell {
+	_ = ensureDisplayFonts()
 	return &Shell{
 		snapshot:        snapshot,
 		dispatch:        dispatch,
@@ -268,13 +279,25 @@ func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, pal uiPalette
 	side.Children(func() {
 		mygoui.Column(c.Key("brand-header")).
 			Padding(0, tok.Metrics.SpaceSM, tok.Metrics.SpaceMD, tok.Metrics.SpaceSM).
-			Gap(3).
+			Gap(2).
 			DragWindow().
 			Children(func() {
-				brand := mygoui.Text(c, domain.AppName).FontSize(tok.Metrics.FontBrand).FontWeight(600)
+				brand := mygoui.Text(c, domain.AppName).
+					Font(tok.Fonts.Display).
+					FontSize(tok.Metrics.FontBrand).
+					FontWeight(400).
+					LetterSpacing(0.4).
+					NoWrap()
 				brand.TextColor(brand.AnimateColor("fg", toColor(pal.textPrimary), mp.surfaceColor))
-				sub := mygoui.Text(c, "quiet listening").FontSize(tok.Metrics.FontXS)
+				applyBackdropTextShadow(brand, pal, 8)
+				sub := mygoui.Text(c, "quiet listening").
+					Font(tok.Fonts.Editorial).
+					Italic().
+					FontSize(12.5).
+					LetterSpacing(0.7).
+					NoWrap()
 				sub.TextColor(sub.AnimateColor("fg", toColor(pal.textMuted), mp.surfaceColor))
+				applyBackdropTextShadow(sub, pal, 5)
 			})
 
 		mygoui.Scroll(c.Key("sidebar-scroll")).Grow(1).FillWidth().Children(func() {
@@ -396,7 +419,7 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 				Children(func() {
 					mygoui.Box(c.Key("eyebrow-stage")).
 						Grow(1).
-						Height(20).
+						Height(30).
 						Clip().
 						ChildExit(eyebrowExit).
 						Children(func() {
@@ -407,11 +430,14 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 								AlignItems(mygoui.Center).
 								Transition(eyebrowTr).
 								Children(func() {
-									eyebrow := mygoui.Text(c, meta.eyebrow).
-										FontSize(tok.Metrics.FontXS).
-										FontWeight(600).
+									eyebrow := mygoui.Text(c, meta.displayHeader).
+										Font(tok.Fonts.Display).
+										FontSize(tok.Metrics.FontEyebrow).
+										FontWeight(400).
+										LetterSpacing(0.6).
+										NoWrap().
 										TextColor(toColor(pal.textSecondary))
-									applyBackdropTextShadow(eyebrow, pal, 6)
+									applyBackdropTextShadow(eyebrow, pal, 7)
 								})
 						})
 				})

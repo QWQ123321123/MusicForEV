@@ -31,3 +31,9 @@ MusicForEV 的主仓库源代码采用 **MIT** 协议（见 [LICENSE](LICENSE)�
 - **协议**：BSD-3-Clause License
 - **仓库**：https://pkg.go.dev/golang.org/x/image
 - **用途**：复用已有纯 Go 依赖进行 WebP / BMP 壁纸缩略图解码与高质量 `CatmullRom` 缩放。
+
+## 5. UnifrakturMaguntia
+- **协议**：SIL Open Font License, Version 1.1（完整许可文本见 `internal/ui/assets/UnifrakturMaguntia-OFL.txt`）
+- **版权**：Copyright (c) 2010, j. 'mach' wust (with Reserved Font Name UnifrakturMaguntia); Copyright (c) 2009, Peter Wiegel
+- **来源**：https://github.com/google/fonts/tree/main/ofl/unifrakturmaguntia
+- **用途**：以 `//go:embed` 内嵌未修改的 `UnifrakturMaguntia-Book.ttf`，用于侧栏品牌标题、页面顶部英文标识及正在播放浮层标题的哥特体（Fraktur）装饰排版。

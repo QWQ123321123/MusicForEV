@@ -1122,10 +1122,22 @@ func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, pal
 							Background(toColor(barColor)).
 							Transition(mp.hoverColors)
 						applyButtonPose(pill, mp, grabHovered, grabPressed, mygoui.Pose{Scale: 1.08}, mygoui.Pose{Y: 2.5, Scale: 0.94})
-						mygoui.Text(c, "NOW PLAYING · "+snap.Settings.NowPlayingSkin).
-							FontSize(tok.Metrics.FontXS).
-							FontWeight(600).
-							TextColor(toColor(pal.textSecondary))
+						mygoui.Row(c.Key("np-grabber-label")).Gap(6).AlignItems(mygoui.Center).Children(func() {
+							mygoui.Text(c, "Now Playing").
+								Font(tok.Fonts.Display).
+								FontSize(17).
+								FontWeight(400).
+								LetterSpacing(0.5).
+								NoWrap().
+								TextColor(toColor(pal.textPrimary))
+							mygoui.Text(c, "· "+snap.Settings.NowPlayingSkin).
+								Font(tok.Fonts.Editorial).
+								Italic().
+								FontSize(tok.Metrics.FontXS).
+								LetterSpacing(0.5).
+								NoWrap().
+								TextColor(toColor(pal.textSecondary))
+						})
 					})
 
 					mygoui.Box(c.Key("np-header-right")).Grow(1)

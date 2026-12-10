@@ -146,7 +146,10 @@ func TestShellNavigationDirectionAndSettingsControls(t *testing.T) {
 		},
 	})
 
-	if !tt.HasText("全部曲库") || !tt.HasText("测试回退提示") || !tt.HasText("便携模式") {
+	if err := ensureDisplayFonts(); err != nil {
+		t.Fatalf("register embedded display font failed: %v", err)
+	}
+	if !tt.HasText("全部曲库") || !tt.HasText("Library") || !tt.HasText("测试回退提示") || !tt.HasText("便携模式") {
 		t.Fatalf("missing expected initial text: %q", tt.Texts())
 	}
 	if tt.HasText("和纸浅色") || tt.HasText("标准模式") {
@@ -219,7 +222,7 @@ func TestShellNowPlayingOverlayTransitionsInterruptAndShortcuts(t *testing.T) {
 		t.Fatalf("open now playing failed: %v", err)
 	}
 	tt.Advance(50 * time.Millisecond)
-	if !state.NowPlayingOpen || !tt.HasText("NOW PLAYING · vinyl") {
+	if !state.NowPlayingOpen || !tt.HasText("Now Playing") {
 		t.Fatalf("expected now playing overlay visible, state=%+v", state)
 	}
 	settleTransitions(tt)
@@ -239,7 +242,7 @@ func TestShellNowPlayingOverlayTransitionsInterruptAndShortcuts(t *testing.T) {
 		t.Fatalf("re-open mid-exit failed: %v", err)
 	}
 	tt.Advance(40 * time.Millisecond)
-	if !state.NowPlayingOpen || !tt.HasText("NOW PLAYING · vinyl") {
+	if !state.NowPlayingOpen || !tt.HasText("Now Playing") {
 		t.Fatal("expected overlay to recover cleanly when re-opened mid-exit")
 	}
 	settleTransitions(tt)
@@ -247,7 +250,7 @@ func TestShellNowPlayingOverlayTransitionsInterruptAndShortcuts(t *testing.T) {
 	// Dismiss via Escape shortcut and ensure exit completes without idle redraws.
 	tt.Key(0, mygoui.KeyEscape)
 	settleTransitions(tt)
-	if state.NowPlayingOpen || tt.HasText("NOW PLAYING · vinyl") {
+	if state.NowPlayingOpen || tt.HasText("Now Playing") {
 		t.Fatalf("expected Escape to dismiss overlay cleanly, state=%+v", state)
 	}
 
