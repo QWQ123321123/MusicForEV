@@ -175,6 +175,49 @@ func (s *Store) UpdateTrackAudioPrefs(ctx context.Context, key domain.TrackKey, 
 	return nil
 }
 
+// GetTrackLyricOffsetMS loads the user-owned per-track lyric time offset (milliseconds).
+func (s *Store) GetTrackLyricOffsetMS(ctx context.Context, key domain.TrackKey) (int64, error) {
+	if key == "" {
+		return 0, nil
+	}
+	rows, err := s.db.Query(ctx, `SELECT lyric_offset_ms FROM track_user_meta WHERE track_key = ?`, string(key))
+	if err != nil {
+		return 0, fmt.Errorf("store: read lyric offset: %w", err)
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) < 1 {
+		return 0, nil
+	}
+	return clampLyricOffsetMS(asInt64(rows.Values[0][0])), nil
+}
+
+// UpdateTrackLyricOffsetMS persists a user-owned per-track lyric time offset without deleting or altering in_library.
+func (s *Store) UpdateTrackLyricOffsetMS(ctx context.Context, key domain.TrackKey, offsetMS int64) error {
+	if key == "" {
+		return nil
+	}
+	clamped := clampLyricOffsetMS(offsetMS)
+	_, err := s.db.Execute(ctx, `INSERT INTO track_user_meta (track_key, lyric_offset_ms)
+		VALUES (?, ?)
+		ON CONFLICT(track_key) DO UPDATE SET
+			lyric_offset_ms = excluded.lyric_offset_ms`,
+		string(key), clamped,
+	)
+	if err != nil {
+		return fmt.Errorf("store: save lyric offset: %w", err)
+	}
+	return nil
+}
+
+func clampLyricOffsetMS(ms int64) int64 {
+	if ms < domain.MinLyricOffsetMS {
+		return domain.MinLyricOffsetMS
+	}
+	if ms > domain.MaxLyricOffsetMS {
+		return domain.MaxLyricOffsetMS
+	}
+	return ms
+}
+
 // LoadPlaybackSession retrieves the last saved playback queue and playhead state, falling back safely on corruption.
 func (s *Store) LoadPlaybackSession(ctx context.Context) (domain.PlaybackSession, error) {
 	raw, found, err := s.getKV(ctx, kvKeyPlaybackSession)

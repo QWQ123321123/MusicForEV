@@ -6,6 +6,7 @@ import (
 	"time"
 
 	mygoui "github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 	"musicforev/internal/domain"
 	"musicforev/internal/theme"
 )
@@ -220,6 +221,13 @@ type Shell struct {
 	lyricScrollTrack          domain.TrackKey
 	lyricScrollLine           int
 	npWasOpen                 bool
+	fluid                     fluidState
+	fluidVals                 *shader.Values
+	cmdQuery                  string
+	cmdSelected               int
+	cmdWasOpen                bool
+	cmdInputHandle            mygoui.Handle
+	cmdFocus                  bool
 }
 
 // NewShell wires snapshot lookup, action dispatch, and optional media lookup for the main window shell.
@@ -252,10 +260,17 @@ func (s *Shell) updateNavDirection(current domain.NavSection) float32 {
 	return s.navDir
 }
 
+func (s *Shell) themeResolver() ThemeResolver {
+	if tr, ok := s.media.(ThemeResolver); ok {
+		return tr
+	}
+	return nil
+}
+
 // View builds one pure immediate-mode frame of the MusicForEV window.
 func (s *Shell) View(c *mygoui.Context) {
 	snap := s.snapshot()
-	tok := theme.Resolve(snap.Settings.ThemeID, snap.Settings.ThemeMode, snap.SystemDark)
+	tok := resolveTokens(s.themeResolver(), snap.Settings, snap.SystemDark)
 	applyUITheme(c, tok)
 
 	reduced := snap.Settings.ReducedMotion || c.Preferences().ReduceMotion
@@ -266,9 +281,15 @@ func (s *Shell) View(c *mygoui.Context) {
 
 	activeWPID, wpMedia := s.resolveActiveWallpaper(tok, snap)
 	hasWallpaper := wpMedia.Ready()
+	mainFluid := snap.Settings.FluidInMainWindow && !hasWallpaper
 	pal := resolvePalette(tok, hasWallpaper, c.Vibrancy())
+	if mainFluid {
+		pal.paneBg = tok.Colors.WindowBg.WithAlpha(0.16)
+		pal.sidebarBg = tok.Colors.SidebarBg.WithAlpha(0.68)
+		pal.playerBarBg = tok.Colors.PlayerBarBg.WithAlpha(0.68)
+	}
 
-	if c.Vibrancy() && !hasWallpaper {
+	if c.Vibrancy() && !hasWallpaper && !mainFluid {
 		c.Root().Background(mygoui.Transparent)
 	} else {
 		c.Root().Background(toColor(tok.Colors.WindowBg))
@@ -277,7 +298,20 @@ func (s *Shell) View(c *mygoui.Context) {
 	c.OnWindowShortcut(mygoui.Ctrl, mygoui.KeyComma, func() {
 		s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavSettings})
 	})
-	if snap.Relink != nil {
+	c.OnWindowShortcut(mygoui.Ctrl, mygoui.KeyK, func() {
+		s.dispatch(domain.Action{Kind: domain.ActionToggleCommandPalette})
+	})
+	c.OnWindowShortcut(0, mygoui.KeyF11, func() {
+		s.dispatch(domain.Action{Kind: domain.ActionToggleFullscreen})
+	})
+	if snap.CommandPaletteOpen {
+		c.OnWindowShortcut(0, mygoui.KeyEscape, func() {
+			s.cmdQuery = ""
+			s.cmdSelected = 0
+			s.cmdFocus = false
+			s.dispatch(domain.Action{Kind: domain.ActionSetCommandPaletteOpen, BoolValue: false})
+		})
+	} else if snap.Relink != nil {
 		c.OnWindowShortcut(0, mygoui.KeyEscape, func() {
 			s.dispatch(domain.Action{Kind: domain.ActionCloseRelink})
 		})
@@ -289,14 +323,25 @@ func (s *Shell) View(c *mygoui.Context) {
 		c.OnWindowShortcut(0, mygoui.KeyEscape, func() {
 			s.dispatch(domain.Action{Kind: domain.ActionSetQueueDrawerOpen, BoolValue: false})
 		})
+	} else if snap.Fullscreen {
+		c.OnWindowShortcut(0, mygoui.KeyEscape, func() {
+			s.dispatch(domain.Action{Kind: domain.ActionSetFullscreen, BoolValue: false})
+		})
 	}
 
 	rootBg := toColor(tok.Colors.WindowBg)
-	if c.Vibrancy() && !hasWallpaper {
+	if c.Vibrancy() && !hasWallpaper && !mainFluid {
 		rootBg = mygoui.Transparent
 	}
 
 	mygoui.Box(c.Key("shell-root")).Fill().Clip().Background(rootBg).Transition(mp.surfaceColors).Children(func() {
+		if mainFluid {
+			fluidAlpha := float32(0.42)
+			if tok.IsDark() {
+				fluidAlpha = 0.56
+			}
+			s.renderFluidBackdrop(c, "main-fluid-bg", tok, mp, snap, 0, fluidAlpha)
+		}
 		s.renderWallpaperBackdrop(c, tok, mp, snap.Settings.Wallpaper, activeWPID, wpMedia)
 
 		// Full-height sidebar on the left; right stage owns both main content and the centered bottom player bar.
@@ -325,10 +370,20 @@ func (s *Shell) View(c *mygoui.Context) {
 		} else {
 			s.npWasOpen = false
 			s.vinylLastFrame = time.Time{}
+			if !mainFluid {
+				s.fluid.pause()
+			}
 		}
 
 		if snap.Relink != nil {
 			s.renderRelinkOverlay(c, tok, pal, mp, *snap.Relink)
+		}
+
+		if snap.CommandPaletteOpen {
+			s.renderCommandPalette(c, tok, pal, mp, snap)
+		} else {
+			s.cmdWasOpen = false
+			s.cmdFocus = false
 		}
 	})
 }
@@ -396,13 +451,17 @@ func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, pal uiPalette
 				}
 			})
 
-		// Embedded rounded search box right under the crest (inspired by MyGo Music).
-		mygoui.Box(c.Key("sidebar-search-wrap")).FillWidth().Padding(0, 2, 4, 2).Children(func() {
+		// Embedded rounded search box + quick Ctrl+K Command Palette trigger right under the crest.
+		mygoui.Row(c.Key("sidebar-search-wrap")).FillWidth().Padding(0, 2, 4, 2).Gap(6).AlignItems(mygoui.Center).Children(func() {
 			mygoui.SearchField(c.Key("sidebar-search-input"), &s.searchQuery).
-				FillWidth().
+				Grow(1).
+				MinWidth(0).
 				Placeholder("搜索").
 				Label("搜索曲库与插件").
 				OnSubmit(submitSidebarSearch)
+			s.renderSVGIconButton(c, tok, pal, mp, "sidebar-cmd-palette", iconCommand, "打开命令面板 (Ctrl+K)", 30, 14, snap.CommandPaletteOpen, func() {
+				s.dispatch(domain.Action{Kind: domain.ActionToggleCommandPalette})
+			})
 		})
 
 		mygoui.Scroll(c.Key("sidebar-scroll")).Grow(1).MinHeight(0).FillWidth().Children(func() {
@@ -836,17 +895,65 @@ func (s *Shell) renderEmptyStateCard(c *mygoui.Context, tok theme.Tokens, pal ui
 func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	mygoui.Column(c.Key("settings-sections")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
 		s.renderSettingsCard(c, tok, pal, mp, "settings-appearance", "外观与氛围", func() {
-			s.renderSettingRow(c, tok, pal, "row-theme-mode", "主题基调", "默认采用和纸暖白浅色，可随时切换墨韵深色或跟随系统。", func() {
-				mygoui.Row(c.Key("theme-mode-group")).Gap(6).Children(func() {
-					s.renderChoiceChip(c, tok, pal, mp, "theme-mode", "mode-light", "和纸浅色", snap.Settings.ThemeMode == domain.ThemeModeLight, func() {
-						s.dispatch(domain.Action{Kind: domain.ActionSetThemeMode, ThemeMode: domain.ThemeModeLight})
+			s.renderSettingRow(c, tok, pal, "row-theme-mode", "主题与基调", "内置和纸浅色、墨韵深色、暖调黑胶与跟随系统；将 *.json 放入主题目录保存即可自动热重载。", func() {
+				mygoui.Column(c.Key("theme-preset-col")).Gap(8).AlignItems(mygoui.End).Children(func() {
+					mygoui.Row(c.Key("theme-mode-group")).Gap(6).Wrap().Justify(mygoui.End).Children(func() {
+						isWashi := tok.ID == domain.DefaultThemeID && snap.Settings.ThemeMode != domain.ThemeModeSystem
+						isSumi := tok.ID == domain.DefaultDarkThemeID && snap.Settings.ThemeMode != domain.ThemeModeSystem
+						isWarm := tok.ID == domain.WarmVinylThemeID
+						isSys := snap.Settings.ThemeMode == domain.ThemeModeSystem && (snap.Settings.ThemeID == domain.DefaultThemeID || snap.Settings.ThemeID == domain.DefaultDarkThemeID || snap.Settings.ThemeID == "")
+						s.renderChoiceChip(c, tok, pal, mp, "theme-mode", "mode-light", "和纸浅色", isWashi, func() {
+							s.dispatch(domain.Action{Kind: domain.ActionSetThemeMode, ThemeMode: domain.ThemeModeLight})
+						})
+						s.renderChoiceChip(c, tok, pal, mp, "theme-mode", "mode-dark", "墨韵深色", isSumi, func() {
+							s.dispatch(domain.Action{Kind: domain.ActionSetThemeMode, ThemeMode: domain.ThemeModeDark})
+						})
+						s.renderChoiceChip(c, tok, pal, mp, "theme-mode", "mode-warm-vinyl", "暖调黑胶", isWarm, func() {
+							s.dispatch(domain.Action{Kind: domain.ActionSetThemeID, StringValue: domain.WarmVinylThemeID})
+						})
+						s.renderChoiceChip(c, tok, pal, mp, "theme-mode", "mode-system", "跟随系统", isSys, func() {
+							s.dispatch(domain.Action{Kind: domain.ActionSetThemeMode, ThemeMode: domain.ThemeModeSystem})
+						})
+						for _, th := range snap.Themes {
+							if !th.Custom {
+								continue
+							}
+							opt := th
+							s.renderChoiceChip(c, tok, pal, mp, "theme-mode", "theme-"+opt.ID, opt.Name, tok.ID == opt.ID, func() {
+								s.dispatch(domain.Action{Kind: domain.ActionSetThemeID, StringValue: opt.ID})
+							})
+						}
 					})
-					s.renderChoiceChip(c, tok, pal, mp, "theme-mode", "mode-dark", "墨韵深色", snap.Settings.ThemeMode == domain.ThemeModeDark, func() {
-						s.dispatch(domain.Action{Kind: domain.ActionSetThemeMode, ThemeMode: domain.ThemeModeDark})
+					mygoui.Row(c.Key("theme-dir-actions")).Gap(6).Children(func() {
+						s.renderGhostButton(c, tok, pal, mp, "btn-open-themes-dir", "打开主题目录", "打开用户主题目录", func() {
+							s.dispatch(domain.Action{Kind: domain.ActionOpenThemesDir})
+						})
+						s.renderGhostButton(c, tok, pal, mp, "btn-reload-themes", "重载主题", "重新扫描用户 JSON 主题", func() {
+							s.dispatch(domain.Action{Kind: domain.ActionReloadThemes})
+						})
 					})
-					s.renderChoiceChip(c, tok, pal, mp, "theme-mode", "mode-system", "跟随系统", snap.Settings.ThemeMode == domain.ThemeModeSystem, func() {
-						s.dispatch(domain.Action{Kind: domain.ActionSetThemeMode, ThemeMode: domain.ThemeModeSystem})
-					})
+				})
+			})
+			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
+			s.renderSettingRow(c, tok, pal, "row-np-skin", "正在播放皮肤", "通过统一渲染器切换黑胶唱盘、沉浸雾感歌词或极简留白封面（播放页内也可按 F11 全屏）。", func() {
+				mygoui.Row(c.Key("np-skin-group")).Gap(6).Children(func() {
+					for _, sk := range NowPlayingSkinOptions() {
+						opt := sk
+						s.renderChoiceChip(c, tok, pal, mp, "settings-np-skin", "set-skin-"+opt.ID, opt.Label, snap.Settings.NowPlayingSkin == opt.ID, func() {
+							s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingSkin, StringValue: opt.ID})
+						})
+					}
+				})
+			})
+			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
+			s.renderSettingRow(c, tok, pal, "row-cover-ambient", "封面动态取色", "从当前专辑封面提取 4 色低饱和雾感调色板，平滑驱动流体背景并保持文字高对比度。", func() {
+				lbl := "跟随主题"
+				if snap.Settings.DynamicCoverColors {
+					lbl = "动态取色"
+				}
+				next := !snap.Settings.DynamicCoverColors
+				s.renderChoiceChip(c, tok, pal, mp, "", "toggle-cover-ambient", lbl, snap.Settings.DynamicCoverColors, func() {
+					s.dispatch(domain.Action{Kind: domain.ActionSetDynamicCoverColors, BoolValue: next})
 				})
 			})
 			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
@@ -886,6 +993,60 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 					s.renderChoiceChip(c, tok, pal, mp, "close-action", "close-quit", "直接退出", snap.Settings.CloseAction == domain.CloseActionQuit, func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSetCloseAction, CloseAction: domain.CloseActionQuit})
 					})
+				})
+			})
+		})
+
+		s.renderSettingsCard(c, tok, pal, mp, "settings-lyrics-overlay", "桌面悬浮歌词与快捷键", func() {
+			s.renderSettingRow(c, tok, pal, "row-overlay-visible", "独立桌面悬浮歌词", "无边框透明置顶窗口，全局快捷键 Ctrl+Alt+L 可随时切换显隐。", func() {
+				lbl := "已隐藏"
+				if snap.Settings.LyricOverlayVisible {
+					lbl = "已开启"
+				}
+				next := !snap.Settings.LyricOverlayVisible
+				s.renderChoiceChip(c, tok, pal, mp, "", "toggle-overlay-visible", lbl, snap.Settings.LyricOverlayVisible, func() {
+					s.dispatch(domain.Action{Kind: domain.ActionSetLyricOverlayVisible, BoolValue: next})
+				})
+			})
+			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
+			s.renderSettingRow(c, tok, pal, "row-overlay-lock", "点击穿透锁定", "锁定后隐藏控制栏且鼠标完全穿透到底层应用；可通过全局快捷键 Ctrl+Alt+Shift+L 或系统托盘随时解锁。", func() {
+				lbl := "可拖动交互"
+				if snap.Settings.LyricOverlayLocked {
+					lbl = "已锁定穿透"
+				}
+				next := !snap.Settings.LyricOverlayLocked
+				s.renderChoiceChip(c, tok, pal, mp, "", "toggle-overlay-locked", lbl, snap.Settings.LyricOverlayLocked, func() {
+					s.dispatch(domain.Action{Kind: domain.ActionSetLyricOverlayLocked, BoolValue: next})
+				})
+			})
+			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
+			s.renderSettingRow(c, tok, pal, "row-overlay-lines", "悬浮歌词排布", "默认横排双行（有译文显示原句+译文，无译文显示当前句+下一句预告）。", func() {
+				mygoui.Row(c.Key("overlay-lines-group")).Gap(6).Children(func() {
+					s.renderChoiceChip(c, tok, pal, mp, "overlay-lines", "ov-mode-two", "双行（译文/预告）", !snap.Settings.LyricOverlaySingleLine, func() {
+						s.dispatch(domain.Action{Kind: domain.ActionSetLyricOverlaySingleLine, BoolValue: false})
+					})
+					s.renderChoiceChip(c, tok, pal, mp, "overlay-lines", "ov-mode-one", "单行极简", snap.Settings.LyricOverlaySingleLine, func() {
+						s.dispatch(domain.Action{Kind: domain.ActionSetLyricOverlaySingleLine, BoolValue: true})
+					})
+				})
+			})
+			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
+			s.renderSettingRow(c, tok, pal, "row-overlay-fontsize", "悬浮歌词字号", "调整桌面悬浮歌词主行字号（16–44 px），同时也可在未锁定的悬浮窗顶栏微调。", func() {
+				sz := snap.Settings.LyricOverlayFontSize
+				mygoui.Row(c.Key("overlay-fontsize-group")).Gap(6).AlignItems(mygoui.Center).Children(func() {
+					s.renderChoiceChip(c, tok, pal, mp, "", "btn-ov-font-dec", "A−", false, func() {
+						s.dispatch(domain.Action{Kind: domain.ActionSetLyricOverlayFontSize, Index: sz - 2})
+					})
+					mygoui.Textf(c, "%d px", sz).FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textPrimary)).Width(46).TextAlign(mygoui.Center).NoWrap()
+					s.renderChoiceChip(c, tok, pal, mp, "", "btn-ov-font-inc", "A+", false, func() {
+						s.dispatch(domain.Action{Kind: domain.ActionSetLyricOverlayFontSize, Index: sz + 2})
+					})
+				})
+			})
+			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
+			s.renderSettingRow(c, tok, pal, "row-shortcuts-hint", "效率快捷键", "Ctrl+K 命令面板 · F11 全屏 · Ctrl+, 设置 · Ctrl+Alt+L 悬浮歌词 · Ctrl+Alt+Shift+L 锁定/解锁穿透", func() {
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-open-cmd-palette", "打开命令面板", false, func() {
+					s.dispatch(domain.Action{Kind: domain.ActionSetCommandPaletteOpen, BoolValue: true})
 				})
 			})
 		})

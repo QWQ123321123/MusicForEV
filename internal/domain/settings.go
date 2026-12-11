@@ -47,9 +47,11 @@ type AppSettings struct {
 	ReducedMotion          bool                `json:"reduced_motion"`
 	Wallpaper              WallpaperSettings   `json:"wallpaper"`
 	NowPlayingSkin         string              `json:"now_playing_skin"`
+	DynamicCoverColors     bool                `json:"dynamic_cover_colors"`
 	LyricOverlayVisible    bool                `json:"lyric_overlay_visible"`
 	LyricOverlayLocked     bool                `json:"lyric_overlay_locked"`
 	LyricOverlaySingleLine bool                `json:"lyric_overlay_single_line"`
+	LyricOverlayFontSize   int                 `json:"lyric_overlay_font_size"`
 	CrossfadeEnabled       bool                `json:"crossfade_enabled"`
 	CrossfadeSec           float64             `json:"crossfade_sec"`
 	PlaybackSpeed          float64             `json:"playback_speed"`
@@ -71,10 +73,12 @@ func DefaultSettings() AppSettings {
 		FluidInMainWindow:      false,
 		ReducedMotion:          false,
 		Wallpaper:              DefaultWallpaperSettings(),
-		NowPlayingSkin:         "vinyl",
+		NowPlayingSkin:         NowPlayingSkinVinyl,
+		DynamicCoverColors:     true,
 		LyricOverlayVisible:    false,
 		LyricOverlayLocked:     false,
 		LyricOverlaySingleLine: false,
+		LyricOverlayFontSize:   DefaultLyricOverlayFontSize,
 		CrossfadeEnabled:       false,
 		CrossfadeSec:           2.5,
 		PlaybackSpeed:          1.0,
@@ -161,8 +165,18 @@ func (s AppSettings) Normalize() (AppSettings, []string) {
 		out.LocalFolders = dedup
 	}
 	out.Wallpaper = out.Wallpaper.Normalize()
-	if strings.TrimSpace(out.NowPlayingSkin) == "" {
+	switch strings.TrimSpace(out.NowPlayingSkin) {
+	case NowPlayingSkinVinyl, NowPlayingSkinLyricFocus, NowPlayingSkinMinimal:
+		out.NowPlayingSkin = strings.TrimSpace(out.NowPlayingSkin)
+	default:
 		out.NowPlayingSkin = def.NowPlayingSkin
+	}
+	if out.LyricOverlayFontSize == 0 {
+		out.LyricOverlayFontSize = def.LyricOverlayFontSize
+	} else if out.LyricOverlayFontSize < MinLyricOverlayFontSize {
+		out.LyricOverlayFontSize = MinLyricOverlayFontSize
+	} else if out.LyricOverlayFontSize > MaxLyricOverlayFontSize {
+		out.LyricOverlayFontSize = MaxLyricOverlayFontSize
 	}
 	if math.IsNaN(out.CrossfadeSec) || math.IsInf(out.CrossfadeSec, 0) || out.CrossfadeSec < 0 || out.CrossfadeSec > 12 {
 		out.CrossfadeSec = def.CrossfadeSec

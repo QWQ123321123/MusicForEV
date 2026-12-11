@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"musicforev/internal/domain"
+	"musicforev/internal/theme"
 )
 
 // SettingsRepository persists AppSettings asynchronously off the UI thread.
@@ -32,9 +33,14 @@ type Hooks struct {
 	OnResetCacheDir     func()
 	OnCacheMaxBytes     func(maxBytes int64)
 	OnClearAudioCache   func()
-	OnPluginAction      func(action domain.Action)
-	OnMarketAction      func(action domain.Action)
-	OnLibraryAction     func(action domain.Action)
+	OnPluginAction       func(action domain.Action)
+	OnMarketAction       func(action domain.Action)
+	OnLibraryAction      func(action domain.Action)
+	OnFullscreenChanged  func(fullscreen bool)
+	OnLyricOverlaySync   func()
+	OnLyricOffsetChanged func(key domain.TrackKey, offsetMS int64)
+	OnReloadThemes       func()
+	OnOpenThemesDir      func()
 }
 
 // Options wires dependencies and host notification hooks into Controller.
@@ -77,9 +83,14 @@ type Controller struct {
 	smartPlaylists domain.SmartPlaylistsState
 	relink         *domain.RelinkState
 	stats          domain.StatsReport
-	systemDark     bool
-	nowPlayingOpen bool
-	queueOpen      bool
+	systemDark         bool
+	themes             []domain.ThemeOption
+	ambient            domain.AmbientPalette
+	nowPlayingOpen     bool
+	fullscreen         bool
+	queueOpen          bool
+	commandPaletteOpen bool
+	lyricOffsetMS      int64
 	playback         domain.PlaybackSnapshot
 	cacheStats       domain.CacheStats
 	plugins          []domain.PluginInfo
@@ -147,6 +158,7 @@ func New(opts Options) *Controller {
 		pluginOrigins: map[string]domain.PluginOrigin{},
 		search:        domain.SearchState{Kind: domain.CatalogTrack, Page: 1},
 		systemDark:    opts.SystemDark,
+		themes:        theme.BuiltinOptions(),
 		statusNotice:  strings.Join(allWarnings, "；"),
 		repo:          opts.Repo,
 		hooks: Hooks{
@@ -219,12 +231,17 @@ func (c *Controller) Snapshot() domain.Snapshot {
 		}
 	}
 	return domain.Snapshot{
-		Section:          c.section,
-		Settings:         c.settings.Clone(),
-		SystemDark:       c.systemDark,
-		NowPlayingOpen:   c.nowPlayingOpen,
-		QueueOpen:        c.queueOpen,
-		StatusNotice:     c.statusNotice,
+		Section:            c.section,
+		Settings:           c.settings.Clone(),
+		SystemDark:         c.systemDark,
+		Themes:             slices.Clone(c.themes),
+		Ambient:            c.ambient,
+		NowPlayingOpen:     c.nowPlayingOpen,
+		Fullscreen:         c.fullscreen,
+		QueueOpen:          c.queueOpen,
+		CommandPaletteOpen: c.commandPaletteOpen,
+		LyricOffsetMS:      c.lyricOffsetMS,
+		StatusNotice:       c.statusNotice,
 		Storage:          c.storage,
 		Wallpapers:       slices.Clone(c.wallpapers),
 		WallpaperBusy:    c.wallpaperBusy,
@@ -264,9 +281,54 @@ func (c *Controller) SetSystemDark(dark bool) {
 	c.mu.Lock()
 	c.systemDark = dark
 	syncHook := c.hooks.OnAppearanceSync
+	overlayHook := c.hooks.OnLyricOverlaySync
 	c.mu.Unlock()
 	if syncHook != nil {
 		syncHook()
+	}
+	if overlayHook != nil {
+		overlayHook()
+	}
+}
+
+// SetThemes updates the list of built-in and hot-reloaded custom JSON themes shown in UI.
+func (c *Controller) SetThemes(list []domain.ThemeOption) {
+	c.mu.Lock()
+	c.themes = slices.Clone(list)
+	overlayHook := c.hooks.OnLyricOverlaySync
+	c.mu.Unlock()
+	if overlayHook != nil {
+		overlayHook()
+	}
+}
+
+// SetAmbientPalette stores four harmonized cover-extracted fluid backdrop colors for the active track.
+func (c *Controller) SetAmbientPalette(pal domain.AmbientPalette) {
+	c.mu.Lock()
+	c.ambient = pal
+	c.mu.Unlock()
+}
+
+// SetFullscreen synchronizes observed window fullscreen state into snapshots.
+func (c *Controller) SetFullscreen(full bool) {
+	c.mu.Lock()
+	c.fullscreen = full
+	c.mu.Unlock()
+}
+
+// SetLyricOffsetMS updates the active track's per-track lyric timing adjustment (milliseconds).
+func (c *Controller) SetLyricOffsetMS(offsetMS int64) {
+	if offsetMS < domain.MinLyricOffsetMS {
+		offsetMS = domain.MinLyricOffsetMS
+	} else if offsetMS > domain.MaxLyricOffsetMS {
+		offsetMS = domain.MaxLyricOffsetMS
+	}
+	c.mu.Lock()
+	c.lyricOffsetMS = offsetMS
+	overlayHook := c.hooks.OnLyricOverlaySync
+	c.mu.Unlock()
+	if overlayHook != nil {
+		overlayHook()
 	}
 }
 
@@ -633,7 +695,11 @@ func (c *Controller) SetLyrics(doc *domain.LyricDocument, busy bool) {
 	c.mu.Lock()
 	c.currentLyrics = doc.Clone()
 	c.lyricsBusy = busy
+	overlayHook := c.hooks.OnLyricOverlaySync
 	c.mu.Unlock()
+	if overlayHook != nil {
+		overlayHook()
+	}
 }
 
 // ApplyWallpaperImported updates the managed list, binds item.ID to slot, clears busy state, and persists settings.
@@ -746,6 +812,14 @@ func (c *Controller) Dispatch(action domain.Action) {
 		forwardedMarket   domain.Action
 		libraryHook       func(domain.Action)
 		forwardedLibrary  domain.Action
+		fullscreenHook    func(bool)
+		fullscreenVal     bool
+		overlaySyncHook   func()
+		lyricOffsetHook   func(domain.TrackKey, int64)
+		lyricOffsetKey    domain.TrackKey
+		lyricOffsetVal    int64
+		reloadThemesHook  func()
+		openThemesDirHook func()
 	)
 
 	c.mu.Lock()
@@ -754,18 +828,66 @@ func (c *Controller) Dispatch(action domain.Action) {
 		if action.Section.Valid() {
 			c.section = action.Section
 			c.nowPlayingOpen = false
+			c.commandPaletteOpen = false
 			if action.Section == domain.NavStats {
 				forwardedLibrary = domain.Action{Kind: domain.ActionRefreshStats}
 				libraryHook = c.hooks.OnLibraryAction
 			}
 		}
+	case domain.ActionSetThemeID:
+		id := strings.TrimSpace(action.StringValue)
+		if id != "" {
+			nextMode := c.settings.ThemeMode
+			for _, opt := range c.themes {
+				if opt.ID == id {
+					if opt.Variant == string(theme.VariantDark) {
+						nextMode = domain.ThemeModeDark
+					} else if opt.Variant == string(theme.VariantLight) {
+						nextMode = domain.ThemeModeLight
+					}
+					break
+				}
+			}
+			if c.settings.ThemeID != id || c.settings.ThemeMode != nextMode {
+				c.settings.ThemeID = id
+				if c.settings.ThemeMode != nextMode {
+					c.settings.ThemeMode = nextMode
+					themeHook = c.hooks.OnThemeModeChanged
+					newThemeMode = nextMode
+				}
+				shouldSave = true
+				syncMedia = true
+				overlaySyncHook = c.hooks.OnLyricOverlaySync
+			}
+		}
+	case domain.ActionReloadThemes:
+		reloadThemesHook = c.hooks.OnReloadThemes
+	case domain.ActionOpenThemesDir:
+		openThemesDirHook = c.hooks.OnOpenThemesDir
 	case domain.ActionSetThemeMode:
-		if action.ThemeMode.Valid() && c.settings.ThemeMode != action.ThemeMode {
-			c.settings.ThemeMode = action.ThemeMode
-			shouldSave = true
-			syncMedia = true
-			themeHook = c.hooks.OnThemeModeChanged
-			newThemeMode = action.ThemeMode
+		if action.ThemeMode.Valid() {
+			nextThemeID := c.settings.ThemeID
+			switch action.ThemeMode {
+			case domain.ThemeModeLight:
+				if nextThemeID != domain.DefaultThemeID && c.themeVariantLocked(nextThemeID) != string(theme.VariantLight) {
+					nextThemeID = domain.DefaultThemeID
+				}
+			case domain.ThemeModeDark:
+				if nextThemeID != domain.DefaultDarkThemeID && c.themeVariantLocked(nextThemeID) != string(theme.VariantDark) {
+					nextThemeID = domain.DefaultDarkThemeID
+				}
+			case domain.ThemeModeSystem:
+				nextThemeID = domain.DefaultThemeID
+			}
+			if c.settings.ThemeMode != action.ThemeMode || c.settings.ThemeID != nextThemeID {
+				c.settings.ThemeMode = action.ThemeMode
+				c.settings.ThemeID = nextThemeID
+				shouldSave = true
+				syncMedia = true
+				themeHook = c.hooks.OnThemeModeChanged
+				newThemeMode = action.ThemeMode
+				overlaySyncHook = c.hooks.OnLyricOverlaySync
+			}
 		}
 	case domain.ActionSetCloseAction:
 		if action.CloseAction.Valid() && c.settings.CloseAction != action.CloseAction {
@@ -777,12 +899,103 @@ func (c *Controller) Dispatch(action domain.Action) {
 			c.settings.FluidInMainWindow = action.BoolValue
 			shouldSave = true
 		}
+	case domain.ActionSetDynamicCoverColors:
+		if c.settings.DynamicCoverColors != action.BoolValue {
+			c.settings.DynamicCoverColors = action.BoolValue
+			shouldSave = true
+		}
 	case domain.ActionSetReducedMotion:
 		if c.settings.ReducedMotion != action.BoolValue {
 			c.settings.ReducedMotion = action.BoolValue
 			shouldSave = true
 			syncMedia = true
+			overlaySyncHook = c.hooks.OnLyricOverlaySync
 		}
+	case domain.ActionSetNowPlayingSkin:
+		skin := strings.TrimSpace(action.StringValue)
+		if (skin == domain.NowPlayingSkinVinyl || skin == domain.NowPlayingSkinLyricFocus || skin == domain.NowPlayingSkinMinimal) &&
+			c.settings.NowPlayingSkin != skin {
+			c.settings.NowPlayingSkin = skin
+			shouldSave = true
+		}
+	case domain.ActionToggleFullscreen:
+		c.fullscreen = !c.fullscreen
+		fullscreenHook = c.hooks.OnFullscreenChanged
+		fullscreenVal = c.fullscreen
+	case domain.ActionSetFullscreen:
+		if c.fullscreen != action.BoolValue {
+			c.fullscreen = action.BoolValue
+			fullscreenHook = c.hooks.OnFullscreenChanged
+			fullscreenVal = c.fullscreen
+		}
+	case domain.ActionSetLyricOverlayVisible:
+		if c.settings.LyricOverlayVisible != action.BoolValue {
+			c.settings.LyricOverlayVisible = action.BoolValue
+			shouldSave = true
+			overlaySyncHook = c.hooks.OnLyricOverlaySync
+		}
+	case domain.ActionToggleLyricOverlay:
+		c.settings.LyricOverlayVisible = !c.settings.LyricOverlayVisible
+		shouldSave = true
+		overlaySyncHook = c.hooks.OnLyricOverlaySync
+	case domain.ActionSetLyricOverlayLocked:
+		if c.settings.LyricOverlayLocked != action.BoolValue {
+			c.settings.LyricOverlayLocked = action.BoolValue
+			shouldSave = true
+			overlaySyncHook = c.hooks.OnLyricOverlaySync
+		}
+	case domain.ActionToggleLyricOverlayLocked:
+		c.settings.LyricOverlayLocked = !c.settings.LyricOverlayLocked
+		shouldSave = true
+		overlaySyncHook = c.hooks.OnLyricOverlaySync
+	case domain.ActionSetLyricOverlaySingleLine:
+		if c.settings.LyricOverlaySingleLine != action.BoolValue {
+			c.settings.LyricOverlaySingleLine = action.BoolValue
+			shouldSave = true
+			overlaySyncHook = c.hooks.OnLyricOverlaySync
+		}
+	case domain.ActionSetLyricOverlayFontSize:
+		sz := action.Index
+		if sz < domain.MinLyricOverlayFontSize {
+			sz = domain.MinLyricOverlayFontSize
+		} else if sz > domain.MaxLyricOverlayFontSize {
+			sz = domain.MaxLyricOverlayFontSize
+		}
+		if c.settings.LyricOverlayFontSize != sz {
+			c.settings.LyricOverlayFontSize = sz
+			shouldSave = true
+			overlaySyncHook = c.hooks.OnLyricOverlaySync
+		}
+	case domain.ActionAdjustLyricOffset:
+		next := c.lyricOffsetMS + action.Int64Value
+		if next < domain.MinLyricOffsetMS {
+			next = domain.MinLyricOffsetMS
+		} else if next > domain.MaxLyricOffsetMS {
+			next = domain.MaxLyricOffsetMS
+		}
+		if next != c.lyricOffsetMS {
+			c.lyricOffsetMS = next
+			if c.playback.Current != nil {
+				lyricOffsetHook = c.hooks.OnLyricOffsetChanged
+				lyricOffsetKey = c.playback.Current.Key
+				lyricOffsetVal = next
+			}
+			overlaySyncHook = c.hooks.OnLyricOverlaySync
+		}
+	case domain.ActionResetLyricOffset:
+		if c.lyricOffsetMS != 0 {
+			c.lyricOffsetMS = 0
+			if c.playback.Current != nil {
+				lyricOffsetHook = c.hooks.OnLyricOffsetChanged
+				lyricOffsetKey = c.playback.Current.Key
+				lyricOffsetVal = 0
+			}
+			overlaySyncHook = c.hooks.OnLyricOverlaySync
+		}
+	case domain.ActionSetCommandPaletteOpen:
+		c.commandPaletteOpen = action.BoolValue
+	case domain.ActionToggleCommandPalette:
+		c.commandPaletteOpen = !c.commandPaletteOpen
 	case domain.ActionPickWallpaper:
 		if action.WallpaperSlot.Valid() && !c.wallpaperBusy {
 			pickHook = c.hooks.OnPickWallpaper
@@ -1215,6 +1428,33 @@ func (c *Controller) Dispatch(action domain.Action) {
 	if libraryHook != nil {
 		libraryHook(forwardedLibrary)
 	}
+	if fullscreenHook != nil {
+		fullscreenHook(fullscreenVal)
+	}
+	if overlaySyncHook != nil {
+		overlaySyncHook()
+	}
+	if lyricOffsetHook != nil {
+		lyricOffsetHook(lyricOffsetKey, lyricOffsetVal)
+	}
+	if reloadThemesHook != nil {
+		reloadThemesHook()
+	}
+	if openThemesDirHook != nil {
+		openThemesDirHook()
+	}
+}
+
+func (c *Controller) themeVariantLocked(themeID string) string {
+	for _, opt := range c.themes {
+		if opt.ID == themeID {
+			return opt.Variant
+		}
+	}
+	if themeID == domain.DefaultDarkThemeID || themeID == domain.WarmVinylThemeID {
+		return string(theme.VariantDark)
+	}
+	return string(theme.VariantLight)
 }
 
 func (c *Controller) resolvedLyricsOrderLocked() []string {

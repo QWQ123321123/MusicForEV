@@ -17,6 +17,47 @@ const (
 	npTabTuning = "tuning"
 )
 
+// NowPlayingSkinRenderer defines the pluggable rendering contract for Now Playing overlay skins.
+type NowPlayingSkinRenderer interface {
+	ID() string
+	Label() string
+	Render(s *Shell, c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, st nowPlayingStageState)
+}
+
+type nowPlayingStageState struct {
+	hasTrack  bool
+	isPlaying bool
+	trackKey  domain.TrackKey
+	title     string
+	subtitle  string
+	coverImg  mygoui.ImageSource
+	activeTab string
+}
+
+var nowPlayingSkins = []NowPlayingSkinRenderer{
+	vinylSkinRenderer{},
+	lyricFocusSkinRenderer{},
+	minimalSkinRenderer{},
+}
+
+func resolveNowPlayingSkin(id string) NowPlayingSkinRenderer {
+	for _, r := range nowPlayingSkins {
+		if r.ID() == id {
+			return r
+		}
+	}
+	return nowPlayingSkins[0]
+}
+
+// NowPlayingSkinOptions returns registered skin ID/label pairs for Settings and Command Palette.
+func NowPlayingSkinOptions() []struct{ ID, Label string } {
+	out := make([]struct{ ID, Label string }, len(nowPlayingSkins))
+	for i, r := range nowPlayingSkins {
+		out[i] = struct{ ID, Label string }{ID: r.ID(), Label: r.Label()}
+	}
+	return out
+}
+
 func (s *Shell) advanceVinylRotation(trackKey domain.TrackKey, playing, reduced bool) {
 	if trackKey != s.vinylTrackKey {
 		s.vinylTrackKey = trackKey
@@ -50,6 +91,21 @@ func (s *Shell) activeNowPlayingTab() string {
 	}
 }
 
+func effectiveLyricPosMS(pb domain.PlaybackSnapshot, offsetMS int64) int64 {
+	pos := pb.PositionMS + offsetMS
+	if pos < 0 {
+		return 0
+	}
+	return pos
+}
+
+func formatLyricOffset(ms int64) string {
+	if ms == 0 {
+		return "0.00 s"
+	}
+	return fmt.Sprintf("%+.2f s", float64(ms)/1000.0)
+}
+
 func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	pb := snap.Playback
 	bar := c.TitleBar()
@@ -67,150 +123,490 @@ func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, pal
 		subtitle = trackArtistAlbum(*pb.Current)
 		coverImg = s.coverImage(pb.Current.CoverRef)
 	}
-	s.advanceVinylRotation(curKey, isPlaying, mp.reduced)
+
+	skin := resolveNowPlayingSkin(snap.Settings.NowPlayingSkin)
+	if skin.ID() == domain.NowPlayingSkinVinyl {
+		s.advanceVinylRotation(curKey, isPlaying, mp.reduced)
+	} else {
+		s.vinylLastFrame = time.Time{}
+	}
 
 	overlayBg := tok.Colors.OverlayBg
 	syncedOverlay := pal.hasWallpaper && snap.Settings.Wallpaper.ApplyToNowPlaying
+	fluidAlpha := float32(1.0)
 	if syncedOverlay {
-		overlayAlpha := min(max(float32(snap.Settings.Wallpaper.ScrimOpacity)+0.38, 0.62), 0.90)
+		overlayAlpha := min(max(float32(snap.Settings.Wallpaper.ScrimOpacity)+0.34, 0.56), 0.86)
 		overlayBg = tok.Colors.OverlayBg.WithAlpha(overlayAlpha)
+		fluidAlpha = 0.56
 	}
 	dismiss := func() {
 		s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: false})
 	}
 	activeTab := s.activeNowPlayingTab()
+	stageState := nowPlayingStageState{
+		hasTrack:  hasTrack,
+		isPlaying: isPlaying,
+		trackKey:  curKey,
+		title:     title,
+		subtitle:  subtitle,
+		coverImg:  coverImg,
+		activeTab: activeTab,
+	}
 
-	mygoui.Column(c.Key("now-playing-overlay")).
+	mygoui.Box(c.Key("now-playing-overlay")).
 		Absolute().
 		Top(0).
 		Right(0).
 		Bottom(0).
 		Left(0).
 		ZIndex(20).
+		Clip().
 		Background(toColor(overlayBg)).
 		Transition(mp.overlay).
-		AlignItems(mygoui.Stretch).
 		Children(func() {
-			// Top bar: left pill tabs (歌词 / 待播清单 / 音效与复读), centered minimal down-chevron collapse, right gothic mark.
-			mygoui.Row(c.Key("np-header")).
-				Shrink(0).
-				FillWidth().
-				Padding(topPad, max(bar.Right+24, 32), 10, 32).
-				AlignItems(mygoui.Center).
-				DragWindow().
-				Children(func() {
-					mygoui.Row(c.Key("np-header-left")).Grow(1).MinWidth(0).Gap(6).AlignItems(mygoui.Center).Children(func() {
-						tabs := []struct {
-							id    string
-							label string
-						}{
-							{npTabLyrics, "歌词"},
-							{npTabQueue, "待播清单"},
-							{npTabTuning, "音效与复读"},
-						}
-						for _, t := range tabs {
-							item := t
-							s.renderChoiceChip(c, tok, pal, mp, "np-tab", "np-tab-"+item.id, item.label, activeTab == item.id, func() {
-								s.nowPlayingTab = item.id
-							})
-						}
-					})
+			s.renderFluidBackdrop(c, "np-fluid-bg", tok, mp, snap, 0, fluidAlpha)
 
-					mygoui.Column(c.Key("np-header-center")).Shrink(0).Gap(2).AlignItems(mygoui.Center).Children(func() {
-						grabber := mygoui.Box(c.Key("np-grabber")).
-							Width(64).
-							Height(10).
-							Cursor(mygoui.CursorPointer).
-							Role(mygoui.RoleButton).
-							Label("下拉收起正在播放").
-							Focusable().
-							Center()
-						grabHovered := grabber.Hovered()
-						grabPressed := grabber.Pressed()
-						grabColor := pal.borderStrong
-						if grabHovered || grabPressed {
-							grabColor = pal.accent
-						}
-						grabber.OnClick(dismiss)
-						applyButtonPose(grabber, mp, grabHovered, grabPressed, mygoui.Pose{Scale: 1.06}, mygoui.Pose{Y: 2, Scale: 0.94})
-						grabber.Children(func() {
-							mygoui.Box(c.Key("np-grabber-pill")).
-								Width(40).
-								Height(3).
-								Radius(tok.Metrics.RadiusPill).
-								IgnoreInput(true).
-								Background(toColor(grabColor)).
-								Transition(mp.hoverColors)
-						})
-
-						closeBtn := mygoui.Box(c.Key("close-now-playing")).
-							Bind(&s.closeOverlayHandle).
-							Width(44).
-							Height(30).
-							Radius(tok.Metrics.RadiusPill).
-							Cursor(mygoui.CursorPointer).
-							Role(mygoui.RoleButton).
-							Label("收起正在播放").
-							Focusable().
-							Center()
-						closeHovered := closeBtn.Hovered()
-						closePressed := closeBtn.Pressed()
-						closeBg := mygoui.Transparent
-						closeFg := pal.textMuted
-						if closePressed {
-							closeBg = toColor(pal.surfaceActive)
-							closeFg = pal.textPrimary
-						} else if closeHovered {
-							closeBg = toColor(pal.surfaceHover)
-							closeFg = pal.textPrimary
-						}
-						closeBtn.Background(closeBg).Transition(mp.hoverColors).OnClick(dismiss)
-						applyButtonPose(closeBtn, mp, closeHovered, closePressed, mygoui.Pose{Y: 1.5, Scale: 1.06}, mygoui.Pose{Y: 3, Scale: 0.92})
-						closeBtn.Children(func() {
-							mygoui.Icon(c, iconChevronDown).Width(18).Height(18).TextColor(toColor(closeFg))
-						})
-					})
-
-					mygoui.Row(c.Key("np-header-right")).Grow(1).MinWidth(0).Justify(mygoui.End).AlignItems(mygoui.Center).Children(func() {
-						mygoui.Text(c, "Now Playing").
-							Font(tok.Fonts.Display).
-							FontSize(17).
-							FontWeight(400).
-							LetterSpacing(0.5).
-							NoWrap().
-							TextColor(toColor(pal.textMuted))
-					})
-				})
-
-			// Two-column immersive stage (spinning vinyl + player controls left, synced scrolling lyrics / queue / tuning right).
-			mygoui.Row(c.Key("np-stage")).
-				Grow(1).
-				MinHeight(0).
-				FillWidth().
-				Padding(12, 48, 36, 48).
-				Gap(48).
+			mygoui.Column(c.Key("np-foreground")).
+				Absolute().
+				Fill().
+				ZIndex(1).
 				AlignItems(mygoui.Stretch).
 				Children(func() {
-					s.renderNowPlayingLeftColumn(c, tok, pal, mp, snap, hasTrack, isPlaying, title, subtitle, coverImg)
-					mygoui.Column(c.Key("np-right-stage")).
-						Grow(1).
-						Shrink(1).
-						MinWidth(0).
-						FillHeight().
-						AlignItems(mygoui.Stretch).
+					// Top bar: left view tabs, centered minimal down-chevron collapse, right skin switcher + overlay/fullscreen toggles.
+					mygoui.Row(c.Key("np-header")).
+						Shrink(0).
+						FillWidth().
+						Padding(topPad, max(bar.Right+24, 32), 10, 32).
+						AlignItems(mygoui.Center).
+						DragWindow().
 						Children(func() {
-							switch activeTab {
-							case npTabQueue:
-								s.renderNowPlayingQueuePanel(c, tok, pal, mp, pb)
-							case npTabTuning:
-								s.renderNowPlayingTuningPanel(c, tok, pal, mp, snap, hasTrack)
-							default:
-								s.renderNowPlayingLyricsPanel(c, tok, pal, mp, snap, curKey, hasTrack)
-							}
+							mygoui.Row(c.Key("np-header-left")).Grow(1).MinWidth(0).Gap(6).AlignItems(mygoui.Center).Children(func() {
+								tabs := []struct {
+									id    string
+									label string
+								}{
+									{npTabLyrics, "歌词"},
+									{npTabQueue, "待播清单"},
+									{npTabTuning, "音效与复读"},
+								}
+								for _, t := range tabs {
+									item := t
+									s.renderChoiceChip(c, tok, pal, mp, "np-tab", "np-tab-"+item.id, item.label, activeTab == item.id, func() {
+										s.nowPlayingTab = item.id
+									})
+								}
+							})
+
+							mygoui.Column(c.Key("np-header-center")).Shrink(0).Gap(2).AlignItems(mygoui.Center).Children(func() {
+								grabber := mygoui.Box(c.Key("np-grabber")).
+									Width(64).
+									Height(10).
+									Cursor(mygoui.CursorPointer).
+									Role(mygoui.RoleButton).
+									Label("下拉收起正在播放").
+									Focusable().
+									Center()
+								grabHovered := grabber.Hovered()
+								grabPressed := grabber.Pressed()
+								grabColor := pal.borderStrong
+								if grabHovered || grabPressed {
+									grabColor = pal.accent
+								}
+								grabber.OnClick(dismiss)
+								applyButtonPose(grabber, mp, grabHovered, grabPressed, mygoui.Pose{Scale: 1.06}, mygoui.Pose{Y: 2, Scale: 0.94})
+								grabber.Children(func() {
+									mygoui.Box(c.Key("np-grabber-pill")).
+										Width(40).
+										Height(3).
+										Radius(tok.Metrics.RadiusPill).
+										IgnoreInput(true).
+										Background(toColor(grabColor)).
+										Transition(mp.hoverColors)
+								})
+
+								closeBtn := mygoui.Box(c.Key("close-now-playing")).
+									Bind(&s.closeOverlayHandle).
+									Width(44).
+									Height(30).
+									Radius(tok.Metrics.RadiusPill).
+									Cursor(mygoui.CursorPointer).
+									Role(mygoui.RoleButton).
+									Label("收起正在播放").
+									Focusable().
+									Center()
+								closeHovered := closeBtn.Hovered()
+								closePressed := closeBtn.Pressed()
+								closeBg := mygoui.Transparent
+								closeFg := pal.textMuted
+								if closePressed {
+									closeBg = toColor(pal.surfaceActive)
+									closeFg = pal.textPrimary
+								} else if closeHovered {
+									closeBg = toColor(pal.surfaceHover)
+									closeFg = pal.textPrimary
+								}
+								closeBtn.Background(closeBg).Transition(mp.hoverColors).OnClick(dismiss)
+								applyButtonPose(closeBtn, mp, closeHovered, closePressed, mygoui.Pose{Y: 1.5, Scale: 1.06}, mygoui.Pose{Y: 3, Scale: 0.92})
+								closeBtn.Children(func() {
+									mygoui.Icon(c, iconChevronDown).Width(18).Height(18).TextColor(toColor(closeFg))
+								})
+							})
+
+							mygoui.Row(c.Key("np-header-right")).Grow(1).MinWidth(0).Gap(6).Justify(mygoui.End).AlignItems(mygoui.Center).Children(func() {
+								mygoui.Text(c, "Now Playing").
+									Font(tok.Fonts.Display).
+									FontSize(15).
+									FontWeight(400).
+									LetterSpacing(0.4).
+									NoWrap().
+									TextColor(toColor(pal.textMuted))
+								for _, candidate := range nowPlayingSkins {
+									cand := candidate
+									s.renderChoiceChip(c, tok, pal, mp, "np-skin", "np-skin-"+cand.ID(), cand.Label(), skin.ID() == cand.ID(), func() {
+										s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingSkin, StringValue: cand.ID()})
+									})
+								}
+								s.renderSVGIconButton(c, tok, pal, mp, "np-btn-float-lyrics", iconFloatLyrics, "切换桌面悬浮歌词", 30, 15, snap.Settings.LyricOverlayVisible, func() {
+									s.dispatch(domain.Action{Kind: domain.ActionToggleLyricOverlay})
+								})
+								fsIcon := iconMaximize
+								fsLabel := "全屏播放页 (F11)"
+								if snap.Fullscreen {
+									fsIcon = iconMinimize
+									fsLabel = "退出全屏 (F11)"
+								}
+								s.renderSVGIconButton(c, tok, pal, mp, "np-btn-fullscreen", fsIcon, fsLabel, 30, 15, snap.Fullscreen, func() {
+									s.dispatch(domain.Action{Kind: domain.ActionToggleFullscreen})
+								})
+							})
+						})
+
+					// Active skin body via unified NowPlayingSkinRenderer interface.
+					mygoui.Box(c.Key("np-skin-stage-" + skin.ID())).
+						Grow(1).
+						MinHeight(0).
+						FillWidth().
+						Transition(mp.overlay).
+						Children(func() {
+							skin.Render(s, c, tok, pal, mp, snap, stageState)
 						})
 				})
 		})
 }
+
+// ---------------------------------------------------------------------------
+// Skin 1: Vinyl (spinning platter + damped tonearm + synced lyrics / queue / tuning)
+// ---------------------------------------------------------------------------
+
+type vinylSkinRenderer struct{}
+
+func (vinylSkinRenderer) ID() string    { return domain.NowPlayingSkinVinyl }
+func (vinylSkinRenderer) Label() string { return "黑胶" }
+
+func (vinylSkinRenderer) Render(s *Shell, c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, st nowPlayingStageState) {
+	pb := snap.Playback
+	mygoui.Row(c.Key("np-stage")).
+		Fill().
+		Padding(12, 48, 36, 48).
+		Gap(48).
+		AlignItems(mygoui.Stretch).
+		Children(func() {
+			s.renderNowPlayingLeftColumn(c, tok, pal, mp, snap, st.hasTrack, st.isPlaying, st.title, st.subtitle, st.coverImg)
+			mygoui.Column(c.Key("np-right-stage")).
+				Grow(1).
+				Shrink(1).
+				MinWidth(0).
+				FillHeight().
+				AlignItems(mygoui.Stretch).
+				Children(func() {
+					switch st.activeTab {
+					case npTabQueue:
+						s.renderNowPlayingQueuePanel(c, tok, pal, mp, pb)
+					case npTabTuning:
+						s.renderNowPlayingTuningPanel(c, tok, pal, mp, snap, st.hasTrack)
+					default:
+						s.renderNowPlayingLyricsPanel(c, tok, pal, mp, snap, st.trackKey, st.hasTrack, false)
+					}
+				})
+		})
+}
+
+// ---------------------------------------------------------------------------
+// Skin 2: Lyric Focus (misty fluid backdrop + centered large-type lyrics + sleek bottom bar)
+// ---------------------------------------------------------------------------
+
+type lyricFocusSkinRenderer struct{}
+
+func (lyricFocusSkinRenderer) ID() string    { return domain.NowPlayingSkinLyricFocus }
+func (lyricFocusSkinRenderer) Label() string { return "沉浸歌词" }
+
+func (lyricFocusSkinRenderer) Render(s *Shell, c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, st nowPlayingStageState) {
+	pb := snap.Playback
+	um := domain.TrackUserSummary{}
+	if st.hasTrack {
+		um = snap.TrackMeta[pb.Current.Key]
+	}
+
+	mygoui.Column(c.Key("np-lyric-focus-stage")).
+		Fill().
+		Padding(4, 56, 26, 56).
+		Gap(14).
+		AlignItems(mygoui.Center).
+		Children(func() {
+			// Quiet centered track eyebrow above lyrics.
+			mygoui.Column(c.Key("np-lf-eyebrow")).Shrink(0).MaxWidth(720).FillWidth().AlignItems(mygoui.Center).Gap(3).Children(func() {
+				mygoui.Text(c, st.title).
+					FillWidth().
+					SingleLine().
+					TextAlign(mygoui.Center).
+					FontSize(17).
+					FontWeight(600).
+					TextColor(toColor(pal.textPrimary))
+				mygoui.Text(c, st.subtitle).
+					FillWidth().
+					SingleLine().
+					TextAlign(mygoui.Center).
+					FontSize(tok.Metrics.FontXS).
+					TextColor(toColor(pal.textMuted))
+			})
+
+			// Center stage: large centered lyrics (or queue/tuning card if chosen).
+			mygoui.Column(c.Key("np-lf-center")).
+				Grow(1).
+				MinHeight(0).
+				MaxWidth(780).
+				FillWidth().
+				AlignItems(mygoui.Stretch).
+				Children(func() {
+					switch st.activeTab {
+					case npTabQueue:
+						s.renderNowPlayingQueuePanel(c, tok, pal, mp, pb)
+					case npTabTuning:
+						s.renderNowPlayingTuningPanel(c, tok, pal, mp, snap, st.hasTrack)
+					default:
+						s.renderNowPlayingLyricsPanel(c, tok, pal, mp, snap, st.trackKey, st.hasTrack, true)
+					}
+				})
+
+			// Restrained bottom control strip floating over the fluid mist.
+			mygoui.Column(c.Key("np-lf-dock")).
+				Shrink(0).
+				MaxWidth(680).
+				FillWidth().
+				Padding(12, 18, 12, 18).
+				Gap(8).
+				Radius(tok.Metrics.RadiusLG).
+				Background(toColor(tok.Colors.OverlayCardBg.WithAlpha(0.72))).
+				Border(1, toColor(pal.border)).
+				Children(func() {
+					s.renderProgressBar(c, pal, mp, &s.npProgressHandle, "np-progress", "播放页进度", pb, 14, 3, false, true)
+					mygoui.Row(c.Key("np-lf-dock-row")).FillWidth().Gap(14).AlignItems(mygoui.Center).Children(func() {
+						// Small cover + elapsed time.
+						mygoui.Row(c.Key("np-lf-dock-left")).Grow(1).MinWidth(0).Gap(10).AlignItems(mygoui.Center).Children(func() {
+							art := mygoui.Box(c.Key("np-lf-art")).Width(36).Height(36).Radius(6).Clip().Background(toColor(pal.artworkBg)).Center()
+							art.Children(func() {
+								if st.coverImg != nil {
+									mygoui.Image(c, st.coverImg).Fill().Fit(mygoui.Cover)
+								} else {
+									mygoui.Icon(c, iconMusic).Width(15).Height(15).TextColor(toColor(pal.textMuted))
+								}
+							})
+							mygoui.Textf(c, "%s / %s", formatCompactDurationMS(pb.PositionMS), formatCompactDurationMS(pb.DurationMS)).
+								FontSize(11.5).
+								TextColor(toColor(pal.textMuted)).
+								NoWrap()
+						})
+
+						// Center transport buttons.
+						s.renderTransportControls(c, tok, pal, mp, "np", "播放页", pb, 40)
+
+						// Right: heart + subtle lyric offset readout.
+						mygoui.Row(c.Key("np-lf-dock-right")).Grow(1).MinWidth(0).Gap(6).Justify(mygoui.End).AlignItems(mygoui.Center).Children(func() {
+							if st.hasTrack {
+								s.renderGhostButton(c, tok, pal, mp, "np-lf-off-dec", "-0.25s", "歌词提前 0.25 秒", func() {
+									s.dispatch(domain.Action{Kind: domain.ActionAdjustLyricOffset, Int64Value: -250})
+								})
+								if snap.LyricOffsetMS != 0 {
+									s.renderGhostButton(c, tok, pal, mp, "np-lf-off-reset", formatLyricOffset(snap.LyricOffsetMS), "重置歌词偏移", func() {
+										s.dispatch(domain.Action{Kind: domain.ActionResetLyricOffset})
+									})
+								}
+								s.renderGhostButton(c, tok, pal, mp, "np-lf-off-inc", "+0.25s", "歌词延后 0.25 秒", func() {
+									s.dispatch(domain.Action{Kind: domain.ActionAdjustLyricOffset, Int64Value: 250})
+								})
+								heartIcon := iconHeart
+								if um.Liked {
+									heartIcon = iconHeartFilled
+								}
+								trCopy := *pb.Current
+								s.renderSVGIconButton(c, tok, pal, mp, "np-like-btn", heartIcon, "切换红心 "+st.title, 32, 16, um.Liked, func() {
+									s.dispatch(domain.Action{Kind: domain.ActionSetTrackLiked, Track: &trCopy, BoolValue: !um.Liked})
+								})
+							}
+						})
+					})
+				})
+		})
+}
+
+// ---------------------------------------------------------------------------
+// Skin 3: Minimal (high-whitespace Japanese editorial square cover + quiet single-line lyric)
+// ---------------------------------------------------------------------------
+
+type minimalSkinRenderer struct{}
+
+func (minimalSkinRenderer) ID() string    { return domain.NowPlayingSkinMinimal }
+func (minimalSkinRenderer) Label() string { return "极简" }
+
+func (minimalSkinRenderer) Render(s *Shell, c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, st nowPlayingStageState) {
+	pb := snap.Playback
+	um := domain.TrackUserSummary{}
+	if st.hasTrack {
+		um = snap.TrackMeta[pb.Current.Key]
+	}
+
+	if st.activeTab == npTabQueue || st.activeTab == npTabTuning {
+		mygoui.Column(c.Key("np-min-alt-wrap")).Fill().Padding(16, 48, 36, 48).AlignItems(mygoui.Center).Children(func() {
+			mygoui.Column(c.Key("np-min-alt-inner")).Grow(1).MinHeight(0).MaxWidth(640).FillWidth().AlignItems(mygoui.Stretch).Children(func() {
+				if st.activeTab == npTabQueue {
+					s.renderNowPlayingQueuePanel(c, tok, pal, mp, pb)
+				} else {
+					s.renderNowPlayingTuningPanel(c, tok, pal, mp, snap, st.hasTrack)
+				}
+			})
+		})
+		return
+	}
+
+	shadowCol := theme.Color{R: 18, G: 16, B: 13, A: 0.16}
+	if tok.IsDark() {
+		shadowCol = theme.Color{R: 0, G: 0, B: 0, A: 0.44}
+	}
+
+	activeLine, activeTrans := currentLyricSnippet(snap.CurrentLyrics, effectiveLyricPosMS(pb, snap.LyricOffsetMS))
+
+	mygoui.Column(c.Key("np-minimal-stage")).
+		Fill().
+		Padding(12, 48, 42, 48).
+		Justify(mygoui.Center).
+		AlignItems(mygoui.Center).
+		Gap(26).
+		Children(func() {
+			// Crisp editorial square album artwork.
+			mygoui.Box(c.Key("np-minimal-cover")).
+				Width(264).
+				Height(264).
+				Radius(16).
+				Clip().
+				Background(toColor(pal.artworkBg)).
+				Border(1, toColor(pal.border)).
+				Shadow(0, 18, 42, 0, toColor(shadowCol)).
+				Center().
+				Children(func() {
+					if st.coverImg != nil {
+						mygoui.Image(c, st.coverImg).Fill().Fit(mygoui.Cover)
+					} else {
+						mygoui.Icon(c, iconDisc).Width(56).Height(56).TextColor(toColor(pal.textMuted.WithAlpha(0.55)))
+					}
+				})
+
+			// Clean centered title, artist, and quiet single-line active lyric.
+			mygoui.Column(c.Key("np-minimal-meta")).MaxWidth(520).FillWidth().AlignItems(mygoui.Center).Gap(6).Children(func() {
+				mygoui.Row(c.Key("np-minimal-title-row")).Gap(8).AlignItems(mygoui.Center).Justify(mygoui.Center).Children(func() {
+					mygoui.Text(c, st.title).
+						SingleLine().
+						FontSize(22).
+						FontWeight(600).
+						TextColor(toColor(pal.textPrimary))
+					if st.hasTrack {
+						heartIcon := iconHeart
+						if um.Liked {
+							heartIcon = iconHeartFilled
+						}
+						trCopy := *pb.Current
+						s.renderSVGIconButton(c, tok, pal, mp, "np-like-btn", heartIcon, "切换红心 "+st.title, 30, 16, um.Liked, func() {
+							s.dispatch(domain.Action{Kind: domain.ActionSetTrackLiked, Track: &trCopy, BoolValue: !um.Liked})
+						})
+					}
+				})
+				mygoui.Text(c, st.subtitle).
+					FillWidth().
+					SingleLine().
+					TextAlign(mygoui.Center).
+					FontSize(tok.Metrics.FontSM).
+					TextColor(toColor(pal.textMuted))
+
+				if activeLine != "" {
+					lyricBtn := mygoui.Column(c.Key("np-minimal-lyric-peek")).
+						Margin(8, 0, 0, 0).
+						Padding(6, 14, 6, 14).
+						Radius(tok.Metrics.RadiusSM).
+						AlignItems(mygoui.Center).
+						Gap(2).
+						Cursor(mygoui.CursorPointer).
+						Role(mygoui.RoleButton).
+						Label("切换到沉浸歌词皮肤").
+						Focusable()
+					if lyricBtn.Hovered() {
+						lyricBtn.Background(toColor(pal.surfaceHover))
+					}
+					lyricBtn.OnClick(func() {
+						s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingSkin, StringValue: domain.NowPlayingSkinLyricFocus})
+					})
+					lyricBtn.Children(func() {
+						mygoui.Text(c, activeLine).
+							FillWidth().
+							SingleLine().
+							TextAlign(mygoui.Center).
+							FontSize(15).
+							FontWeight(500).
+							TextColor(toColor(pal.textSecondary))
+						if activeTrans != "" {
+							mygoui.Text(c, activeTrans).
+								FillWidth().
+								SingleLine().
+								TextAlign(mygoui.Center).
+								FontSize(12.5).
+								TextColor(toColor(pal.textMuted))
+						}
+					})
+				}
+			})
+
+			// Hairline progress bar + centered transport controls.
+			mygoui.Column(c.Key("np-minimal-controls")).MaxWidth(420).FillWidth().Gap(12).AlignItems(mygoui.Stretch).Children(func() {
+				mygoui.Column(c.Key("np-minimal-progress")).FillWidth().Gap(4).Children(func() {
+					s.renderProgressBar(c, pal, mp, &s.npProgressHandle, "np-progress", "播放页进度", pb, 14, 3, false, true)
+					mygoui.Row(c.Key("np-minimal-times")).FillWidth().Children(func() {
+						mygoui.Text(c, formatCompactDurationMS(pb.PositionMS)).FontSize(11.5).TextColor(toColor(pal.textMuted)).NoWrap()
+						mygoui.Spacer(c)
+						mygoui.Text(c, formatCompactDurationMS(pb.DurationMS)).FontSize(11.5).TextColor(toColor(pal.textMuted)).NoWrap()
+					})
+				})
+				mygoui.Row(c.Key("np-minimal-transport")).FillWidth().Justify(mygoui.Center).Children(func() {
+					s.renderTransportControls(c, tok, pal, mp, "np", "播放页", pb, 44)
+				})
+			})
+		})
+}
+
+func currentLyricSnippet(doc *domain.LyricDocument, posMS int64) (line, trans string) {
+	if doc == nil || len(doc.Lines) == 0 {
+		return "", ""
+	}
+	idx := doc.ActiveLineIndex(posMS)
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(doc.Lines) {
+		idx = len(doc.Lines) - 1
+	}
+	return strings.TrimSpace(doc.Lines[idx].Text), strings.TrimSpace(doc.Lines[idx].Translation)
+}
+
+// ---------------------------------------------------------------------------
+// Shared Now Playing sub-components
+// ---------------------------------------------------------------------------
 
 func (s *Shell) renderNowPlayingLeftColumn(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, hasTrack, isPlaying bool, title, subtitle string, coverImg mygoui.ImageSource) {
 	pb := snap.Playback
@@ -290,7 +686,7 @@ func (s *Shell) renderNowPlayingLeftColumn(c *mygoui.Context, tok theme.Tokens, 
 					s.renderTransportControls(c, tok, pal, mp, "np", "播放页", pb, 44)
 				})
 
-				// Compact volume control directly beneath transport (matching Image 4).
+				// Compact volume control directly beneath transport.
 				mygoui.Row(c.Key("np-volume-row")).FillWidth().Gap(10).AlignItems(mygoui.Center).Padding(2, 16, 0, 16).Children(func() {
 					volIcon := iconVolume
 					volKey := "on"
@@ -443,7 +839,7 @@ func (s *Shell) renderSpinningVinylPlatter(c *mygoui.Context, tok theme.Tokens, 
 		})
 }
 
-func (s *Shell) renderNowPlayingLyricsPanel(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, trackKey domain.TrackKey, hasTrack bool) {
+func (s *Shell) renderNowPlayingLyricsPanel(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, trackKey domain.TrackKey, hasTrack, centered bool) {
 	pb := snap.Playback
 	if snap.LyricsBusy {
 		mygoui.Column(c.Key("np-lyrics-loading")).Fill().Center().Gap(10).Children(func() {
@@ -480,7 +876,8 @@ func (s *Shell) renderNowPlayingLyricsPanel(c *mygoui.Context, tok theme.Tokens,
 		return
 	}
 
-	activeIdx := doc.ActiveLineIndex(pb.PositionMS)
+	effPosMS := effectiveLyricPosMS(pb, snap.LyricOffsetMS)
+	activeIdx := doc.ActiveLineIndex(effPosMS)
 	if activeIdx < 0 {
 		activeIdx = 0
 	}
@@ -498,11 +895,20 @@ func (s *Shell) renderNowPlayingLyricsPanel(c *mygoui.Context, tok theme.Tokens,
 	inactiveTransCol := toColor(pal.textPrimary.WithAlpha(0.26))
 	isTimed := doc.Format != domain.LyricFormatPlain
 
+	activeSize := float32(25)
+	inactiveSize := float32(21)
+	gap := float32(18)
+	if centered {
+		activeSize = 30
+		inactiveSize = 23
+		gap = 22
+	}
+
 	mygoui.Scroll(c.Key("np-lyrics-scroll")).Grow(1).MinHeight(0).FillWidth().Scrollbars(false).Children(func() {
 		mygoui.Column(c.Key("np-lyrics-list")).
 			FillWidth().
 			Padding(110, 24, 160, 8).
-			Gap(18).
+			Gap(gap).
 			AlignItems(mygoui.Stretch).
 			Children(func() {
 				for i, line := range doc.Lines {
@@ -521,12 +927,13 @@ func (s *Shell) renderNowPlayingLyricsPanel(c *mygoui.Context, tok theme.Tokens,
 						Radius(tok.Metrics.RadiusSM).
 						AlignItems(mygoui.Stretch)
 					if isTimed {
+						targetSeekMS := max(ln.StartMS-snap.LyricOffsetMS, 0)
 						row.Cursor(mygoui.CursorPointer).
 							Role(mygoui.RoleButton).
 							Label("跳转到歌词 " + text).
 							Focusable().
 							OnClick(func() {
-								s.dispatch(domain.Action{Kind: domain.ActionSeekMS, Int64Value: ln.StartMS})
+								s.dispatch(domain.Action{Kind: domain.ActionSeekMS, Int64Value: targetSeekMS})
 							})
 					}
 					hovered := row.Hovered()
@@ -542,35 +949,44 @@ func (s *Shell) renderNowPlayingLyricsPanel(c *mygoui.Context, tok theme.Tokens,
 
 					row.Children(func() {
 						if isActive {
-							spans := buildActiveLyricSpans(doc, idx, pb.PositionMS, pb.DurationMS, brightCol, activeDimCol)
-							mygoui.RichText(c, spans...).
+							spans := buildActiveLyricSpans(doc, idx, effPosMS, pb.DurationMS, brightCol, activeDimCol)
+							rt := mygoui.RichText(c, spans...).
 								FillWidth().
-								FontSize(25).
+								FontSize(activeSize).
 								FontWeight(700).
 								LineHeight(1.42)
+							if centered {
+								rt.TextAlign(mygoui.Center)
+							}
 						} else {
 							col := inactiveCol
 							if hovered {
 								col = inactiveHoverCol
 							}
-							mygoui.Text(c, text).
+							t := mygoui.Text(c, text).
 								FillWidth().
-								FontSize(21).
+								FontSize(inactiveSize).
 								FontWeight(600).
 								LineHeight(1.42).
 								TextColor(col)
+							if centered {
+								t.TextAlign(mygoui.Center)
+							}
 						}
 						if strings.TrimSpace(ln.Translation) != "" {
 							trCol := inactiveTransCol
 							if isActive {
 								trCol = activeTransCol
 							}
-							mygoui.Text(c, ln.Translation).
+							tr := mygoui.Text(c, ln.Translation).
 								FillWidth().
-								FontSize(14).
+								FontSize(14.5).
 								FontWeight(400).
 								LineHeight(1.45).
 								TextColor(trCol)
+							if centered {
+								tr.TextAlign(mygoui.Center)
+							}
 						}
 					})
 				}
@@ -580,6 +996,9 @@ func (s *Shell) renderNowPlayingLyricsPanel(c *mygoui.Context, tok theme.Tokens,
 				mygoui.Row(c.Key("np-lyrics-footer")).FillWidth().Padding(20, 12, 0, 12).Gap(12).AlignItems(mygoui.Center).Children(func() {
 					if sourceName != "" {
 						mygoui.Textf(c, "歌词来源：%s", sourceName).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+					}
+					if snap.LyricOffsetMS != 0 {
+						mygoui.Textf(c, "偏移 %s", formatLyricOffset(snap.LyricOffsetMS)).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.accent))
 					}
 					mygoui.Spacer(c)
 					s.renderGhostButton(c, tok, pal, mp, "np-lyrics-refresh-foot", "重新获取歌词", "重新获取歌词", func() {
@@ -733,10 +1152,10 @@ func (s *Shell) renderNowPlayingTuningPanel(c *mygoui.Context, tok theme.Tokens,
 	mygoui.Column(c.Key("np-tuning-panel")).Fill().Justify(mygoui.Center).AlignItems(mygoui.Stretch).Children(func() {
 		card := s.newSurfaceCard(c.Key("np-tuning-strip"), tok, pal, mp)
 		card.Children(func() {
-			mygoui.Text(c, "倍速、复读与增益").FontSize(15).FontWeight(600).TextColor(toColor(pal.textPrimary))
+			mygoui.Text(c, "倍速、复读、增益与歌词偏移").FontSize(15).FontWeight(600).TextColor(toColor(pal.textPrimary))
 
 			mygoui.Row(c.Key("np-speed-row")).FillWidth().Gap(6).AlignItems(mygoui.Center).Wrap().Children(func() {
-				mygoui.Text(c, "倍速").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted)).Width(40)
+				mygoui.Text(c, "倍速").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted)).Width(54)
 				curSpeed := snap.Settings.PlaybackSpeed
 				for _, sp := range playbackSpeedPresets {
 					target := sp
@@ -754,7 +1173,7 @@ func (s *Shell) renderNowPlayingTuningPanel(c *mygoui.Context, tok theme.Tokens,
 			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider))
 
 			mygoui.Row(c.Key("np-ab-row")).FillWidth().Gap(8).AlignItems(mygoui.Center).Wrap().Children(func() {
-				mygoui.Text(c, "复读").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted)).Width(40)
+				mygoui.Text(c, "复读").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted)).Width(54)
 				s.renderChoiceChip(c, tok, pal, mp, "", "btn-loop-a", "设 A", pb.LoopStartMS > 0, func() {
 					if hasTrack {
 						s.dispatch(domain.Action{Kind: domain.ActionSetLoopPointA})
@@ -775,7 +1194,7 @@ func (s *Shell) renderNowPlayingTuningPanel(c *mygoui.Context, tok theme.Tokens,
 			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider))
 
 			mygoui.Row(c.Key("np-gain-row")).FillWidth().Gap(8).AlignItems(mygoui.Center).Wrap().Children(func() {
-				mygoui.Text(c, "增益").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted)).Width(40)
+				mygoui.Text(c, "增益").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted)).Width(54)
 				curGain := pb.TrackGainDB
 				s.renderChoiceChip(c, tok, pal, mp, "", "btn-gain-dec", "−", false, func() {
 					if hasTrack {
@@ -794,6 +1213,27 @@ func (s *Shell) renderNowPlayingTuningPanel(c *mygoui.Context, tok theme.Tokens,
 				s.renderChoiceChip(c, tok, pal, mp, "", "btn-gain-inc", "+", false, func() {
 					if hasTrack {
 						s.dispatch(domain.Action{Kind: domain.ActionSetTrackGainDB, FloatValue: curGain + 0.5})
+					}
+				})
+			})
+
+			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider))
+
+			mygoui.Row(c.Key("np-lyric-offset-row")).FillWidth().Gap(8).AlignItems(mygoui.Center).Wrap().Children(func() {
+				mygoui.Text(c, "歌词偏移").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted)).Width(54)
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-lyric-off-dec", "-0.25s", false, func() {
+					if hasTrack {
+						s.dispatch(domain.Action{Kind: domain.ActionAdjustLyricOffset, Int64Value: -250})
+					}
+				})
+				s.renderGhostButton(c, tok, pal, mp, "btn-lyric-off-reset", formatLyricOffset(snap.LyricOffsetMS), "重置歌词时间偏移", func() {
+					if hasTrack {
+						s.dispatch(domain.Action{Kind: domain.ActionResetLyricOffset})
+					}
+				})
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-lyric-off-inc", "+0.25s", false, func() {
+					if hasTrack {
+						s.dispatch(domain.Action{Kind: domain.ActionAdjustLyricOffset, Int64Value: 250})
 					}
 				})
 			})

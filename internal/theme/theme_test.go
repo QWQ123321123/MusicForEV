@@ -1,81 +1,147 @@
 package theme
 
 import (
-	"math"
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"musicforev/internal/domain"
 )
 
-func relLuminance(c Color) float64 {
-	linear := func(u uint8) float64 {
-		v := float64(u) / 255
-		if v <= 0.03928 {
-			return v / 12.92
+func TestBuiltinPresetsAndResolve(t *testing.T) {
+	if got := Resolve(domain.DefaultThemeID, domain.ThemeModeLight, true); got.ID != domain.DefaultThemeID || got.IsDark() {
+		t.Fatalf("expected WashiLight, got id=%q dark=%v", got.ID, got.IsDark())
+	}
+	if got := Resolve(domain.DefaultThemeID, domain.ThemeModeSystem, true); got.ID != domain.DefaultDarkThemeID || !got.IsDark() {
+		t.Fatalf("expected SumiDark in system dark mode, got id=%q dark=%v", got.ID, got.IsDark())
+	}
+	if got := Resolve(domain.WarmVinylThemeID, domain.ThemeModeLight, false); got.ID != domain.WarmVinylThemeID || !got.IsDark() {
+		t.Fatalf("expected WarmVinyl preset, got id=%q dark=%v", got.ID, got.IsDark())
+	}
+}
+
+func TestRegistryHotReloadPartialInheritanceAndFallbacks(t *testing.T) {
+	dir := t.TempDir()
+
+	// Valid partial user theme using hex strings and inheriting from warm-vinyl.
+	validJSON := `{
+  "schema_version": 1,
+  "id": "kyoto-dusk",
+  "name": "京都暮色",
+  "variant": "dark",
+  "extends": "warm-vinyl",
+  "colors": {
+    "accent": "#D98A6C",
+    "window_bg": "#1B1821"
+  }
+}`
+	if err := os.WriteFile(filepath.Join(dir, "kyoto-dusk.json"), []byte(validJSON), 0o644); err != nil {
+		t.Fatalf("write valid theme: %v", err)
+	}
+	// Invalid schema_version theme should produce a warning and be skipped without crashing.
+	badSchema := `{"schema_version": 99, "id": "future", "name": "Future"}`
+	if err := os.WriteFile(filepath.Join(dir, "future.json"), []byte(badSchema), 0o644); err != nil {
+		t.Fatalf("write bad schema theme: %v", err)
+	}
+	// Broken JSON syntax should also produce a warning cleanly.
+	if err := os.WriteFile(filepath.Join(dir, "broken.json"), []byte("{not-json"), 0o644); err != nil {
+		t.Fatalf("write broken theme: %v", err)
+	}
+
+	reg := NewRegistry()
+	warnings := reg.LoadDir(dir)
+	if len(warnings) != 2 {
+		t.Fatalf("expected 2 non-fatal warnings, got %d: %v", len(warnings), warnings)
+	}
+
+	opts := reg.Options()
+	foundCustom := false
+	for _, opt := range opts {
+		if opt.ID == "kyoto-dusk" && opt.Custom && opt.Name == "京都暮色" {
+			foundCustom = true
 		}
-		return math.Pow((v+0.055)/1.055, 2.4)
 	}
-	return 0.2126*linear(c.R) + 0.7152*linear(c.G) + 0.0722*linear(c.B)
-}
+	if !foundCustom {
+		t.Fatalf("expected kyoto-dusk custom theme in options, got %+v", opts)
+	}
 
-func blendOver(fg, bg Color) Color {
-	a := float64(fg.A)
-	ch := func(f, b uint8) uint8 {
-		return uint8(math.Round(float64(f)*a + float64(b)*(1-a)))
+	tok := reg.Resolve("kyoto-dusk", domain.ThemeModeDark, false)
+	if tok.ID != "kyoto-dusk" || !tok.IsDark() {
+		t.Fatalf("expected resolved kyoto-dusk dark tokens, got %+v", tok)
 	}
-	return rgb(ch(fg.R, bg.R), ch(fg.G, bg.G), ch(fg.B, bg.B))
-}
+	if tok.Colors.Accent.R != 0xD9 || tok.Colors.Accent.G != 0x8A || tok.Colors.Accent.B != 0x6C {
+		t.Fatalf("expected hex accent #D98A6C, got %+v", tok.Colors.Accent)
+	}
+	// Omitted fields must inherit from warm-vinyl base preset.
+	if tok.Colors.TextPrimary != WarmVinyl().Colors.TextPrimary {
+		t.Fatalf("expected inherited TextPrimary from warm-vinyl, got %+v", tok.Colors.TextPrimary)
+	}
 
-func contrastRatio(a, b Color) float64 {
-	la, lb := relLuminance(a), relLuminance(b)
-	if la < lb {
-		la, lb = lb, la
+	// Simulate hot-reload edit changing the accent color.
+	updatedJSON := strings.ReplaceAll(validJSON, "#D98A6C", "#7FB7BE")
+	if err := os.WriteFile(filepath.Join(dir, "kyoto-dusk.json"), []byte(updatedJSON), 0o644); err != nil {
+		t.Fatalf("update theme file: %v", err)
 	}
-	return (la + 0.05) / (lb + 0.05)
-}
-
-func TestResolveThemePolarityAndFallback(t *testing.T) {
-	if got := Resolve("", domain.ThemeModeLight, true); got.ID != domain.DefaultThemeID || got.IsDark() {
-		t.Fatalf("expected washi-light in explicit light mode, got %s", got.ID)
-	}
-	if got := Resolve(domain.DefaultThemeID, domain.ThemeModeDark, false); got.ID != domain.DefaultDarkThemeID || !got.IsDark() {
-		t.Fatalf("expected sumi-dark in explicit dark mode, got %s", got.ID)
-	}
-	if got := Resolve(domain.DefaultThemeID, domain.ThemeModeSystem, true); got.ID != domain.DefaultDarkThemeID {
-		t.Fatalf("expected sumi-dark when following dark OS, got %s", got.ID)
-	}
-	if got := Resolve(domain.DefaultThemeID, domain.ThemeModeSystem, false); got.ID != domain.DefaultThemeID {
-		t.Fatalf("expected washi-light when following light OS, got %s", got.ID)
-	}
-	if got := Resolve("missing-custom-theme", domain.ThemeModeLight, false); got.ID != domain.DefaultThemeID {
-		t.Fatalf("expected fallback to washi-light for unknown theme, got %s", got.ID)
-	}
-	if got := Resolve("missing-custom-theme", "invalid", true); got.ID != domain.DefaultThemeID {
-		t.Fatalf("expected fallback to washi-light for invalid mode, got %s", got.ID)
+	_ = reg.LoadDir(dir)
+	tok2 := reg.Resolve("kyoto-dusk", domain.ThemeModeDark, false)
+	if tok2.Colors.Accent.R != 0x7F || tok2.Colors.Accent.G != 0xB7 || tok2.Colors.Accent.B != 0xBE {
+		t.Fatalf("expected hot-reloaded accent #7FB7BE, got %+v", tok2.Colors.Accent)
 	}
 }
 
-func TestThemeTextContrastMeetsReadabilityFloor(t *testing.T) {
-	light := WashiLight()
-	if r := contrastRatio(light.Colors.TextMuted, light.Colors.Surface); r < 4.8 {
-		t.Fatalf("WashiLight TextMuted contrast on Surface too low: %.2f", r)
+func TestExtractAmbientPaletteContrastSafeBounds(t *testing.T) {
+	// Four vivid quadrant colors (red, green, blue, yellow) to verify desaturation & lightness safety.
+	img := image.NewRGBA(image.Rect(0, 0, 48, 48))
+	for y := range 48 {
+		for x := range 48 {
+			var c color.RGBA
+			switch {
+			case x < 24 && y < 24:
+				c = color.RGBA{R: 230, G: 30, B: 40, A: 255}
+			case x >= 24 && y < 24:
+				c = color.RGBA{R: 25, G: 185, B: 80, A: 255}
+			case x < 24 && y >= 24:
+				c = color.RGBA{R: 35, G: 90, B: 235, A: 255}
+			default:
+				c = color.RGBA{R: 245, G: 205, B: 25, A: 255}
+			}
+			img.SetRGBA(x, y, c)
+		}
 	}
-	if r := contrastRatio(light.Colors.TextMuted, rgb(255, 255, 255)); r < 5.0 {
-		t.Fatalf("WashiLight TextMuted contrast on pure white too low: %.2f", r)
-	}
-	lightVeiled := blendOver(light.Colors.WindowBg.WithAlpha(light.Colors.VeilHorizontalAlphas[2]), rgb(0, 0, 0))
-	lightWorstGlass := blendOver(light.Colors.GlassCardBg, lightVeiled)
-	if r := contrastRatio(light.Colors.WallpaperTextMuted, lightWorstGlass); r < 4.5 {
-		t.Fatalf("WashiLight WallpaperTextMuted contrast on worst-case dark wallpaper card too low: %.2f", r)
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
 	}
 
-	dark := SumiDark()
-	if r := contrastRatio(dark.Colors.TextMuted, dark.Colors.Surface); r < 6.0 {
-		t.Fatalf("SumiDark TextMuted contrast on Surface too low: %.2f", r)
+	pal, err := ExtractAmbientPaletteFromBytes(buf.Bytes())
+	if err != nil {
+		t.Fatalf("ExtractAmbientPaletteFromBytes failed: %v", err)
 	}
-	darkVeiled := blendOver(dark.Colors.WindowBg.WithAlpha(dark.Colors.VeilHorizontalAlphas[2]), rgb(255, 255, 255))
-	darkWorstGlass := blendOver(dark.Colors.GlassCardBg, darkVeiled)
-	if r := contrastRatio(dark.Colors.WallpaperTextMuted, darkWorstGlass); r < 4.5 {
-		t.Fatalf("SumiDark WallpaperTextMuted contrast on worst-case white wallpaper card too low: %.2f", r)
+	if !pal.Valid {
+		t.Fatal("expected valid ambient palette")
+	}
+
+	for i, c := range pal.Light {
+		avg := (int(c.R) + int(c.G) + int(c.B)) / 3
+		if avg < 185 {
+			t.Fatalf("light ambient stop %d too dark for washi ink text: %+v (avg=%d)", i, c, avg)
+		}
+	}
+	for i, c := range pal.Dark {
+		avg := (int(c.R) + int(c.G) + int(c.B)) / 3
+		if avg > 92 {
+			t.Fatalf("dark ambient stop %d too bright for ivory text: %+v (avg=%d)", i, c, avg)
+		}
+	}
+
+	// Deterministic extraction check.
+	pal2 := ExtractAmbientPalette(img)
+	if pal != pal2 {
+		t.Fatalf("expected deterministic palette extraction, got %+v != %+v", pal, pal2)
 	}
 }

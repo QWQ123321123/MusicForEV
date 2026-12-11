@@ -17,6 +17,7 @@ import (
 	"musicforev/internal/player"
 	"musicforev/internal/source"
 	"musicforev/internal/store"
+	"musicforev/internal/theme"
 )
 
 const (
@@ -31,6 +32,7 @@ type cachedCover struct {
 	shown    bool
 	released bool
 	rawBytes []byte
+	ambient  domain.AmbientPalette
 }
 
 type nowPlayingState struct {
@@ -70,12 +72,14 @@ type audioHost struct {
 	covers         map[string]*cachedCover
 	coverOrder     []string
 	coverInFlight  map[string]bool
-	lastNP         nowPlayingState
+	lastNP             nowPlayingState
 	lastTrackKey       domain.TrackKey
+	lyricOffsetGen     uint64
 	onTrackChanged     func(*domain.Track)
 	onPlaybackSnapshot func(domain.PlaybackSnapshot)
 	onPlaybackContext  func(string)
 	onLibraryScanned   func()
+	onOverlayInvalidate func()
 	offNowPlaying      func()
 	closed             bool
 }
@@ -124,6 +128,8 @@ func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths
 				}
 				if curKey != h.lastTrackKey {
 					h.lastTrackKey = curKey
+					h.syncAmbientForTrack(pb.Current)
+					h.loadLyricOffsetAsync(curKey)
 					if h.onTrackChanged != nil {
 						var cp *domain.Track
 						if pb.Current != nil {
@@ -132,6 +138,9 @@ func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths
 						}
 						h.onTrackChanged(cp)
 					}
+				}
+				if h.onOverlayInvalidate != nil {
+					h.onOverlayInvalidate()
 				}
 			})
 		},
@@ -185,6 +194,8 @@ func (h *audioHost) RestoreInitialState(tracks []domain.Track, byKey map[domain.
 	h.syncNowPlaying(pb)
 	if pb.Current != nil {
 		h.lastTrackKey = pb.Current.Key
+		h.syncAmbientForTrack(pb.Current)
+		h.loadLyricOffsetAsync(pb.Current.Key)
 		if h.onTrackChanged != nil {
 			cp := *pb.Current
 			h.onTrackChanged(&cp)
@@ -588,17 +599,24 @@ func (h *audioHost) prefetchCoverRefs(refs []string) {
 		go func() {
 			raw, err := os.ReadFile(fullPath)
 			var bmp *mygoui.Bitmap
+			var ambient domain.AmbientPalette
 			if err == nil {
 				bmp, err = mygoui.DecodeBitmap(raw)
+				if err == nil {
+					if pal, palErr := theme.ExtractAmbientPaletteFromBytes(raw); palErr == nil {
+						ambient = pal
+					}
+				}
 			}
 			h.win.Update(func() {
 				delete(h.coverInFlight, key)
 				if h.closed || err != nil || bmp == nil {
 					return
 				}
-				h.storeCover(key, &cachedCover{bmp: bmp, rawBytes: raw})
+				h.storeCover(key, &cachedCover{bmp: bmp, rawBytes: raw, ambient: ambient})
 				pb := h.ctrl.Snapshot().Playback
 				if pb.Current != nil && pb.Current.CoverRef == key {
+					h.ctrl.SetAmbientPalette(ambient)
 					h.syncNowPlaying(pb)
 				}
 			})
@@ -618,6 +636,55 @@ func (h *audioHost) storeCover(ref string, entry *cachedCover) {
 	}
 	h.covers[ref] = entry
 	h.coverOrder = append(h.coverOrder, ref)
+}
+
+func (h *audioHost) syncAmbientForTrack(tr *domain.Track) {
+	if tr == nil || tr.CoverRef == "" {
+		h.ctrl.SetAmbientPalette(domain.AmbientPalette{})
+		return
+	}
+	if entry := h.covers[tr.CoverRef]; entry != nil && entry.ambient.Valid {
+		h.ctrl.SetAmbientPalette(entry.ambient)
+		return
+	}
+	h.ctrl.SetAmbientPalette(domain.AmbientPalette{})
+}
+
+func (h *audioHost) loadLyricOffsetAsync(key domain.TrackKey) {
+	h.lyricOffsetGen++
+	gen := h.lyricOffsetGen
+	h.ctrl.SetLyricOffsetMS(0)
+	if key == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		offset, err := h.st.GetTrackLyricOffsetMS(ctx, key)
+		if err != nil {
+			return
+		}
+		h.win.Update(func() {
+			if h.closed || h.lyricOffsetGen != gen {
+				return
+			}
+			h.ctrl.SetLyricOffsetMS(offset)
+		})
+	}()
+}
+
+// SaveLyricOffsetAsync persists a user-adjusted per-track lyric time offset off the UI thread.
+func (h *audioHost) SaveLyricOffsetAsync(key domain.TrackKey, offsetMS int64) {
+	if h == nil || h.closed || key == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := h.st.UpdateTrackLyricOffsetMS(ctx, key, offsetMS); err != nil {
+			log.Printf("save lyric offset: %v", err)
+		}
+	}()
 }
 
 func toNowPlayingState(status domain.PlaybackStatus) mygo.PlaybackState {

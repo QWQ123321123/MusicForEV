@@ -2,8 +2,21 @@ package ui
 
 import (
 	mygoui "github.com/egoist/mygo/ui"
+	"musicforev/internal/domain"
 	"musicforev/internal/theme"
 )
+
+// ThemeResolver resolves built-in and hot-reloaded custom JSON theme tokens without exposing file I/O to internal/ui.
+type ThemeResolver interface {
+	ResolveTheme(themeID string, mode domain.ThemeMode, systemDark bool) theme.Tokens
+}
+
+func resolveTokens(resolver ThemeResolver, settings domain.AppSettings, systemDark bool) theme.Tokens {
+	if resolver != nil {
+		return resolver.ResolveTheme(settings.ThemeID, settings.ThemeMode, systemDark)
+	}
+	return theme.Resolve(settings.ThemeID, settings.ThemeMode, systemDark)
+}
 
 // uiPalette resolves context-sensitive colors for opaque/Mica versus seamless wallpaper-veiled surfaces.
 type uiPalette struct {

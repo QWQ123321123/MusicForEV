@@ -1004,6 +1004,9 @@ func (s *Shell) renderPlayerBar(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 					AlignItems(mygoui.Center).
 					Gap(4).
 					Children(func() {
+						s.renderSVGIconButton(c, tok, pal, mp, "btn-toggle-float-lyrics", iconFloatLyrics, "切换桌面悬浮歌词", 32, 16, snap.Settings.LyricOverlayVisible, func() {
+							s.dispatch(domain.Action{Kind: domain.ActionToggleLyricOverlay})
+						})
 						s.renderSVGIconButton(c, tok, pal, mp, "btn-expand-np", iconLyrics, "打开播放页", 32, 16, snap.NowPlayingOpen, func() {
 							s.dispatch(domain.Action{Kind: domain.ActionToggleNowPlaying})
 						})

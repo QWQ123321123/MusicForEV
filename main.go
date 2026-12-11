@@ -15,6 +15,7 @@ import (
 	"musicforev/internal/domain"
 	"musicforev/internal/player"
 	"musicforev/internal/store"
+	"musicforev/internal/theme"
 	"musicforev/internal/ui"
 )
 
@@ -61,6 +62,8 @@ func main() {
 		plgHost     *pluginHost
 		mktHost     *marketHost
 		libHost     *libraryHost
+		thmHost     *themeHost
+		ovHost      *overlayHost
 		tray        *mygo.Tray
 		offThemeSub func()
 		quitting    atomic.Bool
@@ -81,6 +84,13 @@ func main() {
 	mygo.App.OnQuit(func() {
 		if offThemeSub != nil {
 			offThemeSub()
+		}
+		mygo.GlobalShortcut.UnregisterAll()
+		if ovHost != nil {
+			ovHost.Close()
+		}
+		if thmHost != nil {
+			thmHost.Close()
 		}
 		if tray != nil {
 			tray.Destroy()
@@ -191,6 +201,7 @@ func main() {
 		mediaProvider := lazyMediaProvider{
 			wallpaper: func() *wallpaperHost { return wpHost },
 			audio:     func() *audioHost { return audHost },
+			themes:    func() *themeHost { return thmHost },
 		}
 		shell := ui.NewShell(ctrl.Snapshot, ctrl.Dispatch, mediaProvider)
 
@@ -214,6 +225,11 @@ func main() {
 		}
 		mktHost = newMarketHost(win, st, ctrl, plgHost, paths, demoFS)
 		libHost = newLibraryHost(win, st, ctrl, audHost)
+		thmHost = newThemeHost(win, ctrl, paths)
+		ovHost = newOverlayHost(win, ctrl, mediaProvider, &quitting)
+		thmHost.onThemesReloaded = func() {
+			ovHost.Invalidate()
+		}
 		plgHost.onPluginsChanged = func() {
 			mktHost.ReloadCached()
 			libHost.RefreshAll()
@@ -224,6 +240,7 @@ func main() {
 		audHost.onPlaybackSnapshot = libHost.OnPlaybackSnapshot
 		audHost.onPlaybackContext = libHost.SetPlaybackContext
 		audHost.onLibraryScanned = libHost.RefreshAll
+		audHost.onOverlayInvalidate = ovHost.Invalidate
 
 		ctrl.SetHooks(app.Hooks{
 			PostUpdate: func(fn func()) {
@@ -274,12 +291,45 @@ func main() {
 			OnLibraryAction: func(action domain.Action) {
 				libHost.HandleAction(action)
 			},
+			OnFullscreenChanged: func(full bool) {
+				win.SetFullScreen(full)
+			},
+			OnLyricOverlaySync: func() {
+				ovHost.Sync()
+			},
+			OnLyricOffsetChanged: func(key domain.TrackKey, offsetMS int64) {
+				audHost.SaveLyricOffsetAsync(key, offsetMS)
+			},
+			OnReloadThemes: func() {
+				thmHost.Reload()
+			},
+			OnOpenThemesDir: func() {
+				thmHost.OpenDir()
+			},
 		})
 		wpHost.Sync()
+		thmHost.Start()
 		audHost.RestoreInitialState(libraryTracks, sessionTracks, session)
 		plgHost.Start()
 		mktHost.Start()
 		libHost.Start()
+		ovHost.Sync()
+
+		// Register system-wide global shortcuts for desktop floating lyrics toggle and click-through unlock.
+		if err := mygo.GlobalShortcut.Register("CmdOrCtrl+Alt+L", func() {
+			win.Update(func() {
+				ctrl.Dispatch(domain.Action{Kind: domain.ActionToggleLyricOverlay})
+			})
+		}); err != nil {
+			log.Printf("register global shortcut CmdOrCtrl+Alt+L: %v", err)
+		}
+		if err := mygo.GlobalShortcut.Register("CmdOrCtrl+Alt+Shift+L", func() {
+			win.Update(func() {
+				ctrl.Dispatch(domain.Action{Kind: domain.ActionToggleLyricOverlayLocked})
+			})
+		}); err != nil {
+			log.Printf("register global shortcut CmdOrCtrl+Alt+Shift+L: %v", err)
+		}
 
 		win.OnHide(func() {
 			wpHost.SetWindowHidden(true)
@@ -315,10 +365,27 @@ func main() {
 			},
 			mygo.Separator(),
 			{
+				Label: "显示 / 隐藏悬浮歌词 (Ctrl+Alt+L)",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					win.Update(func() {
+						ctrl.Dispatch(domain.Action{Kind: domain.ActionToggleLyricOverlay})
+					})
+				},
+			},
+			{
+				Label: "锁定 / 解锁悬浮歌词穿透 (Ctrl+Alt+Shift+L)",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					win.Update(func() {
+						ctrl.Dispatch(domain.Action{Kind: domain.ActionToggleLyricOverlayLocked})
+					})
+				},
+			},
+			mygo.Separator(),
+			{
 				Label: "和纸浅色",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					win.Update(func() {
-						ctrl.Dispatch(domain.Action{Kind: domain.ActionSetThemeMode, ThemeMode: domain.ThemeModeLight})
+						ctrl.Dispatch(domain.Action{Kind: domain.ActionSetThemeID, StringValue: domain.DefaultThemeID})
 					})
 				},
 			},
@@ -326,7 +393,15 @@ func main() {
 				Label: "墨韵深色",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					win.Update(func() {
-						ctrl.Dispatch(domain.Action{Kind: domain.ActionSetThemeMode, ThemeMode: domain.ThemeModeDark})
+						ctrl.Dispatch(domain.Action{Kind: domain.ActionSetThemeID, StringValue: domain.DefaultDarkThemeID})
+					})
+				},
+			},
+			{
+				Label: "暖调黑胶",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					win.Update(func() {
+						ctrl.Dispatch(domain.Action{Kind: domain.ActionSetThemeID, StringValue: domain.WarmVinylThemeID})
 					})
 				},
 			},
@@ -369,6 +444,7 @@ func main() {
 type lazyMediaProvider struct {
 	wallpaper func() *wallpaperHost
 	audio     func() *audioHost
+	themes    func() *themeHost
 }
 
 func (p lazyMediaProvider) Active(id string) ui.WallpaperMedia {
@@ -392,4 +468,14 @@ func (p lazyMediaProvider) Cover(ref string) mygoui.ImageSource {
 	return nil
 }
 
-var _ ui.WallpaperMediaProvider = lazyMediaProvider{}
+func (p lazyMediaProvider) ResolveTheme(themeID string, mode domain.ThemeMode, systemDark bool) theme.Tokens {
+	if h := p.themes(); h != nil {
+		return h.ResolveTheme(themeID, mode, systemDark)
+	}
+	return theme.Resolve(themeID, mode, systemDark)
+}
+
+var (
+	_ ui.WallpaperMediaProvider = lazyMediaProvider{}
+	_ ui.ThemeResolver          = lazyMediaProvider{}
+)

@@ -52,6 +52,47 @@ func newTestShellWithMedia(initial domain.Snapshot, media WallpaperMediaProvider
 				state.NowPlayingOpen = false
 			case domain.ActionSetThemeMode:
 				state.Settings.ThemeMode = action.ThemeMode
+				switch action.ThemeMode {
+				case domain.ThemeModeLight, domain.ThemeModeSystem:
+					state.Settings.ThemeID = domain.DefaultThemeID
+				case domain.ThemeModeDark:
+					state.Settings.ThemeID = domain.DefaultDarkThemeID
+				}
+			case domain.ActionSetThemeID:
+				state.Settings.ThemeID = action.StringValue
+				if action.StringValue == domain.WarmVinylThemeID || action.StringValue == domain.DefaultDarkThemeID {
+					state.Settings.ThemeMode = domain.ThemeModeDark
+				} else if action.StringValue == domain.DefaultThemeID {
+					state.Settings.ThemeMode = domain.ThemeModeLight
+				}
+			case domain.ActionSetDynamicCoverColors:
+				state.Settings.DynamicCoverColors = action.BoolValue
+			case domain.ActionSetNowPlayingSkin:
+				state.Settings.NowPlayingSkin = action.StringValue
+			case domain.ActionToggleFullscreen:
+				state.Fullscreen = !state.Fullscreen
+			case domain.ActionSetFullscreen:
+				state.Fullscreen = action.BoolValue
+			case domain.ActionSetLyricOverlayVisible:
+				state.Settings.LyricOverlayVisible = action.BoolValue
+			case domain.ActionToggleLyricOverlay:
+				state.Settings.LyricOverlayVisible = !state.Settings.LyricOverlayVisible
+			case domain.ActionSetLyricOverlayLocked:
+				state.Settings.LyricOverlayLocked = action.BoolValue
+			case domain.ActionToggleLyricOverlayLocked:
+				state.Settings.LyricOverlayLocked = !state.Settings.LyricOverlayLocked
+			case domain.ActionSetLyricOverlaySingleLine:
+				state.Settings.LyricOverlaySingleLine = action.BoolValue
+			case domain.ActionSetLyricOverlayFontSize:
+				state.Settings.LyricOverlayFontSize = action.Index
+			case domain.ActionAdjustLyricOffset:
+				state.LyricOffsetMS += action.Int64Value
+			case domain.ActionResetLyricOffset:
+				state.LyricOffsetMS = 0
+			case domain.ActionSetCommandPaletteOpen:
+				state.CommandPaletteOpen = action.BoolValue
+			case domain.ActionToggleCommandPalette:
+				state.CommandPaletteOpen = !state.CommandPaletteOpen
 			case domain.ActionSetCloseAction:
 				state.Settings.CloseAction = action.CloseAction
 			case domain.ActionSetFluidInMain:
@@ -197,7 +238,7 @@ func TestShellNavigationDirectionAndSettingsControls(t *testing.T) {
 	if err := tt.Click("设置"); err != nil {
 		t.Fatalf("navigate settings failed: %v", err)
 	}
-	tt.SetSize(1120, 1800)
+	tt.SetSize(1120, 2600)
 	settleTransitions(tt)
 	if !tt.HasText(`D:\MusicForEV\data`) {
 		t.Fatalf("expected storage path rendered in settings, texts=%q", tt.Texts())
@@ -312,6 +353,7 @@ func TestShellWallpaperControlsAndSlotSwitching(t *testing.T) {
 		}
 	})
 
+	tt.SetSize(1120, 1800)
 	if err := tt.Click("使用壁纸 晨雾"); err != nil {
 		t.Fatalf("select light wallpaper: %v", err)
 	}
@@ -572,7 +614,7 @@ func TestShellLibraryQueueAndPlaybackControls(t *testing.T) {
 	if err := tt.Click("设置"); err != nil {
 		t.Fatalf("navigate settings failed: %v", err)
 	}
-	tt.SetSize(1120, 1800)
+	tt.SetSize(1120, 2600)
 	settleTransitions(tt)
 	if !tt.HasText("播放与缓存") || !tt.HasText("AAC-LC") {
 		t.Fatalf("expected playback & cache card and AAC status in settings, texts=%q", tt.Texts())
@@ -706,7 +748,7 @@ func TestShellPluginsDiscoverAndSearchFlow(t *testing.T) {
 	}, nil, func(a domain.Action) {
 		actions = append(actions, a)
 	})
-	tt.SetSize(1120, 1800)
+	tt.SetSize(1120, 2600)
 	settleTransitions(tt)
 
 	if !tt.HasText("权限预览 · 待确认安装") || !tt.HasText("EV-2048") || !tt.HasText("127.0.0.1:8787") {
@@ -846,7 +888,7 @@ func TestShellMarketplaceTabsPreviewAndEscalation(t *testing.T) {
 	}, nil, func(a domain.Action) {
 		actions = append(actions, a)
 	})
-	tt.SetSize(1120, 1800)
+	tt.SetSize(1120, 2600)
 	settleTransitions(tt)
 
 	if !tt.HasText("权限变更警示 · 请仔细确认后再更新") || !tt.HasText("已验证发布者（Ed25519 签名匹配）") {
@@ -1068,7 +1110,7 @@ func TestShellPlaylistsTagsSmartAndStatsFlow(t *testing.T) {
 	if err := tt.Click("设置"); err != nil {
 		t.Fatalf("navigate to settings failed: %v", err)
 	}
-	tt.SetSize(1180, 2100)
+	tt.SetSize(1180, 2900)
 	settleTransitions(tt)
 	if err := tt.Click("导出脱敏 JSON 备份"); err != nil {
 		t.Fatalf("click export backup failed: %v", err)
@@ -1361,5 +1403,227 @@ func TestShellVinylRotationAndSyncedLyrics(t *testing.T) {
 	settleTransitions(tt)
 	if state.NowPlayingOpen {
 		t.Fatalf("expected NowPlayingOpen=false after dismiss")
+	}
+}
+
+func TestShellPhase4SkinsFullscreenAndCommandPalette(t *testing.T) {
+	tr := domain.Track{
+		Key:        domain.TrackKey("local:p4-1"),
+		SourceID:   "local",
+		ItemID:     "p4-1",
+		Title:      "雨后和纸",
+		Artist:     "Koto",
+		Album:      "Quiet Rooms",
+		DurationMS: 220_000,
+		Available:  true,
+	}
+	lyr := &domain.LyricDocument{
+		TrackKey:   tr.Key,
+		SourceName: "内嵌歌词",
+		Format:     domain.LyricFormatLRC,
+		Lines: []domain.LyricLine{
+			{StartMS: 0, Text: "窗外细雨落下", Translation: "Soft rain outside the window"},
+			{StartMS: 5000, Text: "纸灯微微发亮", Translation: "The paper lantern glows"},
+		},
+	}
+	settings := domain.DefaultSettings()
+	settings.FluidInMainWindow = true
+
+	state, shell, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:          domain.NavHome,
+		Settings:         settings,
+		Themes:           []domain.ThemeOption{{ID: domain.DefaultThemeID, Name: "和纸浅色", Variant: "light"}, {ID: domain.DefaultDarkThemeID, Name: "墨韵深色", Variant: "dark"}, {ID: domain.WarmVinylThemeID, Name: "暖调黑胶", Variant: "dark"}},
+		LibraryAllTracks: []domain.Track{tr},
+		LibraryTracks:    []domain.Track{tr},
+		NowPlayingOpen:   true,
+		CurrentLyrics:    lyr,
+		Ambient: domain.AmbientPalette{
+			Valid: true,
+			Light: [4]domain.AmbientRGB{
+				{R: 238, G: 232, B: 224},
+				{R: 225, G: 232, B: 236},
+				{R: 234, G: 226, B: 218},
+				{R: 242, G: 238, B: 231},
+			},
+			Dark: [4]domain.AmbientRGB{
+				{R: 28, G: 26, B: 32},
+				{R: 38, G: 44, B: 52},
+				{R: 46, G: 36, B: 32},
+				{R: 22, G: 24, B: 28},
+			},
+		},
+		Playback: domain.PlaybackSnapshot{
+			Status:     domain.PlaybackPaused,
+			Current:    &tr,
+			Queue:      []domain.Track{tr},
+			QueueIndex: 0,
+			PositionMS: 5400,
+			DurationMS: tr.DurationMS,
+			Volume:     0.8,
+		},
+	}, nil, nil)
+
+	tt.SetSize(1160, 760)
+	settleTransitions(tt)
+	if tt.FramePending() {
+		t.Fatal("paused fluid shader + vinyl skin should not keep scheduling animation frames")
+	}
+
+	// Switch to lyric-focus skin and adjust per-track lyric offset.
+	if err := tt.Click("沉浸歌词"); err != nil {
+		t.Fatalf("switch to lyric-focus skin failed: %v", err)
+	}
+	settleTransitions(tt)
+	if state.Settings.NowPlayingSkin != domain.NowPlayingSkinLyricFocus {
+		t.Fatalf("expected lyric-focus skin, got %q", state.Settings.NowPlayingSkin)
+	}
+	if err := tt.Click("歌词延后 0.25 秒"); err != nil {
+		t.Fatalf("adjust lyric offset failed: %v", err)
+	}
+	if state.LyricOffsetMS != 250 {
+		t.Fatalf("expected LyricOffsetMS=250, got %d", state.LyricOffsetMS)
+	}
+
+	// Switch to minimal editorial skin and verify active lyric snippet is shown.
+	if err := tt.Click("极简"); err != nil {
+		t.Fatalf("switch to minimal skin failed: %v", err)
+	}
+	settleTransitions(tt)
+	if state.Settings.NowPlayingSkin != domain.NowPlayingSkinMinimal {
+		t.Fatalf("expected minimal skin, got %q", state.Settings.NowPlayingSkin)
+	}
+	if !tt.HasText("纸灯微微发亮") {
+		t.Fatalf("expected active lyric preview in minimal skin: %q", tt.Texts())
+	}
+
+	// F11 toggles fullscreen cleanly.
+	tt.Key(0, mygoui.KeyF11)
+	tt.Frame()
+	if !state.Fullscreen {
+		t.Fatal("expected F11 to toggle Fullscreen=true")
+	}
+
+	// Ctrl+K opens Command Palette, filters, executes warm-vinyl theme switch, and closes.
+	tt.Key(mygoui.Ctrl, mygoui.KeyK)
+	tt.Frame()
+	if !state.CommandPaletteOpen || !tt.HasText("↑↓ 选择 · Enter 执行 · Esc 关闭") {
+		t.Fatalf("expected Command Palette visible after Ctrl+K, open=%v texts=%q", state.CommandPaletteOpen, tt.Texts())
+	}
+	shell.cmdQuery = "暖调"
+	tt.Frame()
+	if err := tt.Click("切换主题：暖调黑胶"); err != nil {
+		t.Fatalf("click filtered theme command failed: %v", err)
+	}
+	settleTransitions(tt)
+	if state.CommandPaletteOpen {
+		t.Fatal("expected Command Palette to close after executing a command")
+	}
+	if state.Settings.ThemeID != domain.WarmVinylThemeID {
+		t.Fatalf("expected ThemeID=%q after palette command, got %q", domain.WarmVinylThemeID, state.Settings.ThemeID)
+	}
+
+	// Re-open Command Palette and verify Esc dismisses it before Now Playing overlay.
+	tt.Key(mygoui.Ctrl, mygoui.KeyK)
+	tt.Frame()
+	tt.Key(0, mygoui.KeyEscape)
+	tt.Frame()
+	if state.CommandPaletteOpen || !state.NowPlayingOpen {
+		t.Fatalf("expected Esc to close Command Palette first while keeping Now Playing open: cmd=%v np=%v", state.CommandPaletteOpen, state.NowPlayingOpen)
+	}
+}
+
+func TestLyricsOverlayViewTwoLineSingleLineAndLockedMode(t *testing.T) {
+	tr := domain.Track{
+		Key:        domain.TrackKey("local:ov-1"),
+		Title:      "夜航船",
+		Artist:     "Sora",
+		DurationMS: 180_000,
+	}
+	lyr := &domain.LyricDocument{
+		TrackKey: tr.Key,
+		Format:   domain.LyricFormatLRC,
+		Lines: []domain.LyricLine{
+			{StartMS: 0, Text: "月光落进静水", Translation: "Moonlight settles on still water"},
+			{StartMS: 6000, Text: "远岸灯火微明"},
+			{StartMS: 12000, Text: "风过芦苇轻响"},
+		},
+	}
+
+	state := domain.Snapshot{
+		Settings:      domain.DefaultSettings(),
+		CurrentLyrics: lyr,
+		Playback: domain.PlaybackSnapshot{
+			Status:     domain.PlaybackPlaying,
+			Current:    &tr,
+			PositionMS: 1200,
+			DurationMS: tr.DurationMS,
+		},
+	}
+	state.Settings.LyricOverlayVisible = true
+
+	var view *LyricsOverlayView
+	view = NewLyricsOverlayView(func() domain.Snapshot { return state }, func(a domain.Action) {
+		switch a.Kind {
+		case domain.ActionSetLyricOverlayFontSize:
+			state.Settings.LyricOverlayFontSize = a.Index
+		case domain.ActionSetLyricOverlaySingleLine:
+			state.Settings.LyricOverlaySingleLine = a.BoolValue
+		case domain.ActionSetLyricOverlayLocked:
+			state.Settings.LyricOverlayLocked = a.BoolValue
+		case domain.ActionSetLyricOverlayVisible:
+			state.Settings.LyricOverlayVisible = a.BoolValue
+		case domain.ActionAdjustLyricOffset:
+			state.LyricOffsetMS += a.Int64Value
+		case domain.ActionResetLyricOffset:
+			state.LyricOffsetMS = 0
+		}
+	}, nil)
+
+	tt := mygoui.NewTester(view.View, 760, 152)
+	tt.Frame()
+
+	// Default unlocked two-line mode shows primary line + translation + control toolbar.
+	if !tt.HasText("月光落进静水") || !tt.HasText("Moonlight settles on still water") {
+		t.Fatalf("expected primary + translation in two-line mode: %q", tt.Texts())
+	}
+	if err := tt.Click("增大悬浮歌词字号"); err != nil {
+		t.Fatalf("click font size inc failed: %v", err)
+	}
+	if state.Settings.LyricOverlayFontSize != domain.DefaultLyricOverlayFontSize+2 {
+		t.Fatalf("expected font size %d, got %d", domain.DefaultLyricOverlayFontSize+2, state.Settings.LyricOverlayFontSize)
+	}
+	if err := tt.Click("歌词提前 0.25 秒"); err != nil {
+		t.Fatalf("click lyric offset dec failed: %v", err)
+	}
+	if state.LyricOffsetMS != -250 {
+		t.Fatalf("expected LyricOffsetMS=-250, got %d", state.LyricOffsetMS)
+	}
+
+	// Advance to untranslated line: second row should fall back to next-line preview.
+	state.Playback.PositionMS = 7000
+	tt.Frame()
+	if !tt.HasText("远岸灯火微明") || !tt.HasText("风过芦苇轻响") {
+		t.Fatalf("expected active line + next line preview when translation absent: %q", tt.Texts())
+	}
+
+	// Switch to single-line mode: next-line preview must disappear.
+	if err := tt.Click("切换单行或双行显示（当前双行）"); err != nil {
+		t.Fatalf("toggle single line failed: %v", err)
+	}
+	tt.Frame()
+	if !state.Settings.LyricOverlaySingleLine || tt.HasText("风过芦苇轻响") {
+		t.Fatalf("expected single-line mode to hide secondary line: single=%v texts=%q", state.Settings.LyricOverlaySingleLine, tt.Texts())
+	}
+
+	// Lock click-through: toolbar controls disappear completely while pure lyrics stay visible.
+	if err := tt.Click("锁定穿透"); err != nil {
+		t.Fatalf("click lock failed: %v", err)
+	}
+	tt.Frame()
+	if !state.Settings.LyricOverlayLocked {
+		t.Fatal("expected LyricOverlayLocked=true")
+	}
+	if tt.HasText("拖动") || tt.HasText("A+") || !tt.HasText("远岸灯火微明") {
+		t.Fatalf("expected locked overlay to hide toolbar chrome and keep lyrics: %q", tt.Texts())
 	}
 }

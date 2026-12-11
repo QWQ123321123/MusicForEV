@@ -365,3 +365,33 @@ func TestSanitizedBackupRoundTripExcludesSecretsAndIsIdempotent(t *testing.T) {
 		t.Fatalf("expected 1 deduplicated play event after idempotent import, got %+v", report)
 	}
 }
+
+func TestStoreTrackLyricOffsetPersistence(t *testing.T) {
+	ctx := context.Background()
+	st := openMemoryStore(t)
+
+	tr := makeTrack("local", "lyr1", "Morning Fog", "Aoi", 200_000)
+	if err := st.SetTrackLiked(ctx, tr, true); err != nil {
+		t.Fatalf("SetTrackLiked: %v", err)
+	}
+	if off, err := st.GetTrackLyricOffsetMS(ctx, tr.Key); err != nil || off != 0 {
+		t.Fatalf("expected default lyric offset 0, got %d err=%v", off, err)
+	}
+	if err := st.UpdateTrackLyricOffsetMS(ctx, tr.Key, -750); err != nil {
+		t.Fatalf("UpdateTrackLyricOffsetMS: %v", err)
+	}
+	if off, err := st.GetTrackLyricOffsetMS(ctx, tr.Key); err != nil || off != -750 {
+		t.Fatalf("expected lyric offset -750, got %d err=%v", off, err)
+	}
+	// Out-of-bounds offsets must clamp safely without corrupting existing user metadata.
+	if err := st.UpdateTrackLyricOffsetMS(ctx, tr.Key, 999_999); err != nil {
+		t.Fatalf("UpdateTrackLyricOffsetMS clamp: %v", err)
+	}
+	if off, err := st.GetTrackLyricOffsetMS(ctx, tr.Key); err != nil || off != domain.MaxLyricOffsetMS {
+		t.Fatalf("expected clamped lyric offset %d, got %d err=%v", domain.MaxLyricOffsetMS, off, err)
+	}
+	meta, err := st.LoadTrackUserSummaries(ctx)
+	if err != nil || !meta[tr.Key].Liked || !meta[tr.Key].InLibrary {
+		t.Fatalf("updating lyric offset should preserve liked/in_library flags: %+v err=%v", meta[tr.Key], err)
+	}
+}

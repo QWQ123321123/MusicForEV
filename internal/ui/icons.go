@@ -47,6 +47,15 @@ var (
 	iconVolume     = strokeSVG(`<polygon points="4 9.5 8.5 9.5 13.5 5.2 13.5 18.8 8.5 14.5 4 14.5 4 9.5"/><path d="M17 8.8a4.6 4.6 0 0 1 0 6.4"/><path d="M19.8 6a8.6 8.6 0 0 1 0 12"/>`)
 	iconVolumeMute = strokeSVG(`<polygon points="4 9.5 8.5 9.5 13.5 5.2 13.5 18.8 8.5 14.5 4 14.5 4 9.5"/><line x1="17" y1="9.2" x2="21.5" y2="14.8"/><line x1="21.5" y1="9.2" x2="17" y2="14.8"/>`)
 	iconLoader     = strokeSVG(`<path d="M12 3a9 9 0 1 0 9 9"/>`)
+
+	iconMaximize    = strokeSVG(`<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>`)
+	iconMinimize    = strokeSVG(`<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>`)
+	iconLock        = strokeSVG(`<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>`)
+	iconUnlock      = strokeSVG(`<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/>`)
+	iconFloatLyrics = strokeSVG(`<rect x="3" y="5" width="18" height="14" rx="2.5"/><line x1="7" y1="10" x2="17" y2="10"/><line x1="9" y1="14" x2="15" y2="14"/>`)
+	iconCommand     = strokeSVG(`<path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/>`)
+	iconClose       = strokeSVG(`<line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/>`)
+	iconGrip        = fillSVG(`<circle cx="9" cy="7" r="1.4"/><circle cx="15" cy="7" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="17" r="1.4"/><circle cx="15" cy="17" r="1.4"/>`)
 )
 
 func allUIIcons() []*mygoui.SVG {
@@ -56,5 +65,6 @@ func allUIIcons() []*mygoui.SVG {
 		iconSettings, iconChevronDown, iconChevronRight, iconPlus, iconFolder,
 		iconPlay, iconPause, iconPrev, iconNext, iconShuffle, iconRepeat,
 		iconRepeat1, iconLyrics, iconQueue, iconVolume, iconVolumeMute, iconLoader,
+		iconMaximize, iconMinimize, iconLock, iconUnlock, iconFloatLyrics, iconCommand, iconClose, iconGrip,
 	}
 }

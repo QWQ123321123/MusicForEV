@@ -22,6 +22,22 @@ const (
 	DefaultThemeID = "washi-light"
 	// DefaultDarkThemeID is the paired muted ink dark theme preset.
 	DefaultDarkThemeID = "sumi-dark"
+	// WarmVinylThemeID is the built-in warm vintage vinyl dark preset.
+	WarmVinylThemeID = "warm-vinyl"
+	// NowPlayingSkinVinyl renders the classic spinning vinyl platter with synced lyrics.
+	NowPlayingSkinVinyl = "vinyl"
+	// NowPlayingSkinLyricFocus renders centered large-type lyrics over the misty fluid backdrop.
+	NowPlayingSkinLyricFocus = "lyric-focus"
+	// NowPlayingSkinMinimal renders a high-whitespace editorial cover layout.
+	NowPlayingSkinMinimal = "minimal"
+	// DefaultLyricOverlayFontSize is the default font size (DIPs) for desktop floating lyrics.
+	DefaultLyricOverlayFontSize = 24
+	// MinLyricOverlayFontSize and MaxLyricOverlayFontSize bound floating lyrics typography.
+	MinLyricOverlayFontSize = 16
+	MaxLyricOverlayFontSize = 44
+	// MinLyricOffsetMS and MaxLyricOffsetMS bound per-track lyric timing adjustments (±15s).
+	MinLyricOffsetMS int64 = -15000
+	MaxLyricOffsetMS int64 = 15000
 	// DefaultCacheMaxBytes is the default 2 GiB LRU cap for streamed online audio.
 	DefaultCacheMaxBytes int64 = 2 * 1024 * 1024 * 1024
 	// MinCacheMaxBytes prevents degenerate zero-capacity cache configurations.

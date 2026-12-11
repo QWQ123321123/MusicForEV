@@ -1,6 +1,13 @@
 package theme
 
-import "musicforev/internal/domain"
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"musicforev/internal/domain"
+)
 
 // Color is a UI-agnostic sRGBA color with alpha in [0, 1].
 type Color struct {
@@ -8,6 +15,77 @@ type Color struct {
 	G uint8   `json:"g"`
 	B uint8   `json:"b"`
 	A float32 `json:"a"`
+}
+
+// UnmarshalJSON accepts either a hex string ("#RRGGBB" / "#RRGGBBAA") or an {r, g, b, a} object.
+func (c *Color) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var hexStr string
+		if err := json.Unmarshal(data, &hexStr); err != nil {
+			return err
+		}
+		parsed, err := ParseHexColor(hexStr)
+		if err != nil {
+			return err
+		}
+		*c = parsed
+		return nil
+	}
+	type rawColor struct {
+		R uint8    `json:"r"`
+		G uint8    `json:"g"`
+		B uint8    `json:"b"`
+		A *float32 `json:"a"`
+	}
+	var rc rawColor
+	if err := json.Unmarshal(data, &rc); err != nil {
+		return err
+	}
+	alpha := float32(1)
+	if rc.A != nil {
+		alpha = *rc.A
+	}
+	*c = rgba(rc.R, rc.G, rc.B, alpha).WithAlpha(alpha)
+	return nil
+}
+
+// ParseHexColor parses "#RGB", "#RRGGBB", or "#RRGGBBAA" into a theme Color.
+func ParseHexColor(raw string) (Color, error) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "#")
+	switch len(s) {
+	case 3:
+		r, err1 := strconv.ParseUint(strings.Repeat(s[0:1], 2), 16, 8)
+		g, err2 := strconv.ParseUint(strings.Repeat(s[1:2], 2), 16, 8)
+		b, err3 := strconv.ParseUint(strings.Repeat(s[2:3], 2), 16, 8)
+		if err1 != nil || err2 != nil || err3 != nil {
+			return Color{}, fmt.Errorf("invalid hex color %q", raw)
+		}
+		return rgb(uint8(r), uint8(g), uint8(b)), nil
+	case 6:
+		r, err1 := strconv.ParseUint(s[0:2], 16, 8)
+		g, err2 := strconv.ParseUint(s[2:4], 16, 8)
+		b, err3 := strconv.ParseUint(s[4:6], 16, 8)
+		if err1 != nil || err2 != nil || err3 != nil {
+			return Color{}, fmt.Errorf("invalid hex color %q", raw)
+		}
+		return rgb(uint8(r), uint8(g), uint8(b)), nil
+	case 8:
+		r, err1 := strconv.ParseUint(s[0:2], 16, 8)
+		g, err2 := strconv.ParseUint(s[2:4], 16, 8)
+		b, err3 := strconv.ParseUint(s[4:6], 16, 8)
+		a, err4 := strconv.ParseUint(s[6:8], 16, 8)
+		if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
+			return Color{}, fmt.Errorf("invalid hex color %q", raw)
+		}
+		return rgba(uint8(r), uint8(g), uint8(b), float32(a)/255.0), nil
+	default:
+		return Color{}, fmt.Errorf("invalid hex color %q", raw)
+	}
 }
 
 func rgb(r, g, b uint8) Color {
@@ -300,6 +378,68 @@ func SumiDark() Tokens {
 	}
 }
 
+// WarmVinyl is the built-in warm espresso-and-brass vintage vinyl listening theme.
+func WarmVinyl() Tokens {
+	return Tokens{
+		SchemaVersion: domain.ThemeSchemaVersion,
+		ID:            domain.WarmVinylThemeID,
+		Name:          "暖调黑胶",
+		Variant:       VariantDark,
+		Colors: Colors{
+			WindowBg:               rgb(26, 22, 19),
+			SidebarBg:              rgb(33, 28, 24),
+			SidebarVibrancyBg:      rgba(31, 26, 22, 0.76),
+			Surface:                rgb(42, 36, 30),
+			SurfaceHover:           rgba(246, 228, 200, 0.08),
+			SurfaceActive:          rgba(246, 228, 200, 0.14),
+			ControlBg:              rgba(246, 228, 200, 0.08),
+			ControlHoverBg:         rgba(246, 228, 200, 0.15),
+			ControlBorder:          rgba(232, 204, 166, 0.17),
+			PlayerBarBg:            rgb(30, 25, 21),
+			OverlayBg:              rgb(23, 19, 16),
+			OverlayCardBg:          rgba(38, 32, 27, 0.88),
+			GlassSidebarBg:         rgba(26, 22, 19, 0),
+			GlassCardBg:            rgba(28, 23, 19, 0.66),
+			GlassPlayerBarBg:       rgba(26, 22, 19, 0),
+			GlassControlBg:         rgba(246, 228, 200, 0.10),
+			GlassControlHoverBg:    rgba(246, 228, 200, 0.18),
+			GlassControlBorder:     rgba(232, 204, 166, 0.18),
+			GlassBorder:            rgba(238, 214, 180, 0.13),
+			GlassDivider:           rgba(238, 214, 180, 0.10),
+			GlassShadow:            rgba(8, 5, 3, 0.24),
+			GlassArtworkBg:         rgba(246, 228, 200, 0.10),
+			GlassTrackRail:         rgba(246, 228, 200, 0.16),
+			VeilHorizontalAlphas:   [5]float32{0.70, 0.56, 0.34, 0.15, 0.04},
+			VeilBottomAlphas:       [3]float32{0.78, 0.42, 0},
+			TextPrimary:            rgb(246, 237, 223),
+			TextSecondary:          rgb(214, 199, 179),
+			TextMuted:              rgb(174, 157, 137),
+			WallpaperTextSecondary: rgb(234, 221, 203),
+			WallpaperTextMuted:     rgb(204, 189, 169),
+			WallpaperTextShadow:    rgba(12, 8, 5, 0.84),
+			TextOnAccent:           rgb(28, 22, 17),
+			BorderSubtle:           rgba(238, 214, 180, 0.11),
+			BorderStrong:           rgba(238, 214, 180, 0.26),
+			Accent:                 rgb(216, 164, 102),
+			AccentHover:            rgb(228, 181, 122),
+			AccentPressed:          rgb(194, 143, 84),
+			AccentSoft:             rgba(216, 164, 102, 0.22),
+			AccentBorder:           rgba(216, 164, 102, 0.64),
+			NoticeBg:               rgba(44, 37, 31, 0.92),
+			NoticeBorder:           rgba(232, 204, 166, 0.20),
+			Danger:                 rgb(228, 122, 108),
+			TrackRail:              rgba(246, 228, 200, 0.15),
+			TrackBuffer:            rgba(246, 228, 200, 0.28),
+			TrackFill:              rgb(216, 164, 102),
+			ArtworkPlaceholder:     rgba(246, 228, 200, 0.09),
+			VinylDisc:              rgb(18, 15, 13),
+			VinylGroove:            rgba(242, 224, 194, 0.10),
+		},
+		Metrics: defaultMetrics(),
+		Fonts:   defaultFonts(),
+	}
+}
+
 // Resolve picks the active built-in token set for the selected theme ID, polarity mode, and OS dark state.
 func Resolve(themeID string, mode domain.ThemeMode, systemDark bool) Tokens {
 	wantDark := false
@@ -314,7 +454,9 @@ func Resolve(themeID string, mode domain.ThemeMode, systemDark bool) Tokens {
 		wantDark = false
 	}
 
-	switch themeID {
+	switch strings.TrimSpace(themeID) {
+	case domain.WarmVinylThemeID:
+		return WarmVinyl()
 	case domain.DefaultThemeID, domain.DefaultDarkThemeID, "":
 		if wantDark {
 			return SumiDark()

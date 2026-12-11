@@ -40,14 +40,42 @@ type StorageInfo struct {
 	CacheDir      string
 }
 
+// ThemeOption describes an available built-in or user-provided JSON theme.
+type ThemeOption struct {
+	ID      string
+	Name    string
+	Variant string // "light" or "dark"
+	Custom  bool
+	Path    string
+}
+
+// AmbientRGB holds a UI-agnostic 8-bit sRGB triple for cover-extracted fluid atmosphere.
+type AmbientRGB struct {
+	R uint8
+	G uint8
+	B uint8
+}
+
+// AmbientPalette holds four harmonized desaturated ambient colors for both light and dark surfaces.
+type AmbientPalette struct {
+	Valid bool
+	Light [4]AmbientRGB
+	Dark  [4]AmbientRGB
+}
+
 // Snapshot is an immutable frame model consumed by internal/ui.
 type Snapshot struct {
-	Section        NavSection
-	Settings       AppSettings
-	SystemDark     bool
-	NowPlayingOpen bool
-	QueueOpen      bool
-	StatusNotice   string
+	Section            NavSection
+	Settings           AppSettings
+	SystemDark         bool
+	Themes             []ThemeOption
+	Ambient            AmbientPalette
+	NowPlayingOpen     bool
+	Fullscreen         bool
+	QueueOpen          bool
+	CommandPaletteOpen bool
+	LyricOffsetMS      int64
+	StatusNotice       string
 	Storage        StorageInfo
 	Wallpapers     []WallpaperItem
 	WallpaperBusy  bool
@@ -78,11 +106,28 @@ type Snapshot struct {
 type ActionKind string
 
 const (
-	ActionNavigate             ActionKind = "navigate"
-	ActionSetThemeMode         ActionKind = "set_theme_mode"
-	ActionSetCloseAction       ActionKind = "set_close_action"
-	ActionSetFluidInMain       ActionKind = "set_fluid_in_main"
-	ActionSetReducedMotion     ActionKind = "set_reduced_motion"
+	ActionNavigate                  ActionKind = "navigate"
+	ActionSetThemeID                ActionKind = "set_theme_id"
+	ActionReloadThemes              ActionKind = "reload_themes"
+	ActionOpenThemesDir             ActionKind = "open_themes_dir"
+	ActionSetThemeMode              ActionKind = "set_theme_mode"
+	ActionSetCloseAction            ActionKind = "set_close_action"
+	ActionSetFluidInMain            ActionKind = "set_fluid_in_main"
+	ActionSetDynamicCoverColors     ActionKind = "set_dynamic_cover_colors"
+	ActionSetReducedMotion          ActionKind = "set_reduced_motion"
+	ActionSetNowPlayingSkin         ActionKind = "set_now_playing_skin"
+	ActionToggleFullscreen          ActionKind = "toggle_fullscreen"
+	ActionSetFullscreen             ActionKind = "set_fullscreen"
+	ActionSetLyricOverlayVisible    ActionKind = "set_lyric_overlay_visible"
+	ActionToggleLyricOverlay        ActionKind = "toggle_lyric_overlay"
+	ActionSetLyricOverlayLocked     ActionKind = "set_lyric_overlay_locked"
+	ActionToggleLyricOverlayLocked  ActionKind = "toggle_lyric_overlay_locked"
+	ActionSetLyricOverlaySingleLine ActionKind = "set_lyric_overlay_single_line"
+	ActionSetLyricOverlayFontSize   ActionKind = "set_lyric_overlay_font_size"
+	ActionAdjustLyricOffset         ActionKind = "adjust_lyric_offset"
+	ActionResetLyricOffset          ActionKind = "reset_lyric_offset"
+	ActionSetCommandPaletteOpen     ActionKind = "set_command_palette_open"
+	ActionToggleCommandPalette      ActionKind = "toggle_command_palette"
 	ActionPickWallpaper        ActionKind = "pick_wallpaper"
 	ActionSelectWallpaper      ActionKind = "select_wallpaper"
 	ActionApplyWallpaperBoth   ActionKind = "apply_wallpaper_both"
