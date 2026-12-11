@@ -271,3 +271,91 @@ func TestMyGoRuntimeSearchStreamLyricsAndSecretSettings(t *testing.T) {
 	}
 	mu.Unlock()
 }
+
+func TestMyGoDefaultExportPreviewHostHintsAndConfigSuggestions(t *testing.T) {
+	manifest := `{
+  "id": "mygo-default-export",
+  "name": "MyGo Default Export",
+  "version": "1.0.0",
+  "main": "index.js",
+  "playback": "stream",
+  "permissions": {"network": ["*"]},
+  "settings": [
+    {"key": "serverUrl", "label": "Server URL", "type": "text", "default": "https://demo.navidrome.org"}
+  ]
+}`
+	script := `
+export default {
+  async search({query}) {
+    return {tracks: [{id: "def-1", name: "Song " + query, duration: 120000, artists: [{name: "A"}]}]};
+  },
+  stream({id}) {
+    return {url: host.setting("serverUrl") + "/stream/" + id};
+  }
+};
+`
+	fixture := writeMyGoFixture(t, manifest, script)
+	pluginsDir := filepath.Join(t.TempDir(), "plugins")
+
+	preview, err := PreviewImport(fixture, pluginsDir)
+	if err != nil {
+		t.Fatalf("PreviewImport default export: %v", err)
+	}
+	if !preview.PendingHostAuth || len(preview.HostAuthHints) == 0 {
+		t.Fatalf("expected PendingHostAuth and HostAuthHints, got pending=%v hints=%v", preview.PendingHostAuth, preview.HostAuthHints)
+	}
+	if !strings.Contains(strings.Join(preview.HostAuthHints, "\n"), "demo.navidrome.org") {
+		t.Fatalf("expected default server host in preview hints, got %v", preview.HostAuthHints)
+	}
+	if !preview.Manifest.HasCapability(domain.CapSearch) || !preview.Manifest.HasCapability(domain.CapStream) {
+		t.Fatalf("expected search + stream capabilities from default export, got %+v", preview.Manifest.Capabilities)
+	}
+
+	// Verify SuggestPluginHosts extracts both explicit port LAN hosts and bare public domains, and filters already-granted ones.
+	suggested := domain.SuggestPluginHosts(preview.Manifest, map[string]string{
+		"serverUrl": "http://192.168.1.50:4533/rest",
+	}, nil)
+	if len(suggested) != 1 || suggested[0] != "192.168.1.50:4533" {
+		t.Fatalf("expected suggested=[192.168.1.50:4533], got %v", suggested)
+	}
+	if afterGrant := domain.SuggestPluginHosts(preview.Manifest, map[string]string{
+		"serverUrl": "http://192.168.1.50:4533/rest",
+	}, []string{"192.168.1.50:4533"}); len(afterGrant) != 0 {
+		t.Fatalf("expected empty suggestions after grant, got %v", afterGrant)
+	}
+
+	// Install and execute search hook through the real sandboxed Manager.
+	ctx := context.Background()
+	if _, err := Install(fixture, pluginsDir); err != nil {
+		t.Fatalf("Install default export: %v", err)
+	}
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	cm, err := cache.NewManager(filepath.Join(t.TempDir(), "cache"), 64*1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(ManagerOptions{
+		PluginsDir: pluginsDir,
+		Store:      st,
+		Secrets:    NewMemorySecretStore(),
+		Cache:      cm,
+		Registry:   source.NewRegistry(),
+		Enabled:    map[string]bool{"mygo-default-export": true},
+	})
+	t.Cleanup(mgr.Close)
+	if err := mgr.ReloadAll(ctx); err != nil {
+		t.Fatalf("ReloadAll: %v", err)
+	}
+	inst := mgr.Instance("mygo-default-export")
+	if inst == nil {
+		t.Fatal("default export plugin was not loaded")
+	}
+	page, err := inst.Search(ctx, "mist", domain.CatalogTrack, 1)
+	if err != nil || len(page.Tracks) != 1 || page.Tracks[0].Title != "Song mist" {
+		t.Fatalf("Search via default export = (%+v, %v)", page, err)
+	}
+}

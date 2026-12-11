@@ -71,11 +71,6 @@ func ConvertManifest(raw []byte, exports []string) (ManifestResult, error) {
 	if len(up.Permissions.RequestHeaders) > 0 {
 		return ManifestResult{}, errors.New("暂不支持 MyGo Music requestHeaders 自动附加权限")
 	}
-	for _, name := range exports {
-		if name == "default" {
-			return ManifestResult{}, errors.New("当前导入器需要命名导出，暂不支持 default export")
-		}
-	}
 
 	m := domain.PluginManifest{
 		SchemaVersion: domain.PluginSchemaVersion,

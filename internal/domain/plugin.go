@@ -2,7 +2,11 @@ package domain
 
 import (
 	"maps"
+	"net"
+	"net/netip"
+	"net/url"
 	"slices"
+	"strings"
 )
 
 const (
@@ -212,6 +216,8 @@ type PluginImportPreview struct {
 	ExistingVersion       string
 	Manifest              PluginManifest
 	PermissionEscalations []string
+	PendingHostAuth       bool
+	HostAuthHints         []string
 	Warnings              []string
 }
 
@@ -223,8 +229,140 @@ func (p *PluginImportPreview) Clone() *PluginImportPreview {
 	cp := *p
 	cp.Manifest = p.Manifest.Clone()
 	cp.PermissionEscalations = slices.Clone(p.PermissionEscalations)
+	cp.HostAuthHints = slices.Clone(p.HostAuthHints)
 	cp.Warnings = slices.Clone(p.Warnings)
 	return &cp
+}
+
+// ExtractGrantHostFromSetting parses an http/https URL (or bare host:port for server-like keys)
+// into a canonical grant target ("host" or "host:port"), lowercase hostname, and effective port.
+func ExtractGrantHostFromSetting(key, raw string) (grant, host, port string, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n*?#\\") {
+		return "", "", "", false
+	}
+	if strings.Contains(trimmed, "://") {
+		u, err := url.Parse(trimmed)
+		if err != nil || u.User != nil {
+			return "", "", "", false
+		}
+		scheme := strings.ToLower(u.Scheme)
+		if scheme != "http" && scheme != "https" {
+			return "", "", "", false
+		}
+		h := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+		if h == "" {
+			return "", "", "", false
+		}
+		explicitPort := u.Port()
+		effPort := explicitPort
+		if effPort == "" {
+			if scheme == "https" {
+				effPort = "443"
+			} else {
+				effPort = "80"
+			}
+		}
+		if explicitPort != "" {
+			return net.JoinHostPort(h, explicitPort), h, effPort, true
+		}
+		return h, h, effPort, true
+	}
+	// Accept bare host:port only for setting keys that clearly indicate a server/host/endpoint.
+	lowerKey := strings.ToLower(key)
+	if !(strings.Contains(lowerKey, "server") || strings.Contains(lowerKey, "host") || strings.Contains(lowerKey, "url") || strings.Contains(lowerKey, "endpoint")) {
+		return "", "", "", false
+	}
+	if strings.ContainsRune(trimmed, '/') || strings.ContainsRune(trimmed, '@') {
+		return "", "", "", false
+	}
+	if h, p, err := net.SplitHostPort(trimmed); err == nil {
+		h = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+		if h == "" || p == "" {
+			return "", "", "", false
+		}
+		return net.JoinHostPort(h, p), h, p, true
+	}
+	return "", "", "", false
+}
+
+// SuggestPluginHosts inspects configured setting values (or manifest defaults when values is nil)
+// and returns normalized hosts that are not yet authorized by manifest.Permissions.Network or granted.
+func SuggestPluginHosts(manifest PluginManifest, values map[string]string, granted []string) []string {
+	if !manifest.Permissions.LocalNetwork {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []string
+	check := func(key, raw string) {
+		grant, host, port, ok := ExtractGrantHostFromSetting(key, raw)
+		if !ok || seen[grant] {
+			return
+		}
+		if isHostAlreadyGranted(host, port, granted) {
+			return
+		}
+		if !isLocalLiteralHost(host) && matchesNetworkAllowlist(host, manifest.Permissions.Network) {
+			return
+		}
+		seen[grant] = true
+		out = append(out, grant)
+	}
+	for _, field := range manifest.Settings {
+		if field.Type == SettingSecret || field.Type == SettingBool {
+			continue
+		}
+		if values != nil {
+			if val, ok := values[field.Key]; ok && strings.TrimSpace(val) != "" {
+				check(field.Key, val)
+				continue
+			}
+		}
+		if strings.TrimSpace(field.Default) != "" {
+			check(field.Key, field.Default)
+		}
+	}
+	return out
+}
+
+func isHostAlreadyGranted(host, port string, grants []string) bool {
+	hostPort := net.JoinHostPort(host, port)
+	for _, g := range grants {
+		g = strings.ToLower(strings.TrimSpace(g))
+		if g == host || g == hostPort {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesNetworkAllowlist(host string, patterns []string) bool {
+	for _, pat := range patterns {
+		pat = strings.ToLower(strings.TrimSpace(pat))
+		if strings.HasPrefix(pat, "*.") {
+			suffix := strings.TrimPrefix(pat, "*.")
+			if strings.HasSuffix(host, "."+suffix) && len(host) > len(suffix)+1 {
+				return true
+			}
+			continue
+		}
+		if host == pat {
+			return true
+		}
+	}
+	return false
+}
+
+func isLocalLiteralHost(host string) bool {
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	ip = ip.Unmap()
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
 }
 
 // CatalogKind identifies the entity type searched or opened in Discover / Search.

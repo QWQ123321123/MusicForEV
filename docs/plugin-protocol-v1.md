@@ -83,17 +83,17 @@ MusicForEV 提供精简、独立的纯 Go JavaScript 插件协议（基于 `gith
 支持范围：
 
 - 命名导出 `home` / `browse` / `search` / `stream` / `lyrics`，以及用于补充集合能力的 `album` / `artist` / `playlist`；对应映射为 `browse`、`search`、`stream`、`lyrics` 能力。
-- `export function` / `export async function` / `export const` / `export { a as b }`；`export default { ... }` 语法可解析，但当前导入器要求命名导出，会明确拒绝。
+- 支持 `export function` / `export async function` / `export const` / `export { a as b }`，以及单文件 `export default { ... }` 与 `const plugin = { ... }; export default plugin;` 默认对象导出形式。
 - 异步钩子可返回 Promise，但 Promise 必须在钩子返回时已同步落定：兼容层在同步工作线程内检查 `PromiseState`，不运行事件循环。`fetch` 由宿主同步 `host.http.fetch` 实现并包装为已落定 Promise。
 - 运行时额外注入 `host.setting(key)`（secret 字段自动转读系统密钥环）与全局 `fetch`，供上游单文件插件按原有写法读取设置与请求 API。
 - 上游 `settings[].type: "password"` 自动映射为 v1 `secret`，强制经系统密钥环保存；含 secret 设置的插件必须声明 `permissions.secrets: true`。
-- 上游 `permissions.network: ["*"]` 不会放行全网：归一化为空白名单并开启 `localNetwork`，安装后由用户逐主机显式授权。
+- 上游 `permissions.network: ["*"]` 不会放行全网：归一化为空白名单并开启 `localNetwork`，导入预览会明确提示缺失的主机授权，安装后可根据配置中的服务器 URL 一键授权对应主机；也支持直接拖拽 `.zip` 或插件文件夹到主窗口触发权限预览。
 
 明确不支持（导入或调用时直接报错）：
 
 - `import` / 动态导入 / re-export / 顶层 `await` / CommonJS 与 ESM 混用；Node.js 内置模块、`require`、定时器、事件循环与任意子进程 API。
 - `permissions.process` 与 `permissions.requestHeaders`（导入时直接拒绝）；自定义 `navigation` 页面仅告警跳过、不会导入。
-- 仅使用 `default export` 的插件、多文件依赖及非 `playback: "stream"` 的上游插件。
+- 动态表达式形式的 `default export`（例如导出函数调用返回值或非对象字面量）、多文件依赖及非 `playback: "stream"` 的上游插件。
 - `host.crypto.md5` 等未提供的宿主密码学 API 会明确失败；需要协议级 MD5 的插件应在自身 JS 中实现，并使用 `host.random.hex` 生成 salt。
 - 上游 `minAppVersion` 仅作提示，不与 MusicForEV 版本混比；未映射的账号、评论、电台、播客等导出不会注册。
 

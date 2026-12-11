@@ -174,6 +174,7 @@ const (
 	ActionSelectPlugin         ActionKind = "select_plugin"
 	ActionImportPluginFolder   ActionKind = "import_plugin_folder"
 	ActionImportPluginZip      ActionKind = "import_plugin_zip"
+	ActionImportPluginPath     ActionKind = "import_plugin_path"
 	ActionConfirmPluginImport  ActionKind = "confirm_plugin_import"
 	ActionCancelPluginImport   ActionKind = "cancel_plugin_import"
 	ActionSetPluginsTab        ActionKind = "set_plugins_tab"

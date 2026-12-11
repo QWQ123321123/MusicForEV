@@ -155,6 +155,8 @@ func (h *pluginHost) HandleAction(action domain.Action) {
 		h.pickImport(true)
 	case domain.ActionImportPluginZip:
 		h.pickImport(false)
+	case domain.ActionImportPluginPath:
+		h.previewImportPath(action.StringValue)
 	case domain.ActionConfirmPluginImport:
 		h.confirmImport()
 	case domain.ActionCancelPluginImport:
@@ -276,6 +278,26 @@ func (h *pluginHost) postNotice(msg string) {
 			h.ctrl.SetNotice(msg)
 		}
 	})
+}
+
+func (h *pluginHost) previewImportPath(path string) {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return
+	}
+	go func() {
+		preview, perr := h.mgr.PreviewImport(trimmed)
+		h.win.Update(func() {
+			if h.closed {
+				return
+			}
+			if perr != nil {
+				h.ctrl.SetNotice("拖入项不是有效的插件包：" + perr.Error())
+				return
+			}
+			cleanupPreviewTemp(h.ctrl.SetImportPreview(&preview))
+		})
+	}()
 }
 
 func (h *pluginHost) pickImport(directory bool) {
@@ -479,6 +501,15 @@ func (h *pluginHost) saveConfig(pluginID string, publicVals, secretVals map[stri
 			if err != nil {
 				h.ctrl.SetNotice("保存插件配置失败：" + err.Error())
 				return
+			}
+			for _, p := range list {
+				if p.Manifest.ID == pluginID {
+					if suggested := domain.SuggestPluginHosts(p.Manifest, p.Settings, p.LocalHosts); len(suggested) > 0 {
+						h.ctrl.SetNotice(fmt.Sprintf("已保存插件配置；检测到未授权主机 %s，请在下方点击「一键授权」放行。", strings.Join(suggested, "、")))
+						return
+					}
+					break
+				}
 			}
 			h.ctrl.SetNotice("已保存插件配置（敏感字段已隔离存入系统密钥环）")
 		})

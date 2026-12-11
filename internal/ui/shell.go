@@ -334,7 +334,12 @@ func (s *Shell) View(c *mygoui.Context) {
 		rootBg = mygoui.Transparent
 	}
 
-	mygoui.Box(c.Key("shell-root")).Fill().Clip().Background(rootBg).Transition(mp.surfaceColors).Children(func() {
+	shellRoot := mygoui.Box(c.Key("shell-root")).Fill().Clip().Background(rootBg).Transition(mp.surfaceColors)
+	dragOver := shellRoot.FileDragOver()
+	if dropped := shellRoot.DroppedFiles(); len(dropped) > 0 {
+		s.dispatch(domain.Action{Kind: domain.ActionImportPluginPath, StringValue: dropped[0]})
+	}
+	shellRoot.Children(func() {
 		if mainFluid {
 			fluidAlpha := float32(0.42)
 			if tok.IsDark() {
@@ -385,7 +390,50 @@ func (s *Shell) View(c *mygoui.Context) {
 			s.cmdWasOpen = false
 			s.cmdFocus = false
 		}
+
+		if dragOver {
+			s.renderFileDropOverlay(c, tok, pal)
+		}
 	})
+}
+
+func (s *Shell) renderFileDropOverlay(c *mygoui.Context, tok theme.Tokens, pal uiPalette) {
+	scrim := theme.Color{R: 16, G: 16, B: 20, A: 0.42}
+	if tok.IsDark() {
+		scrim = theme.Color{R: 0, G: 0, B: 0, A: 0.58}
+	}
+	mygoui.Box(c.Key("file-drop-overlay")).
+		Absolute().
+		Top(0).
+		Right(0).
+		Bottom(0).
+		Left(0).
+		ZIndex(26).
+		IgnoreInput(true).
+		Background(toColor(scrim)).
+		Center().
+		Children(func() {
+			mygoui.Column(c.Key("file-drop-card")).
+				Width(420).
+				Padding(28, 32, 28, 32).
+				Gap(10).
+				Radius(tok.Metrics.RadiusLG).
+				Background(toColor(tok.Colors.OverlayCardBg.WithAlpha(0.96))).
+				Border(2, toColor(pal.accent)).
+				Center().
+				Children(func() {
+					mygoui.Icon(c, iconPuzzle).Width(32).Height(32).TextColor(toColor(pal.accent))
+					mygoui.Text(c, "松开以预览并导入插件").
+						FontSize(18).
+						FontWeight(600).
+						TextColor(toColor(pal.textPrimary))
+					mygoui.Text(c, "支持 MusicForEV v1 与 MyGo Music 兼容插件（.zip 压缩包或插件文件夹），导入前将自动校验并展示权限清单。").
+						FontSize(tok.Metrics.FontSM).
+						TextColor(toColor(pal.textSecondary)).
+						TextAlign(mygoui.Center).
+						LineHeight(1.55)
+				})
+		})
 }
 
 func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {

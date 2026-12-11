@@ -1262,6 +1262,15 @@ func (c *Controller) Dispatch(action domain.Action) {
 				pluginHook = c.hooks.OnPluginAction
 			}
 		}
+	case domain.ActionImportPluginPath:
+		if strings.TrimSpace(action.StringValue) != "" {
+			c.section = domain.NavPlugins
+			c.market.Tab = domain.PluginsTabInstalled
+			c.nowPlayingOpen = false
+			c.commandPaletteOpen = false
+			forwardedPlugin = action
+			pluginHook = c.hooks.OnPluginAction
+		}
 	case domain.ActionImportPluginFolder,
 		domain.ActionImportPluginZip,
 		domain.ActionConfirmPluginImport,

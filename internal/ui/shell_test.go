@@ -1627,3 +1627,102 @@ func TestLyricsOverlayViewTwoLineSingleLineAndLockedMode(t *testing.T) {
 		t.Fatalf("expected locked overlay to hide toolbar chrome and keep lyrics: %q", tt.Texts())
 	}
 }
+
+func TestShellPluginAutoHostSuggestionPreviewHintsAndFileDrop(t *testing.T) {
+	plg := domain.PluginInfo{
+		Manifest: domain.PluginManifest{
+			SchemaVersion: 1,
+			Runtime:       domain.PluginRuntimeMyGoMusic,
+			ID:            "mygo-navidrome",
+			Name:          "Navidrome 兼容插件",
+			Version:       "1.0.0",
+			Main:          "index.js",
+			Capabilities:  []domain.PluginCapability{domain.CapSearch, domain.CapStream},
+			Permissions:   domain.PluginPermissions{LocalNetwork: true},
+			Settings: []domain.PluginSettingField{
+				{Key: "serverUrl", Label: "服务器地址", Type: domain.SettingText, Default: "http://192.168.1.20:4533"},
+			},
+		},
+		Enabled:  true,
+		Loaded:   true,
+		Settings: map[string]string{"serverUrl": "http://192.168.1.20:4533/rest"},
+	}
+
+	var actions []domain.Action
+	state, _, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:          domain.NavPlugins,
+		Settings:         domain.DefaultSettings(),
+		Plugins:          []domain.PluginInfo{plg},
+		SelectedPluginID: plg.Manifest.ID,
+		ImportPreview: &domain.PluginImportPreview{
+			SourcePath:      `C:\downloads\navidrome.zip`,
+			IsZip:           true,
+			FileCount:       2,
+			TotalBytes:      4096,
+			Manifest:        plg.Manifest,
+			PendingHostAuth: true,
+			HostAuthHints:   []string{"默认配置涉及未授权主机：192.168.1.20:4533；安装后可在插件详情页点击「一键授权」放行。"},
+		},
+	}, nil, func(a domain.Action) {
+		actions = append(actions, a)
+	})
+	tt.SetSize(1160, 1400)
+	tt.Frame()
+
+	// Import preview must display explicit missing host authorization guidance.
+	if !tt.HasText("安装后需授权网络主机") || !tt.HasText("默认配置涉及未授权主机：192.168.1.20:4533") {
+		t.Fatalf("expected explicit host auth hint in import preview: %q", tt.Texts())
+	}
+	state.ImportPreview = nil
+	tt.Frame()
+
+	// Detail panel must auto-suggest unauthorized host from plugin config URL with one-click grant.
+	if !tt.HasText("检测到插件配置中的未授权主机") {
+		t.Fatalf("expected auto-suggested host banner in plugin detail: %q", tt.Texts())
+	}
+	if err := tt.Click("一键授权 192.168.1.20:4533"); err != nil {
+		t.Fatalf("click one-click host grant failed: %v", err)
+	}
+	foundGrant := false
+	for _, a := range actions {
+		if a.Kind == domain.ActionGrantLocalNetwork && a.PluginID == plg.Manifest.ID && a.StringValue == "192.168.1.20:4533" {
+			foundGrant = true
+		}
+	}
+	if !foundGrant {
+		t.Fatalf("expected ActionGrantLocalNetwork for 192.168.1.20:4533, got %+v", actions)
+	}
+
+	// Once host is granted, auto-suggestion strip must disappear cleanly.
+	state.Plugins[0].LocalHosts = []string{"192.168.1.20:4533"}
+	tt.Frame()
+	if tt.HasText("检测到插件配置中的未授权主机") {
+		t.Fatalf("expected host suggestion banner to hide once granted: %q", tt.Texts())
+	}
+
+	// Dragging a plugin archive over the window renders the drop cue; dropping dispatches ActionImportPluginPath.
+	if !tt.DragFiles(480, 360) {
+		t.Fatal("expected shell-root to accept dragged files")
+	}
+	tt.Frame()
+	if !tt.HasText("松开以预览并导入插件") {
+		t.Fatalf("expected file drop overlay while dragging over window: %q", tt.Texts())
+	}
+	const droppedZip = `C:\downloads\demo-plugin.zip`
+	if !tt.DropFiles(480, 360, droppedZip) {
+		t.Fatal("expected shell-root to consume dropped files")
+	}
+	tt.Frame()
+	foundDrop := false
+	for _, a := range actions {
+		if a.Kind == domain.ActionImportPluginPath && a.StringValue == droppedZip {
+			foundDrop = true
+		}
+	}
+	if !foundDrop {
+		t.Fatalf("expected ActionImportPluginPath(%q), got %+v", droppedZip, actions)
+	}
+	if tt.HasText("松开以预览并导入插件") {
+		t.Fatal("expected file drop overlay to hide after drop")
+	}
+}

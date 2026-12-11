@@ -118,7 +118,7 @@ func (s *Shell) renderPluginsPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 			card := s.newSurfaceCard(c.Key("plugins-empty-card"), tok, pal, mp)
 			card.Children(func() {
 				mygoui.Text(c, "PLUGINS · V1 SANDBOX").FontSize(tok.Metrics.FontXS).FontWeight(600).TextColor(toColor(pal.accent))
-				mygoui.Text(c, "尚未安装第三方音源或歌词插件。点击上方“导入文件夹”或“导入 ZIP”，安装前会先校验 plugin.json 并展示权限清单。仓库内附带零抓取的 Mock Catalog 与 Subsonic / Navidrome 插件，可在“插件市场”内置示例源中直接安装体验。").
+				mygoui.Text(c, "尚未安装第三方音源或歌词插件。点击上方“导入文件夹”或“导入 ZIP”，或直接将 .zip 压缩包 / 插件文件夹拖入窗口，安装前会自动校验 plugin.json（含 MyGo Music 兼容转换）并展示权限清单。仓库内附带零抓取的 Mock Catalog 与 Subsonic / Navidrome 插件，可在“插件市场”内置示例源中直接安装体验。").
 					FontSize(tok.Metrics.FontBody).
 					TextColor(toColor(pal.textSecondary)).
 					LineHeight(1.7)
@@ -282,6 +282,28 @@ func (s *Shell) renderImportPreviewCard(c *mygoui.Context, tok theme.Tokens, pal
 						mygoui.Text(c.Key(fmt.Sprintf("prev-esc-%d", i)), "· "+esc).
 							FontSize(tok.Metrics.FontXS).
 							TextColor(toColor(pal.textPrimary))
+					}
+				})
+		}
+
+		if prev.PendingHostAuth || len(prev.HostAuthHints) > 0 {
+			mygoui.Column(c.Key("prev-host-auth-box")).
+				FillWidth().
+				Padding(10, 12, 10, 12).
+				Gap(4).
+				Radius(tok.Metrics.RadiusSM).
+				Background(toColor(pal.accentSoft)).
+				Border(1, toColor(pal.accentBorder)).
+				Children(func() {
+					mygoui.Text(c, "安装后需授权网络主机").
+						FontSize(tok.Metrics.FontXS).
+						FontWeight(600).
+						TextColor(toColor(pal.accent))
+					for i, hint := range prev.HostAuthHints {
+						mygoui.Text(c.Key(fmt.Sprintf("prev-host-hint-%d", i)), "· "+hint).
+							FontSize(tok.Metrics.FontXS).
+							TextColor(toColor(pal.textPrimary)).
+							LineHeight(1.45)
 					}
 				})
 		}
@@ -528,8 +550,24 @@ func (s *Shell) renderPluginSettingsForm(c *mygoui.Context, tok theme.Tokens, pa
 	})
 }
 
+func (s *Shell) suggestedPluginHosts(info domain.PluginInfo) []string {
+	merged := make(map[string]string, len(info.Manifest.Settings))
+	for k, v := range info.Settings {
+		merged[k] = v
+	}
+	if s.pluginDraftID == info.Manifest.ID {
+		for i, k := range s.pluginDraftKeys {
+			if i < len(s.pluginDraftVals) && strings.TrimSpace(s.pluginDraftVals[i]) != "" {
+				merged[k] = s.pluginDraftVals[i]
+			}
+		}
+	}
+	return domain.SuggestPluginHosts(info.Manifest, merged, info.LocalHosts)
+}
+
 func (s *Shell) renderLocalNetworkGrants(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, info domain.PluginInfo) {
 	pid := info.Manifest.ID
+	suggested := s.suggestedPluginHosts(info)
 	grantSubmit := func() {
 		val := strings.TrimSpace(s.localHostDraft)
 		if val == "" {
@@ -541,6 +579,29 @@ func (s *Shell) renderLocalNetworkGrants(c *mygoui.Context, tok theme.Tokens, pa
 	mygoui.Column(c.Key("pd-local-"+pid)).FillWidth().Gap(8).Children(func() {
 		mygoui.Text(c, "自定义主机授权（本机 / 局域网 / 自建服务器）").FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
 		mygoui.Text(c, "默认阻止访问回环地址与内网 IP；仅放行下方已显式授权的主机或 host:port。自建 Subsonic / Navidrome 等服务器也需在此逐项放行。").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+		if len(suggested) > 0 {
+			mygoui.Column(c.Key("pd-local-suggest-"+pid)).
+				FillWidth().
+				Padding(10, 12, 10, 12).
+				Gap(8).
+				Radius(tok.Metrics.RadiusSM).
+				Background(toColor(pal.accentSoft)).
+				Border(1, toColor(pal.accentBorder)).
+				Children(func() {
+					mygoui.Text(c, "检测到插件配置中的未授权主机，点击即可一键授权：").
+						FontSize(tok.Metrics.FontXS).
+						FontWeight(500).
+						TextColor(toColor(pal.textPrimary))
+					mygoui.Row(c.Key("pd-local-suggest-chips-"+pid)).FillWidth().Wrap().Gap(6).Children(func() {
+						for i, h := range suggested {
+							target := h
+							s.renderChoiceChip(c, tok, pal, mp, "", fmt.Sprintf("btn-suggest-grant-%s-%d", pid, i), "一键授权 "+target, true, func() {
+								s.dispatch(domain.Action{Kind: domain.ActionGrantLocalNetwork, PluginID: pid, StringValue: target})
+							})
+						}
+					})
+				})
+		}
 		if len(info.LocalHosts) > 0 {
 			mygoui.Row(c.Key("pd-local-chips-"+pid)).FillWidth().Wrap().Gap(6).Children(func() {
 				for i, h := range info.LocalHosts {

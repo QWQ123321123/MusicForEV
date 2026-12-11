@@ -51,15 +51,26 @@ export const lyrics = async ({id}) => ({lrc: "[00:01.00]" + id});
 }
 
 func TestTransformDefaultObject(t *testing.T) {
-	result, err := Transform("default.js", `export default { search({query}) { return {tracks: []}; } };`)
+	src := `
+function lyrics({id}) { return {lrc: "[00:01.00]" + id}; }
+export default {
+  search({query}) { return {tracks: [{id: query}]}; },
+  async stream({id}) { return {url: "https://example.com/" + id}; },
+  lyrics,
+};`
+	result, err := Transform("default.js", src)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(result.Exports, ",") != "default" {
-		t.Fatalf("expected Exports=[default], got %v", result.Exports)
+	if strings.Join(result.Exports, ",") != "search,stream,lyrics" {
+		t.Fatalf("expected Exports=[search stream lyrics], got %v", result.Exports)
 	}
-	if _, err := ConvertManifest([]byte(`{"id":"def","name":"Def","version":"1","main":"index.js","playback":"stream"}`), result.Exports); err == nil || !strings.Contains(err.Error(), "default export") {
-		t.Fatalf("expected explicit default export rejection, got %v", err)
+	conv, err := ConvertManifest([]byte(`{"id":"def","name":"Def","version":"1","main":"index.js","playback":"stream"}`), result.Exports)
+	if err != nil {
+		t.Fatalf("ConvertManifest default object failed: %v", err)
+	}
+	if len(conv.Manifest.Capabilities) != 3 {
+		t.Fatalf("expected 3 mapped capabilities, got %+v", conv.Manifest.Capabilities)
 	}
 	rt := goja.New()
 	module := rt.NewObject()
@@ -68,8 +79,41 @@ func TestTransformDefaultObject(t *testing.T) {
 	if _, err := rt.RunScript("default.js", result.Source); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := goja.AssertFunction(module.Get("exports").ToObject(rt).Get("search")); !ok {
-		t.Fatal("default object export was not preserved")
+	exports := module.Get("exports").ToObject(rt)
+	for _, fn := range []string{"search", "stream", "lyrics"} {
+		if _, ok := goja.AssertFunction(exports.Get(fn)); !ok {
+			t.Fatalf("default object hook %q was not exported", fn)
+		}
+	}
+}
+
+func TestTransformDefaultIdentifierObject(t *testing.T) {
+	src := `
+async function home() { return {sections: []}; }
+const plugin = {
+  home,
+  "search": ({query}) => ({tracks: [{id: query}]}),
+  stream({id}) { return {url: "https://example.com/" + id}; },
+};
+export default plugin;
+`
+	result, err := Transform("ident.js", src)
+	if err != nil {
+		t.Fatalf("Transform default identifier failed: %v", err)
+	}
+	if strings.Join(result.Exports, ",") != "home,search,stream" {
+		t.Fatalf("expected Exports=[home search stream], got %v", result.Exports)
+	}
+	rt := goja.New()
+	module := rt.NewObject()
+	_ = module.Set("exports", rt.NewObject())
+	_ = rt.Set("module", module)
+	if _, err := rt.RunScript("ident.js", result.Source); err != nil {
+		t.Fatal(err)
+	}
+	exports := module.Get("exports").ToObject(rt)
+	if _, ok := goja.AssertFunction(exports.Get("search")); !ok {
+		t.Fatal("default identifier search hook was not exported")
 	}
 }
 

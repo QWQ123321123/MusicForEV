@@ -282,7 +282,21 @@ func inspectImportSource(sourcePath, pluginsDir string) (domain.PluginImportPrev
 		}
 	}
 	if manifest.Permissions.LocalNetwork {
-		preview.Warnings = append(preview.Warnings, "该插件声明了本机/局域网访问能力；安装后仍需你在插件设置中逐一授权目标地址。")
+		defaultHosts := domain.SuggestPluginHosts(manifest, nil, nil)
+		if len(manifest.Permissions.Network) == 0 {
+			preview.PendingHostAuth = true
+			if len(defaultHosts) > 0 {
+				preview.HostAuthHints = append(preview.HostAuthHints,
+					fmt.Sprintf("默认配置涉及未授权主机：%s；安装后可在插件详情页点击「一键授权」放行。", strings.Join(defaultHosts, "、")))
+			}
+			preview.HostAuthHints = append(preview.HostAuthHints,
+				"该插件未预设固定公网白名单（例如自建服务器或从 MyGo Music 通配权限转换而来）；安装后需在插件配置中填写服务器地址，并一键授权对应主机后才可联网。")
+		} else if len(defaultHosts) > 0 {
+			preview.PendingHostAuth = true
+			preview.HostAuthHints = append(preview.HostAuthHints,
+				fmt.Sprintf("默认配置中的主机 %s 不在固定域名白名单内；安装后可在插件详情页一键授权。", strings.Join(defaultHosts, "、")))
+		}
+		preview.Warnings = append(preview.Warnings, "该插件声明了本机/局域网或自定义主机访问能力；安装后需你在插件详情中显式授权目标地址。")
 	}
 	if manifest.Permissions.Secrets {
 		preview.Warnings = append(preview.Warnings, "该插件可读写归属其独立命名空间的系统密钥环凭据。")

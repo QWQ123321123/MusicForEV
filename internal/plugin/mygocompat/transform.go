@@ -30,8 +30,9 @@ func Transform(filename, source string) (TransformResult, error) {
 	if strings.Contains(source, "module.exports") || strings.Contains(source, "exports.") {
 		return TransformResult{}, errors.New("MyGo Music 兼容模式不接受 CommonJS 混合模块")
 	}
-	s := scanner{src: source}
+	s := scanner{src: source, topObjects: map[string][]string{}}
 	var bindings []exportBinding
+	var defaultExports []string
 	defaultExport := false
 	for s.pos < len(s.src) {
 		if err := s.skipIgnored(); err != nil {
@@ -49,6 +50,11 @@ func Transform(filename, source string) (TransformResult, error) {
 			if word == "import" && s.prevSignificant != '.' {
 				return TransformResult{}, errors.New("MyGo Music 兼容模式不支持 import/动态模块加载")
 			}
+			if s.depth == 0 && (word == "const" || word == "let" || word == "var") {
+				s.captureTopObjectDecl()
+				s.prevSignificant = rune(word[len(word)-1])
+				continue
+			}
 			if s.depth != 0 || word != "export" {
 				if keywordAllowsRegex(word) {
 					s.prevSignificant = '='
@@ -60,7 +66,7 @@ func Transform(filename, source string) (TransformResult, error) {
 			if defaultExport {
 				return TransformResult{}, errors.New("不支持混用多个 default/named export 形式")
 			}
-			if err := s.parseExport(start, &bindings, &defaultExport); err != nil {
+			if err := s.parseExport(start, &bindings, &defaultExport, &defaultExports); err != nil {
 				return TransformResult{}, fmt.Errorf("%s: %w", filename, err)
 			}
 			continue
@@ -97,7 +103,7 @@ func Transform(filename, source string) (TransformResult, error) {
 	}
 	var names []string
 	if defaultExport {
-		names = []string{"default"}
+		names = defaultExports
 	} else {
 		names = make([]string, len(bindings))
 		for i, b := range bindings {
@@ -112,9 +118,10 @@ type scanner struct {
 	pos             int
 	depth           int
 	prevSignificant rune
+	topObjects      map[string][]string
 }
 
-func (s *scanner) parseExport(start int, bindings *[]exportBinding, defaultExport *bool) error {
+func (s *scanner) parseExport(start int, bindings *[]exportBinding, defaultExport *bool, defaultExports *[]string) error {
 	s.blank(start, s.pos)
 	next := s.pos
 	s.skipSpace()
@@ -126,13 +133,41 @@ func (s *scanner) parseExport(start int, bindings *[]exportBinding, defaultExpor
 			return errors.New("不支持混用 default 与 named export")
 		}
 		s.pos += 7
-		s.skipSpace()
-		if s.pos >= len(s.src) || s.src[s.pos] != '{' {
-			return errors.New("default export 仅支持对象字面量")
+		if err := s.skipIgnored(); err != nil {
+			return err
 		}
-		// "export default " and "module.exports=" have the same byte length.
-		s.src = s.src[:start] + "module.exports=" + s.src[s.pos:]
+		if s.pos >= len(s.src) {
+			return errors.New("export default 后缺少对象表达式")
+		}
+		exprStart := s.pos
+		var extracted []string
+		switch {
+		case s.src[exprStart] == '{':
+			keys, err := scanObjectKeys(s.src, exprStart)
+			if err != nil {
+				return err
+			}
+			extracted = keys
+		case isIdentStartAt(s.src, exprStart):
+			p := exprStart
+			ident := readIdent(s.src, &p)
+			keys, ok := s.topObjects[ident]
+			if !ok {
+				return fmt.Errorf("export default %s 未绑定到顶层对象字面量", ident)
+			}
+			extracted = keys
+		default:
+			return errors.New("default export 仅支持对象字面量或顶层对象变量")
+		}
+		if len(extracted) == 0 {
+			return errors.New("default export 对象未声明任何可识别的钩子属性")
+		}
+		const prefix = "module.exports="
+		s.src = s.src[:start] + prefix + s.src[exprStart:]
+		s.pos = start + len(prefix)
+		s.prevSignificant = '='
 		*defaultExport = true
+		*defaultExports = extracted
 		return nil
 	}
 	if strings.HasPrefix(s.src[s.pos:], "async") && identBoundary(s.src, s.pos+5) {
@@ -397,4 +432,210 @@ func keywordAllowsRegex(word string) bool {
 	default:
 		return false
 	}
+}
+
+func (s *scanner) skipSpaceAndComments() error {
+	for s.pos < len(s.src) {
+		r, size := utf8.DecodeRuneInString(s.src[s.pos:])
+		if unicode.IsSpace(r) {
+			s.pos += size
+			continue
+		}
+		if r == '/' && s.pos+1 < len(s.src) && s.src[s.pos+1] == '/' {
+			s.pos += 2
+			for s.pos < len(s.src) && s.src[s.pos] != '\n' {
+				s.pos++
+			}
+			continue
+		}
+		if r == '/' && s.pos+1 < len(s.src) && s.src[s.pos+1] == '*' {
+			end := strings.Index(s.src[s.pos+2:], "*/")
+			if end < 0 {
+				return errors.New("未闭合的块注释")
+			}
+			s.pos += end + 4
+			continue
+		}
+		return nil
+	}
+	return nil
+}
+
+// captureTopObjectDecl peeks ahead after a top-level const/let/var keyword to record
+// simple `<name> = { ... }` object literals so `export default <name>` can extract its keys.
+// It never mutates s.pos or s.src.
+func (s *scanner) captureTopObjectDecl() {
+	probe := scanner{src: s.src, pos: s.pos}
+	if err := probe.skipIgnored(); err != nil {
+		return
+	}
+	if probe.pos >= len(probe.src) || !isIdentStartAt(probe.src, probe.pos) {
+		return
+	}
+	name := readIdent(probe.src, &probe.pos)
+	if !validIdent(name) {
+		return
+	}
+	if err := probe.skipIgnored(); err != nil {
+		return
+	}
+	if probe.pos >= len(probe.src) || probe.src[probe.pos] != '=' {
+		return
+	}
+	if probe.pos+1 < len(probe.src) && probe.src[probe.pos+1] == '=' {
+		return
+	}
+	probe.pos++
+	if err := probe.skipIgnored(); err != nil {
+		return
+	}
+	if probe.pos >= len(probe.src) || probe.src[probe.pos] != '{' {
+		return
+	}
+	if keys, err := scanObjectKeys(probe.src, probe.pos); err == nil && len(keys) > 0 {
+		s.topObjects[name] = keys
+	}
+}
+
+// scanObjectKeys extracts top-level property/method names from a JavaScript object literal starting at openBrace.
+func scanObjectKeys(src string, openBrace int) ([]string, error) {
+	if openBrace < 0 || openBrace >= len(src) || src[openBrace] != '{' {
+		return nil, errors.New("对象字面量缺少起始 {")
+	}
+	sub := scanner{src: src, pos: openBrace + 1, prevSignificant: '{'}
+	seen := map[string]bool{}
+	var keys []string
+	expectKey := true
+	depth := 0
+
+	addKey := func(name string) {
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		keys = append(keys, name)
+	}
+
+	for sub.pos < len(sub.src) {
+		if depth == 0 && expectKey {
+			if err := sub.skipSpaceAndComments(); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := sub.skipIgnored(); err != nil {
+				return nil, err
+			}
+		}
+		if sub.pos >= len(sub.src) {
+			return nil, errors.New("default export 对象字面量未闭合")
+		}
+		ch := sub.src[sub.pos]
+		if depth == 0 && ch == '}' {
+			return keys, nil
+		}
+		if depth == 0 && expectKey {
+			if ch == ',' {
+				sub.pos++
+				sub.prevSignificant = ','
+				continue
+			}
+			// Quoted string property key: "search": fn or 'stream'() {}
+			if ch == '"' || ch == '\'' {
+				keyStart := sub.pos + 1
+				if err := sub.skipString(ch); err != nil {
+					return nil, err
+				}
+				rawKey := strings.TrimSpace(sub.src[keyStart : sub.pos-1])
+				if validIdent(rawKey) {
+					addKey(rawKey)
+				}
+				expectKey = false
+				sub.prevSignificant = '"'
+				continue
+			}
+			// Identifier key, method, async method, or getter/setter.
+			if isIdentStartAt(sub.src, sub.pos) {
+				word := readIdent(sub.src, &sub.pos)
+				if word == "async" || word == "get" || word == "set" {
+					savePos := sub.pos
+					if err := sub.skipSpaceAndComments(); err != nil {
+						return nil, err
+					}
+					if sub.pos < len(sub.src) {
+						nextCh := sub.src[sub.pos]
+						if nextCh == '*' {
+							sub.pos++
+							_ = sub.skipSpaceAndComments()
+						}
+						if sub.pos < len(sub.src) && isIdentStartAt(sub.src, sub.pos) {
+							methodName := readIdent(sub.src, &sub.pos)
+							addKey(methodName)
+							expectKey = false
+							sub.prevSignificant = 'a'
+							continue
+						}
+						if sub.pos < len(sub.src) && (sub.src[sub.pos] == '"' || sub.src[sub.pos] == '\'') {
+							q := sub.src[sub.pos]
+							ks := sub.pos + 1
+							if err := sub.skipString(q); err != nil {
+								return nil, err
+							}
+							if rawKey := strings.TrimSpace(sub.src[ks : sub.pos-1]); validIdent(rawKey) {
+								addKey(rawKey)
+							}
+							expectKey = false
+							sub.prevSignificant = '"'
+							continue
+						}
+					}
+					sub.pos = savePos
+				}
+				addKey(word)
+				expectKey = false
+				sub.prevSignificant = rune(word[len(word)-1])
+				continue
+			}
+			// Generator method `*foo()` or spread `...other` or computed `[expr]`.
+			if ch == '*' {
+				sub.pos++
+				if err := sub.skipSpaceAndComments(); err != nil {
+					return nil, err
+				}
+				if sub.pos < len(sub.src) && isIdentStartAt(sub.src, sub.pos) {
+					addKey(readIdent(sub.src, &sub.pos))
+				}
+				expectKey = false
+				sub.prevSignificant = '*'
+				continue
+			}
+			expectKey = false
+		}
+
+		// Consume value expression tokens until top-level ',' or '}'.
+		if isIdentStartAt(sub.src, sub.pos) {
+			word := readIdent(sub.src, &sub.pos)
+			if keywordAllowsRegex(word) {
+				sub.prevSignificant = '='
+			} else {
+				sub.prevSignificant = rune(word[len(word)-1])
+			}
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(sub.src[sub.pos:])
+		sub.pos += size
+		switch r {
+		case '{', '(', '[':
+			depth++
+		case '}', ')', ']':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				expectKey = true
+			}
+		}
+		sub.prevSignificant = r
+	}
+	return nil, errors.New("default export 对象字面量未闭合")
 }
