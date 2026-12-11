@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -23,6 +24,7 @@ import (
 
 	"musicforev/internal/cache"
 	"musicforev/internal/domain"
+	"musicforev/internal/plugin/mygocompat"
 	"musicforev/internal/source"
 )
 
@@ -49,12 +51,12 @@ var (
 		"te":                true,
 	}
 	allowedHTTPMethods = map[string]bool{
-		http.MethodGet:     true,
-		http.MethodPost:    true,
-		http.MethodPut:     true,
-		http.MethodPatch:   true,
-		http.MethodDelete:  true,
-		http.MethodHead:    true,
+		http.MethodGet:    true,
+		http.MethodPost:   true,
+		http.MethodPut:    true,
+		http.MethodPatch:  true,
+		http.MethodDelete: true,
+		http.MethodHead:   true,
 	}
 )
 
@@ -341,9 +343,23 @@ func (i *Instance) ensureRuntimeOnWorker(ctx context.Context) error {
 		return nil
 	}
 
+	scriptSource := i.scriptSource
+	if i.isMyGo() {
+		transformed, err := mygocompat.Transform(i.manifest.Main, scriptSource)
+		if err != nil {
+			return err
+		}
+		scriptSource = transformed.Source
+	}
+
 	rt := goja.New()
 	rt.SetMaxCallStackSize(maxCallStackSize)
 	i.installHostBindings(rt)
+	if i.isMyGo() {
+		if err := i.installMyGoBindings(rt); err != nil {
+			return err
+		}
+	}
 
 	moduleObj := rt.NewObject()
 	exportsObj := rt.NewObject()
@@ -357,7 +373,7 @@ func (i *Instance) ensureRuntimeOnWorker(ctx context.Context) error {
 	i.rtDirty = true
 	i.rtMu.Unlock()
 
-	if _, err := rt.RunScript(i.manifest.Main, i.scriptSource); err != nil {
+	if _, err := rt.RunScript(i.manifest.Main, scriptSource); err != nil {
 		return i.formatJSError(ctx, err)
 	}
 	expVal := moduleObj.Get("exports")
@@ -534,6 +550,22 @@ func (i *Instance) installHostBindings(rt *goja.Runtime) {
 	_ = hostObj.Set("secrets", secretsObj)
 	_ = hostObj.Set("settings", settingsObj)
 	_ = hostObj.Set("log", logObj)
+	randomObj := rt.NewObject()
+	_ = randomObj.Set("hex", func(call goja.FunctionCall) goja.Value {
+		size := 16
+		if len(call.Arguments) > 0 && !goja.IsUndefined(call.Arguments[0]) && !goja.IsNull(call.Arguments[0]) {
+			size = int(call.Arguments[0].ToInteger())
+		}
+		if size < 4 || size > 64 {
+			panic(rt.NewTypeError("host.random.hex 字节长度必须在 4–64 之间"))
+		}
+		buf := make([]byte, size)
+		if _, err := cryptorand.Read(buf); err != nil {
+			panic(rt.NewGoError(err))
+		}
+		return rt.ToValue(hex.EncodeToString(buf))
+	})
+	_ = hostObj.Set("random", randomObj)
 	_ = rt.Set("host", hostObj)
 
 	consoleObj := rt.NewObject()
@@ -729,6 +761,9 @@ func (i *Instance) Browse(ctx context.Context, cursor, section string) (domain.B
 	if !i.manifest.HasCapability(domain.CapBrowse) {
 		return domain.BrowsePage{}, fmt.Errorf("插件 %s 未声明 browse 能力", i.manifest.Name)
 	}
+	if i.isMyGo() {
+		return i.browseMyGo(ctx, cursor, section)
+	}
 	raw, err := i.callHook(ctx, "browse", cursor, section)
 	if err != nil {
 		return domain.BrowsePage{}, err
@@ -774,6 +809,9 @@ func (i *Instance) Search(ctx context.Context, query string, kind domain.Catalog
 	if page <= 0 {
 		page = 1
 	}
+	if i.isMyGo() {
+		return i.searchMyGo(ctx, query, kind, page)
+	}
 	raw, err := i.callHook(ctx, "search", query, string(kind), page)
 	if err != nil {
 		return source.SearchPage{}, err
@@ -799,6 +837,9 @@ func (i *Instance) Search(ctx context.Context, query string, kind domain.Catalog
 func (i *Instance) GetCollection(ctx context.Context, kind domain.CatalogKind, id string, page int) (domain.CollectionPage, error) {
 	if page <= 0 {
 		page = 1
+	}
+	if i.isMyGo() {
+		return i.collectionMyGo(ctx, kind, id, page)
 	}
 	raw, err := i.callHook(ctx, "getCollection", string(kind), id, page)
 	if err != nil {
@@ -851,11 +892,19 @@ func (i *Instance) OpenStream(ctx context.Context, track domain.Track) (*source.
 	if quality == "" {
 		quality = "high"
 	}
-	raw, err := i.callHook(ctx, "resolveStream", track.ItemID, quality)
-	if err != nil {
-		return nil, err
+	var (
+		candidates []domain.StreamCandidate
+		err        error
+	)
+	if i.isMyGo() {
+		candidates, err = i.streamMyGo(ctx, track, quality)
+	} else {
+		var raw any
+		raw, err = i.callHook(ctx, "resolveStream", track.ItemID, quality)
+		if err == nil {
+			candidates, err = decodeStreamCandidates(raw)
+		}
 	}
-	candidates, err := decodeStreamCandidates(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -978,6 +1027,9 @@ func (i *Instance) ResolveLyrics(ctx context.Context, track domain.Track) (*sour
 	if !i.manifest.HasCapability(domain.CapLyrics) {
 		return nil, nil
 	}
+	if i.isMyGo() {
+		return i.lyricsMyGo(ctx, track)
+	}
 	arg := map[string]any{
 		"key":        string(track.Key),
 		"sourceId":   track.SourceID,
@@ -1020,6 +1072,10 @@ func (i *Instance) ResolveLyrics(ctx context.Context, track domain.Track) (*sour
 // SearchLyrics calls optional searchLyrics(query).
 func (i *Instance) SearchLyrics(ctx context.Context, query string) ([]domain.LyricSearchResult, error) {
 	if !i.manifest.HasCapability(domain.CapLyrics) {
+		return nil, nil
+	}
+	if i.isMyGo() {
+		// MyGo Music 兼容层只映射按曲目取歌词，不提供独立歌词搜索。
 		return nil, nil
 	}
 	raw, err := i.callHook(ctx, "searchLyrics", query)

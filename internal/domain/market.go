@@ -5,7 +5,7 @@ import "slices"
 const (
 	// MarketIndexSchemaVersion is the current supported market-index.json schema version.
 	MarketIndexSchemaVersion = 1
-	// BuiltinDemoMarketURL identifies the offline embedded example index backed by plugins-example/mock-catalog.
+	// BuiltinDemoMarketURL identifies the offline embedded example index backed by plugins-example (mock-catalog and subsonic).
 	BuiltinDemoMarketURL = "builtin:mock-catalog"
 	// BuiltinDemoMarketID is the stable source ID assigned to the offline demo market feed.
 	BuiltinDemoMarketID = "builtin-demo"

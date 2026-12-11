@@ -19,9 +19,9 @@ const (
 	// MaxIndexBytes caps any downloaded market-index.json payload at 2 MiB.
 	MaxIndexBytes int64 = 2 * 1024 * 1024
 	// MaxPackageBytes caps any downloaded plugin ZIP archive at 32 MiB (matching plugin.Install).
-	MaxPackageBytes int64 = 32 * 1024 * 1024
-	maxIndexPlugins       = 500
-	maxTagsPerPlugin      = 8
+	MaxPackageBytes  int64 = 32 * 1024 * 1024
+	maxIndexPlugins        = 500
+	maxTagsPerPlugin       = 8
 )
 
 var (
@@ -186,10 +186,12 @@ func validateIndexEntry(it RawIndexEntry, sourceID, sourceName string, pubKeyStr
 	}
 
 	dlURL := strings.TrimSpace(it.Download.URL)
-	if !(allowBuiltinURL && dlURL == domain.BuiltinDemoMarketURL) {
-		if _, err := validateDownloadURL(dlURL); err != nil {
-			return domain.MarketEntry{}, fmt.Errorf("索引插件 %q 下载地址非法：%w", id, err)
+	if allowBuiltinURL && strings.HasPrefix(dlURL, "builtin:") {
+		if strings.TrimPrefix(dlURL, "builtin:") != id {
+			return domain.MarketEntry{}, fmt.Errorf("索引插件 %q 内置下载地址与 id 不一致", id)
 		}
+	} else if _, err := validateDownloadURL(dlURL); err != nil {
+		return domain.MarketEntry{}, fmt.Errorf("索引插件 %q 下载地址非法：%w", id, err)
 	}
 	digest := strings.ToLower(strings.TrimSpace(it.Download.SHA256))
 	if len(digest) != 64 {

@@ -118,7 +118,7 @@ func (s *Shell) renderPluginsPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 			card := s.newSurfaceCard(c.Key("plugins-empty-card"), tok, pal, mp)
 			card.Children(func() {
 				mygoui.Text(c, "PLUGINS · V1 SANDBOX").FontSize(tok.Metrics.FontXS).FontWeight(600).TextColor(toColor(pal.accent))
-				mygoui.Text(c, "尚未安装第三方音源或歌词插件。点击上方“导入文件夹”或“导入 ZIP”，安装前会先校验 plugin.json 并展示权限清单。仓库内附带零抓取示例插件 plugins-example/mock-catalog 可直接导入体验。").
+				mygoui.Text(c, "尚未安装第三方音源或歌词插件。点击上方“导入文件夹”或“导入 ZIP”，安装前会先校验 plugin.json 并展示权限清单。仓库内附带零抓取的 Mock Catalog 与 Subsonic / Navidrome 插件，可在“插件市场”内置示例源中直接安装体验。").
 					FontSize(tok.Metrics.FontBody).
 					TextColor(toColor(pal.textSecondary)).
 					LineHeight(1.7)
@@ -192,6 +192,9 @@ func (s *Shell) renderPluginsPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 						if upd, hasUpd := findMarketUpdate(snap, pid); hasUpd {
 							metaText += " · 可更新 v" + upd.Version
 						}
+						if p.Manifest.Runtime == domain.PluginRuntimeMyGoMusic {
+							metaText += " · MyGo 兼容"
+						}
 						mygoui.Text(c, metaText).FontSize(tok.Metrics.FontXS).TextColor(toColor(statusCol))
 					})
 				}
@@ -246,8 +249,11 @@ func (s *Shell) renderImportPreviewCard(c *mygoui.Context, tok theme.Tokens, pal
 			secretText = "允许访问自身独立密钥环空间"
 		}
 		s.renderPathRow(c, tok, pal, "prev-caps", "声明能力", joinCapabilities(mf.Capabilities))
+		if mf.Runtime == domain.PluginRuntimeMyGoMusic {
+			s.renderPathRow(c, tok, pal, "prev-runtime", "运行兼容层", "MyGo Music 有限兼容（安装时已规范化清单，不支持 import/子进程/定时器）")
+		}
 		s.renderPathRow(c, tok, pal, "prev-net", "域名白名单", netText)
-		s.renderPathRow(c, tok, pal, "prev-local", "本机/局域网", localText)
+		s.renderPathRow(c, tok, pal, "prev-local", "自定义主机授权", localText)
 		s.renderPathRow(c, tok, pal, "prev-secret", "机密存储", secretText)
 		s.renderPathRow(c, tok, pal, "prev-proc", "外部子进程", "已永久关闭")
 		if prev.FromMarket {
@@ -318,6 +324,9 @@ func (s *Shell) renderPluginDetailCard(c *mygoui.Context, tok theme.Tokens, pal 
 				}
 				if mf.Author != "" {
 					sub += " · " + mf.Author
+				}
+				if mf.Runtime == domain.PluginRuntimeMyGoMusic {
+					sub += " · MyGo Music 有限兼容"
 				}
 				mygoui.Text(c, sub).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 			})
@@ -530,8 +539,8 @@ func (s *Shell) renderLocalNetworkGrants(c *mygoui.Context, tok theme.Tokens, pa
 		s.dispatch(domain.Action{Kind: domain.ActionGrantLocalNetwork, PluginID: pid, StringValue: val})
 	}
 	mygoui.Column(c.Key("pd-local-"+pid)).FillWidth().Gap(8).Children(func() {
-		mygoui.Text(c, "本机 / 局域网授权").FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
-		mygoui.Text(c, "默认阻止访问回环地址与内网 IP；仅放行下方已显式授权的主机或 host:port。").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+		mygoui.Text(c, "自定义主机授权（本机 / 局域网 / 自建服务器）").FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
+		mygoui.Text(c, "默认阻止访问回环地址与内网 IP；仅放行下方已显式授权的主机或 host:port。自建 Subsonic / Navidrome 等服务器也需在此逐项放行。").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 		if len(info.LocalHosts) > 0 {
 			mygoui.Row(c.Key("pd-local-chips-"+pid)).FillWidth().Wrap().Gap(6).Children(func() {
 				for i, h := range info.LocalHosts {
@@ -550,7 +559,7 @@ func (s *Shell) renderLocalNetworkGrants(c *mygoui.Context, tok theme.Tokens, pa
 								Radius(tok.Metrics.RadiusPill).
 								Cursor(mygoui.CursorPointer).
 								Role(mygoui.RoleButton).
-								Label("撤销内网授权 " + host).
+								Label("撤销主机授权 " + host).
 								Focusable()
 							rm.OnClick(func() {
 								s.dispatch(domain.Action{Kind: domain.ActionRevokeLocalNetwork, PluginID: pid, StringValue: host})
@@ -566,10 +575,10 @@ func (s *Shell) renderLocalNetworkGrants(c *mygoui.Context, tok theme.Tokens, pa
 			mygoui.TextInput(c.Key("input-local-grant-"+pid), &s.localHostDraft).
 				Grow(1).
 				MinWidth(0).
-				Placeholder("例如 127.0.0.1:8787 或 192.168.1.20:4533").
-				Label("新增内网授权地址").
+				Placeholder("例如 127.0.0.1:8787、192.168.1.20:4533 或 music.example.com").
+				Label("新增授权主机").
 				OnSubmit(grantSubmit)
-			s.renderChoiceChip(c, tok, pal, mp, "", "btn-grant-local-"+pid, "授权地址", false, grantSubmit)
+			s.renderChoiceChip(c, tok, pal, mp, "", "btn-grant-local-"+pid, "授权主机", false, grantSubmit)
 		})
 	})
 }

@@ -1,6 +1,6 @@
 # MusicForEV Plugin Marketplace Index v1 (`market-index.json`)
 
-MusicForEV 插件市场采用中立的 **多订阅源聚合模型**（类似 F-Droid）。主仓库不内置、不默认订阅任何抓取商业平台的第三方源；用户可手动添加社区维护的 `https://` 订阅索引 URL，或在插件页一键载入离线内置示例源（基于 [plugins-example/mock-catalog/](../plugins-example/mock-catalog/)）。
+MusicForEV 插件市场采用中立的 **多订阅源聚合模型**（类似 F-Droid）。主仓库不内置、不默认订阅任何抓取商业平台的第三方源；用户可手动添加社区维护的 `https://` 订阅索引 URL，或在插件页一键载入离线内置示例源（内嵌 [plugins-example/mock-catalog/](../plugins-example/mock-catalog/) 与 [plugins-example/subsonic/](../plugins-example/subsonic/)）。
 
 完整示例文件见：[plugins-example/market-index.example.json](../plugins-example/market-index.example.json)。
 
@@ -46,7 +46,7 @@ MusicForEV 插件市场采用中立的 **多订阅源聚合模型**（类似 F-D
 ### 字段约束
 - `schemaVersion`：必须为 `1`。
 - `id` 与每个 `plugins[].id`：遵循插件 slug 规范 `^[a-z0-9][a-z0-9-_]{0,63}$`，排除保留名 `local`、`all`；同一索引内插件 `id` 不可重复，上限 `500` 条。
-- `download.url`：远程源仅允许不含凭据的 `https://` 公网地址。
+- `download.url`：远程源仅允许不含凭据的 `https://` 公网地址。内置离线源使用 `builtin:<plugins[].id>`（仅当索引由应用内 `builtin-demo` 源生成时允许，且后缀必须与插件 `id` 完全一致）。
 - `download.sha256`：必填，ZIP 压缩包的 64 位十六进制 SHA-256 摘要。
 - `download.size`：必填，ZIP 精确字节大小（`1` – `32 MiB`）。
 - `publisherKeys` / `signature`（可选）：

@@ -2,6 +2,8 @@ package plugin
 
 import (
 	"archive/zip"
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +14,7 @@ import (
 	"strings"
 
 	"musicforev/internal/domain"
+	"musicforev/internal/plugin/mygocompat"
 )
 
 const (
@@ -81,6 +84,7 @@ func isSubpath(root, target string) bool {
 
 type stagedFile struct {
 	rel  string
+	data []byte
 	open func() (io.ReadCloser, error)
 }
 
@@ -129,12 +133,19 @@ func Install(sourcePath, pluginsDir string) (domain.PluginManifest, error) {
 		if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 			return domain.PluginManifest{}, fmt.Errorf("创建子目录失败：%w", err)
 		}
-		rc, err := f.open()
-		if err != nil {
-			return domain.PluginManifest{}, fmt.Errorf("读取源文件 %q 失败：%w", f.rel, err)
+		var n int64
+		var copyErr error
+		if f.data != nil {
+			// A normalized import (for example MyGo Music compatibility) replaces the staged bytes.
+			n, copyErr = writeBoundedFile(destPath, bytes.NewReader(f.data), maxPluginFileBytes)
+		} else {
+			rc, err := f.open()
+			if err != nil {
+				return domain.PluginManifest{}, fmt.Errorf("读取源文件 %q 失败：%w", f.rel, err)
+			}
+			n, copyErr = writeBoundedFile(destPath, rc, maxPluginFileBytes)
+			_ = rc.Close()
 		}
-		n, copyErr := writeBoundedFile(destPath, rc, maxPluginFileBytes)
-		_ = rc.Close()
 		if copyErr != nil {
 			return domain.PluginManifest{}, fmt.Errorf("写入文件 %q 失败：%w", f.rel, copyErr)
 		}
@@ -228,9 +239,18 @@ func inspectImportSource(sourcePath, pluginsDir string) (domain.PluginImportPrev
 	if readErr != nil {
 		return domain.PluginImportPreview{}, nil, cleanup, fmt.Errorf("读取 plugin.json 失败：%w", readErr)
 	}
-	manifest, err := ParseAndValidateManifest(rawMF)
+	manifest, normalizedMF, compatWarnings, err := parseImportManifest(rawMF, byRel)
 	if err != nil {
 		return domain.PluginImportPreview{}, nil, cleanup, err
+	}
+	if normalizedMF != nil {
+		// Persist the normalized v1 manifest so subsequent loads never need to reinterpret upstream fields.
+		for idx := range files {
+			if files[idx].rel == "plugin.json" {
+				files[idx].data = normalizedMF
+				break
+			}
+		}
 	}
 	if _, ok := byRel[manifest.Main]; !ok {
 		return domain.PluginImportPreview{}, nil, cleanup, fmt.Errorf("未找到 manifest 指定的入口脚本 %q", manifest.Main)
@@ -247,6 +267,7 @@ func inspectImportSource(sourcePath, pluginsDir string) (domain.PluginImportPrev
 		FileCount:  len(files),
 		TotalBytes: totalBytes,
 		Manifest:   manifest,
+		Warnings:   append([]string(nil), compatWarnings...),
 	}
 	if pluginsDir != "" {
 		if existingPath, err := ResolveContainedPath(pluginsDir, manifest.ID+"/plugin.json"); err == nil {
@@ -272,6 +293,55 @@ func inspectImportSource(sourcePath, pluginsDir string) (domain.PluginImportPrev
 		}
 	}
 	return preview, files, cleanup, nil
+}
+
+// parseImportManifest accepts both native v1 manifests and MyGo Music stream-plugin
+// manifests. The latter are converted, validated against the compatibility subset,
+// and returned with warnings plus normalized plugin.json bytes to persist.
+func parseImportManifest(rawMF []byte, byRel map[string]stagedFile) (domain.PluginManifest, []byte, []string, error) {
+	if !mygocompat.IsMyGoManifest(rawMF) {
+		m, err := ParseAndValidateManifest(rawMF)
+		return m, nil, nil, err
+	}
+	var upstream struct {
+		Main string `json:"main"`
+	}
+	if err := json.Unmarshal(rawMF, &upstream); err != nil {
+		return domain.PluginManifest{}, nil, nil, fmt.Errorf("解析 MyGo Music plugin.json 失败：%w", err)
+	}
+	mainRel, err := normalizeManifestRelPath(upstream.Main)
+	if err != nil {
+		return domain.PluginManifest{}, nil, nil, fmt.Errorf("MyGo Music 插件入口路径非法：%w", err)
+	}
+	file, ok := byRel[mainRel]
+	if !ok {
+		return domain.PluginManifest{}, nil, nil, fmt.Errorf("未找到 MyGo Music 插件入口脚本 %q", mainRel)
+	}
+	rc, err := file.open()
+	if err != nil {
+		return domain.PluginManifest{}, nil, nil, fmt.Errorf("读取插件入口脚本失败：%w", err)
+	}
+	source, readErr := readBoundedAll(rc, maxPluginFileBytes)
+	_ = rc.Close()
+	if readErr != nil {
+		return domain.PluginManifest{}, nil, nil, fmt.Errorf("读取插件入口脚本失败：%w", readErr)
+	}
+	transformed, err := mygocompat.Transform(mainRel, string(source))
+	if err != nil {
+		return domain.PluginManifest{}, nil, nil, fmt.Errorf("该 MyGo Music 插件超出有限兼容层支持范围：%w", err)
+	}
+	conv, err := mygocompat.ConvertManifest(rawMF, transformed.Exports)
+	if err != nil {
+		return domain.PluginManifest{}, nil, nil, err
+	}
+	if err := ValidateManifest(&conv.Manifest); err != nil {
+		return domain.PluginManifest{}, nil, nil, fmt.Errorf("MyGo Music 插件转换后的清单不合法：%w", err)
+	}
+	normalized, err := json.MarshalIndent(conv.Manifest, "", "  ")
+	if err != nil {
+		return domain.PluginManifest{}, nil, nil, fmt.Errorf("序列化兼容清单失败：%w", err)
+	}
+	return conv.Manifest, normalized, conv.Warnings, nil
 }
 
 func scanDirSource(root string) ([]stagedFile, int64, error) {

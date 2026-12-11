@@ -21,8 +21,8 @@ import (
 //go:embed resources/icon.png
 var appIconPNG []byte
 
-//go:embed plugins-example/mock-catalog/plugin.json plugins-example/mock-catalog/index.js
-var embeddedMockCatalog embed.FS
+//go:embed plugins-example/mock-catalog plugins-example/subsonic
+var embeddedExamplePlugins embed.FS
 
 func toMyGoThemeSource(mode domain.ThemeMode) mygo.ThemeSource {
 	switch mode {
@@ -208,7 +208,7 @@ func main() {
 		wpHost = newWallpaperHost(win, st, ctrl, paths)
 		audHost = newAudioHost(win, st, ctrl, paths, settings, cacheMgr)
 		plgHost = newPluginHost(win, st, ctrl, audHost, cacheMgr, paths, settings)
-		demoFS, demoErr := fs.Sub(embeddedMockCatalog, "plugins-example/mock-catalog")
+		demoFS, demoErr := fs.Sub(embeddedExamplePlugins, "plugins-example")
 		if demoErr != nil {
 			log.Printf("load embedded demo catalog fs: %v", demoErr)
 		}

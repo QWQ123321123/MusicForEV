@@ -237,12 +237,12 @@ func TestIndexFetchETagVerifySignatureDigestAndPermissions(t *testing.T) {
 	// Real plugin.json permissions exceeding declared index summary rejected.
 	activeZip.Store(&v2Zip)
 	underDeclared := domain.MarketEntry{
-		SourceID:     src.ID,
-		SourceName:   "Test Feed",
-		ID:           "sample-net",
-		Version:      "2.0.0",
-		Permissions:  domain.PluginPermissions{Network: []string{"api.example.org"}}, // hides extra.example.org & secrets
-		Download:     domain.MarketDownload{URL: srv.URL + "/pkg.zip", SHA256: v2Sum, Size: int64(len(v2Zip))},
+		SourceID:    src.ID,
+		SourceName:  "Test Feed",
+		ID:          "sample-net",
+		Version:     "2.0.0",
+		Permissions: domain.PluginPermissions{Network: []string{"api.example.org"}}, // hides extra.example.org & secrets
+		Download:    domain.MarketDownload{URL: srv.URL + "/pkg.zip", SHA256: v2Sum, Size: int64(len(v2Zip))},
 	}
 	if _, err := svc.PrepareInstall(ctx, underDeclared); err == nil || !strings.Contains(err.Error(), "超出市场索引声明") {
 		t.Fatalf("expected under-declared permission error, got %v", err)
@@ -270,7 +270,7 @@ func TestBuiltinDemoSourceOfflineInstall(t *testing.T) {
 	}
 	defer st.Close()
 	pluginsDir := filepath.Join(tmp, "plugins")
-	demoFS := os.DirFS(filepath.Join("..", "..", "plugins-example", "mock-catalog"))
+	demoFS := os.DirFS(filepath.Join("..", "..", "plugins-example"))
 
 	svc := NewService(Options{
 		Store:       st,
@@ -283,16 +283,29 @@ func TestBuiltinDemoSourceOfflineInstall(t *testing.T) {
 		t.Fatalf("AddBuiltinDemoSource = (%+v, %v, %v)", src, added, err)
 	}
 	_, entries, _, err := svc.LoadCached(ctx, nil)
-	if err != nil || len(entries) != 1 || entries[0].ID != "mock-catalog" {
+	if err != nil || len(entries) != 2 {
 		t.Fatalf("LoadCached demo = (%+v, %v)", entries, err)
 	}
-	prev, err := svc.PrepareInstall(ctx, entries[0])
-	if err != nil || !prev.FromMarket || !prev.TempFile {
-		t.Fatalf("PrepareInstall demo = (%+v, %v)", prev, err)
+	byID := map[string]domain.MarketEntry{}
+	for _, entry := range entries {
+		byID[entry.ID] = entry
 	}
-	defer os.Remove(prev.SourcePath)
-	mf, err := plugin.Install(prev.SourcePath, pluginsDir)
-	if err != nil || mf.ID != "mock-catalog" {
-		t.Fatalf("Install demo = (%+v, %v)", mf, err)
+	if _, ok := byID["mock-catalog"]; !ok {
+		t.Fatalf("missing mock-catalog entry: %+v", entries)
+	}
+	subsonic, ok := byID["subsonic"]
+	if !ok || !subsonic.Permissions.LocalNetwork || !subsonic.Permissions.Secrets {
+		t.Fatalf("missing subsonic entry or permissions: %+v", entries)
+	}
+	for _, entry := range []domain.MarketEntry{byID["mock-catalog"], subsonic} {
+		prev, err := svc.PrepareInstall(ctx, entry)
+		if err != nil || !prev.FromMarket || !prev.TempFile {
+			t.Fatalf("PrepareInstall demo %s = (%+v, %v)", entry.ID, prev, err)
+		}
+		mf, err := plugin.Install(prev.SourcePath, pluginsDir)
+		_ = os.Remove(prev.SourcePath)
+		if err != nil || mf.ID != entry.ID {
+			t.Fatalf("Install demo %s = (%+v, %v)", entry.ID, mf, err)
+		}
 	}
 }

@@ -50,7 +50,7 @@ type Options struct {
 	Store       SourceStore
 	CacheDir    string
 	PluginsDir  string
-	DemoFilesFS fs.FS // optional embedded folder rooted at plugins-example/mock-catalog
+	DemoFilesFS fs.FS // optional embedded folder rooted at plugins-example (each immediate subdirectory is one built-in plugin)
 
 	// Test seams (nil in production so strict public HTTPS + SSRF enforcement always runs).
 	indexClient   *http.Client
@@ -58,9 +58,15 @@ type Options struct {
 	validateURL   func(string) (*url.URL, error)
 }
 
+type demoPlugin struct {
+	manifest domain.PluginManifest
+	zipBytes []byte
+	sha256   string
+}
+
 type demoBundle struct {
 	rawIndex []byte
-	zipBytes []byte
+	plugins  map[string]demoPlugin
 }
 
 // Service manages subscription feeds, conditional-GET offline index caching, deterministic aggregation,
@@ -137,7 +143,7 @@ func (s *Service) AddSource(ctx context.Context, rawURL, customName string) (dom
 	return src, nil
 }
 
-// AddBuiltinDemoSource inserts the offline mock-catalog example feed (idempotent) with zero network access.
+// AddBuiltinDemoSource inserts the offline built-in example feed (mock-catalog + subsonic, idempotent) with zero network access.
 func (s *Service) AddBuiltinDemoSource(ctx context.Context) (domain.MarketSource, bool, error) {
 	if _, err := s.getDemoBundle(); err != nil {
 		return domain.MarketSource{}, false, err
@@ -255,12 +261,16 @@ func (s *Service) PrepareInstall(ctx context.Context, entry domain.MarketEntry) 
 	}()
 
 	var reader io.ReadCloser
-	if entry.SourceID == domain.BuiltinDemoMarketID && entry.Download.URL == domain.BuiltinDemoMarketURL {
+	if entry.SourceID == domain.BuiltinDemoMarketID {
 		bundle, berr := s.getDemoBundle()
 		if berr != nil {
 			return domain.PluginImportPreview{}, berr
 		}
-		reader = io.NopCloser(bytes.NewReader(bundle.zipBytes))
+		demo, ok := bundle.plugins[entry.ID]
+		if !ok || entry.Download.URL != builtinPackageURL(entry.ID) {
+			return domain.PluginImportPreview{}, errors.New("内置市场插件包索引与本地资源不一致，已拒绝安装")
+		}
+		reader = io.NopCloser(bytes.NewReader(demo.zipBytes))
 	} else {
 		if _, verr := s.validateURL(entry.Download.URL); verr != nil {
 			return domain.PluginImportPreview{}, fmt.Errorf("下载地址非法：%w", verr)
@@ -483,95 +493,139 @@ func (s *Service) writeSnapshotAtomic(sourceID string, data []byte) error {
 	return nil
 }
 
+func builtinPackageURL(pluginID string) string {
+	return "builtin:" + pluginID
+}
+
 func (s *Service) getDemoBundle() (*demoBundle, error) {
 	s.demoOnce.Do(func() {
 		if s.demoFS == nil {
 			s.demoErr = errors.New("当前构建未内嵌本地示例插件资源")
 			return
 		}
-		var names []string
-		err := fs.WalkDir(s.demoFS, ".", func(p string, d fs.DirEntry, werr error) error {
-			if werr != nil || d.IsDir() {
-				return werr
-			}
-			names = append(names, p)
-			return nil
-		})
-		if err != nil || len(names) == 0 {
-			s.demoErr = errors.New("读取内嵌示例插件失败")
-			return
-		}
-		sort.Strings(names)
-
-		var rawMF []byte
-		var zipBuf bytes.Buffer
-		zw := zip.NewWriter(&zipBuf)
-		for _, name := range names {
-			data, rerr := fs.ReadFile(s.demoFS, name)
-			if rerr != nil {
-				s.demoErr = rerr
-				return
-			}
-			if path.Clean(name) == "plugin.json" {
-				rawMF = data
-			}
-			hdr := &zip.FileHeader{Name: path.Clean(name), Method: zip.Deflate}
-			hdr.SetMode(0o644)
-			hdr.Modified = time.Unix(0, 0).UTC()
-			w, cerr := zw.CreateHeader(hdr)
-			if cerr != nil {
-				s.demoErr = cerr
-				return
-			}
-			if _, werr := w.Write(data); werr != nil {
-				s.demoErr = werr
-				return
-			}
-		}
-		if err := zw.Close(); err != nil {
-			s.demoErr = err
-			return
-		}
-		mf, err := plugin.ParseAndValidateManifest(rawMF)
+		dirs, err := fs.ReadDir(s.demoFS, ".")
 		if err != nil {
-			s.demoErr = err
+			s.demoErr = fmt.Errorf("读取内嵌示例插件失败：%w", err)
 			return
 		}
-		zipBytes := zipBuf.Bytes()
-		sum := sha256.Sum256(zipBytes)
+		plugins := map[string]demoPlugin{}
+		rawEntries := make([]RawIndexEntry, 0, len(dirs))
+		for _, dir := range dirs {
+			if !dir.IsDir() {
+				continue
+			}
+			pluginFS, err := fs.Sub(s.demoFS, dir.Name())
+			if err != nil {
+				s.demoErr = err
+				return
+			}
+			var names []string
+			if err := fs.WalkDir(pluginFS, ".", func(p string, d fs.DirEntry, werr error) error {
+				if werr != nil || d.IsDir() {
+					return werr
+				}
+				names = append(names, p)
+				return nil
+			}); err != nil || len(names) == 0 {
+				s.demoErr = fmt.Errorf("读取内嵌示例插件 %s 失败", dir.Name())
+				return
+			}
+			sort.Strings(names)
+
+			var rawMF []byte
+			var zipBuf bytes.Buffer
+			zw := zip.NewWriter(&zipBuf)
+			for _, name := range names {
+				data, rerr := fs.ReadFile(pluginFS, name)
+				if rerr != nil {
+					s.demoErr = rerr
+					return
+				}
+				if path.Clean(name) == "plugin.json" {
+					rawMF = data
+				}
+				hdr := &zip.FileHeader{Name: path.Clean(name), Method: zip.Deflate}
+				hdr.SetMode(0o644)
+				hdr.Modified = time.Unix(0, 0).UTC()
+				w, cerr := zw.CreateHeader(hdr)
+				if cerr != nil {
+					s.demoErr = cerr
+					return
+				}
+				if _, werr := w.Write(data); werr != nil {
+					s.demoErr = werr
+					return
+				}
+			}
+			if err := zw.Close(); err != nil {
+				s.demoErr = err
+				return
+			}
+			mf, err := plugin.ParseAndValidateManifest(rawMF)
+			if err != nil {
+				s.demoErr = fmt.Errorf("内嵌示例插件 %s 清单无效：%w", dir.Name(), err)
+				return
+			}
+			if _, dup := plugins[mf.ID]; dup {
+				s.demoErr = fmt.Errorf("内嵌示例插件存在重复 id %q", mf.ID)
+				return
+			}
+			zipBytes := zipBuf.Bytes()
+			sum := sha256.Sum256(zipBytes)
+			plugins[mf.ID] = demoPlugin{manifest: mf, zipBytes: zipBytes, sha256: hex.EncodeToString(sum[:])}
+			rawEntries = append(rawEntries, RawIndexEntry{
+				ID:            mf.ID,
+				Name:          mf.Name,
+				Version:       mf.Version,
+				MinAppVersion: mf.MinAppVersion,
+				Author:        mf.Author,
+				License:       "MIT",
+				Description:   mf.Description,
+				Tags:          demoTags(mf.ID, mf.Capabilities),
+				Capabilities:  mf.Capabilities,
+				Permissions:   mf.Permissions,
+				Download: domain.MarketDownload{
+					URL:    builtinPackageURL(mf.ID),
+					SHA256: hex.EncodeToString(sum[:]),
+					Size:   int64(len(zipBytes)),
+				},
+				Changelog: "内置离线插件包，零外部下载，完整走 SHA-256 与权限预览安装流程。",
+			})
+		}
+		if len(rawEntries) == 0 {
+			s.demoErr = errors.New("内嵌示例插件目录为空")
+			return
+		}
+		sort.Slice(rawEntries, func(i, j int) bool { return rawEntries[i].ID < rawEntries[j].ID })
 		doc := RawIndex{
 			SchemaVersion: domain.MarketIndexSchemaVersion,
 			ID:            domain.BuiltinDemoMarketID,
 			Name:          demoSourceName,
-			Plugins: []RawIndexEntry{
-				{
-					ID:            mf.ID,
-					Name:          mf.Name,
-					Version:       mf.Version,
-					MinAppVersion: mf.MinAppVersion,
-					Author:        mf.Author,
-					License:       "MIT",
-					Description:   mf.Description,
-					Tags:          []string{"demo", "lyrics", "offline"},
-					Capabilities:  mf.Capabilities,
-					Permissions:   mf.Permissions,
-					Download: domain.MarketDownload{
-						URL:    domain.BuiltinDemoMarketURL,
-						SHA256: hex.EncodeToString(sum[:]),
-						Size:   int64(len(zipBytes)),
-					},
-					Changelog: "内置离线示例插件，零外部网络抓取，完整走 SHA-256 与权限预览安装流程。",
-				},
-			},
+			Plugins:       rawEntries,
 		}
 		rawIdx, err := json.Marshal(doc)
 		if err != nil {
 			s.demoErr = err
 			return
 		}
-		s.demo = &demoBundle{rawIndex: rawIdx, zipBytes: zipBytes}
+		s.demo = &demoBundle{rawIndex: rawIdx, plugins: plugins}
 	})
 	return s.demo, s.demoErr
+}
+
+func demoTags(id string, capabilities []domain.PluginCapability) []string {
+	switch id {
+	case "mock-catalog":
+		return []string{"demo", "lyrics", "offline"}
+	case "subsonic":
+		return []string{"subsonic", "navidrome", "self-hosted"}
+	default:
+		tags := make([]string, 0, len(capabilities))
+		for _, cap := range capabilities {
+			tags = append(tags, string(cap))
+		}
+		return tags
+	}
 }
 
 func deriveSourceID(host, rawURL string) string {

@@ -8,6 +8,8 @@ import (
 const (
 	// PluginSchemaVersion is the current MusicForEV independent plugin manifest version.
 	PluginSchemaVersion = 1
+	// PluginRuntimeMyGoMusic marks a normalized plugin executed through the limited MyGo Music compatibility adapter.
+	PluginRuntimeMyGoMusic = "mygo-music"
 	// DefaultPluginKVQuotaBytes bounds each plugin's persistent non-secret KV storage (1 MiB).
 	DefaultPluginKVQuotaBytes = 1024 * 1024
 )
@@ -90,6 +92,7 @@ func (f PluginSettingField) Clone() PluginSettingField {
 // PluginManifest mirrors a validated plugin.json v1 descriptor.
 type PluginManifest struct {
 	SchemaVersion int                  `json:"schemaVersion"`
+	Runtime       string               `json:"runtime,omitempty"`
 	ID            string               `json:"id"`
 	Name          string               `json:"name"`
 	Version       string               `json:"version"`

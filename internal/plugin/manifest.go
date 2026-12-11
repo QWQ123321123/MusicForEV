@@ -68,6 +68,19 @@ func ValidateManifest(m *domain.PluginManifest) error {
 	m.MinAppVersion = strings.TrimSpace(m.MinAppVersion)
 	m.Description = strings.TrimSpace(m.Description)
 	m.Author = strings.TrimSpace(m.Author)
+	switch m.Runtime {
+	case "", domain.PluginRuntimeMyGoMusic:
+	default:
+		return fmt.Errorf("不支持的插件 runtime %q", m.Runtime)
+	}
+	if m.Runtime == domain.PluginRuntimeMyGoMusic && !m.Permissions.Secrets {
+		// The compatibility layer exposes host.setting() to read secrets; keep the manifest honest.
+		for _, field := range m.Settings {
+			if field.Type == domain.SettingSecret {
+				return errors.New("MyGo Music 兼容插件包含 secret 设置时必须声明 permissions.secrets")
+			}
+		}
+	}
 
 	mainRel, err := normalizeManifestRelPath(m.Main)
 	if err != nil {

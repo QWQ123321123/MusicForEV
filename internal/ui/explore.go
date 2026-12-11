@@ -18,7 +18,7 @@ func (s *Shell) renderDiscoverPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 				FontSize(tok.Metrics.FontXS).
 				FontWeight(600).
 				TextColor(toColor(pal.accent))
-			mygoui.Text(c, "尚未启用具备“发现（browse）”能力的在线音源插件。可在插件管理页导入仓库自带示例 plugins-example/mock-catalog 或其他兼容 MusicForEV v1 协议的插件。").
+			mygoui.Text(c, "尚未启用具备“发现（browse）”能力的在线音源插件。可在“插件市场”内置示例源安装 Subsonic / Navidrome 或 Mock Catalog，也可导入其他兼容 MusicForEV v1 协议的插件。").
 				FontSize(tok.Metrics.FontBody).
 				TextColor(toColor(pal.textSecondary)).
 				LineHeight(1.7)
