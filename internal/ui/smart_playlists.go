@@ -34,6 +34,7 @@ type smartEditorDraft struct {
 	loadedID   int64
 	loadedSig  string
 	dirty      bool
+	open       bool
 	id         int64
 	name       string
 	sortBy     string
@@ -42,6 +43,55 @@ type smartEditorDraft struct {
 	limitText  string
 	root       *smartDraftGroup
 	localError string
+}
+
+type smartQuickTemplate struct {
+	label   string
+	name    string
+	rule    smartplaylist.RuleGroup
+	sortBy  string
+	sortDir string
+}
+
+var smartQuickTemplates = []smartQuickTemplate{
+	{
+		label:   "红心收藏",
+		name:    "红心收藏",
+		rule:    smartplaylist.RuleGroup{Logic: smartplaylist.LogicAll, Conditions: []smartplaylist.Condition{{Field: smartplaylist.FieldLiked, Operator: smartplaylist.OpIsTrue}}},
+		sortBy:  "added_at",
+		sortDir: "desc",
+	},
+	{
+		label:   "高分 4★+",
+		name:    "高分精选",
+		rule:    smartplaylist.RuleGroup{Logic: smartplaylist.LogicAll, Conditions: []smartplaylist.Condition{{Field: smartplaylist.FieldRating, Operator: smartplaylist.OpGTE, Value: "4"}}},
+		sortBy:  "rating",
+		sortDir: "desc",
+	},
+	{
+		label: "近 7 天常听",
+		name:  "近 7 天常听",
+		rule: smartplaylist.RuleGroup{Logic: smartplaylist.LogicAll, Conditions: []smartplaylist.Condition{
+			{Field: smartplaylist.FieldLastPlayedDaysAgo, Operator: smartplaylist.OpLTE, Value: "7"},
+			{Field: smartplaylist.FieldPlayCount, Operator: smartplaylist.OpGTE, Value: "2"},
+		}},
+		sortBy:  "play_count",
+		sortDir: "desc",
+	},
+	{
+		label:   "尚未打标",
+		name:    "待整理曲目",
+		rule:    smartplaylist.RuleGroup{Logic: smartplaylist.LogicAll, Conditions: []smartplaylist.Condition{{Field: smartplaylist.FieldTag, Operator: smartplaylist.OpHasNoTag}}},
+		sortBy:  "added_at",
+		sortDir: "desc",
+	},
+	{
+		label:   "长曲 ≥ 4 分",
+		name:    "长篇器乐 / 组曲",
+		rule:    smartplaylist.RuleGroup{Logic: smartplaylist.LogicAll, Conditions: []smartplaylist.Condition{{Field: smartplaylist.FieldDurationMS, Operator: smartplaylist.OpGTE, Value: "240"}}},
+		sortBy:  "duration_ms",
+		sortDir: "desc",
+	},
 }
 
 func smartFieldLabels() []string {
@@ -67,6 +117,39 @@ func sortLabelForKey(key string) string {
 		}
 	}
 	return smartplaylist.AllSortOptions[0].Label
+}
+
+func describeSmartRule(g smartplaylist.RuleGroup) string {
+	parts := make([]string, 0, len(g.Conditions)+len(g.Groups))
+	for _, c := range g.Conditions {
+		spec, ok := smartplaylist.LookupField(c.Field)
+		lbl := string(c.Field)
+		if ok {
+			lbl = spec.Label
+		}
+		opLbl := smartplaylist.OperatorLabel(c.Operator)
+		if smartplaylist.OperatorNeedsValue(c.Operator) && strings.TrimSpace(c.Value) != "" {
+			parts = append(parts, fmt.Sprintf("%s %s %s", lbl, opLbl, strings.TrimSpace(c.Value)))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s %s", lbl, opLbl))
+		}
+	}
+	for _, sub := range g.Groups {
+		if subDesc := describeSmartRule(sub); subDesc != "" {
+			parts = append(parts, "("+subDesc+")")
+		}
+	}
+	if len(parts) == 0 {
+		return "全部在库可用曲目"
+	}
+	switch g.Logic {
+	case smartplaylist.LogicAny:
+		return strings.Join(parts, " 或 ")
+	case smartplaylist.LogicNone:
+		return "排除：" + strings.Join(parts, " / ")
+	default:
+		return strings.Join(parts, " 且 ")
+	}
 }
 
 func (d *smartEditorDraft) nextID() int {
@@ -164,6 +247,7 @@ func (d *smartEditorDraft) loadSaved(sp domain.SmartPlaylist) {
 	d.loadedID = sp.ID
 	d.loadedSig = fmt.Sprintf("%s|%s|%s|%s|%d", sp.Name, sp.RuleJSON, sortBy, sortDir, sp.LimitCount)
 	d.dirty = false
+	d.open = false
 	d.id = sp.ID
 	d.name = sp.Name
 	d.sortBy = sortBy
@@ -178,6 +262,7 @@ func (d *smartEditorDraft) startNew() {
 	d.loadedID = -1
 	d.loadedSig = ""
 	d.dirty = true
+	d.open = true
 	d.id = 0
 	d.name = "新建智能歌单"
 	d.sortBy = "added_at"
@@ -188,11 +273,24 @@ func (d *smartEditorDraft) startNew() {
 	d.localError = ""
 }
 
+func (d *smartEditorDraft) applyTemplate(tpl smartQuickTemplate) {
+	if d.id == 0 || strings.TrimSpace(d.name) == "" || d.name == "新建智能歌单" {
+		d.name = tpl.name
+	}
+	d.sortBy = tpl.sortBy
+	d.sortLabel = sortLabelForKey(tpl.sortBy)
+	d.sortDir = tpl.sortDir
+	d.root = d.fromGroup(tpl.rule)
+	d.dirty = true
+	d.localError = ""
+}
+
 func (d *smartEditorDraft) sync(st domain.SmartPlaylistsState) {
 	if st.SelectedID == -1 {
 		if d.root == nil {
 			d.startNew()
 		}
+		d.open = true
 		return
 	}
 	for _, sp := range st.Items {
@@ -252,24 +350,47 @@ func (s *Shell) renderSmartPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pa
 	st := snap.SmartPlaylists
 	s.smartDraft.sync(st)
 
-	mygoui.Row(c.Key("smart-layout")).FillWidth().Gap(tok.Metrics.SpaceMD).AlignItems(mygoui.Start).Children(func() {
-		left := mygoui.Column(c.Key("smart-sidebar-card")).
-			Width(232).
-			Shrink(0).
-			Padding(16, 16, 16, 16).
-			Gap(10).
-			Background(toColor(pal.cardBg)).
-			Border(1, toColor(pal.border)).
-			Radius(tok.Metrics.RadiusLG).
-			Transition(mp.surfaceColors)
-		if pal.hasWallpaper {
-			left.Shadow(0, 4, 20, 0, toColor(pal.cardShadow))
-		}
-		left.Children(func() {
-			mygoui.Row(c.Key("smart-side-head")).FillWidth().AlignItems(mygoui.Center).Children(func() {
-				mygoui.Text(c, "已保存规则").FontSize(tok.Metrics.FontXS).FontWeight(600).TextColor(toColor(pal.textMuted))
-				mygoui.Spacer(c)
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-smart-new", "+ 新建", st.SelectedID == -1, func() {
+	displayTitle := strings.TrimSpace(s.smartDraft.name)
+	if displayTitle == "" {
+		displayTitle = "智能歌单"
+	}
+	ruleSummary := "自动按规则筛选曲库"
+	if s.smartDraft.root != nil {
+		ruleSummary = describeSmartRule(s.smartDraft.root.toAST())
+	}
+	dirText := "降序"
+	if s.smartDraft.sortDir == "asc" {
+		dirText = "升序"
+	}
+
+	mygoui.Column(c.Key("smart-layout")).FillWidth().Gap(20).Children(func() {
+		// Clean playlist-first header: title + human-readable rule summary + Play All + Edit Rules toggle.
+		mygoui.Row(c.Key("smart-header")).FillWidth().Gap(16).AlignItems(mygoui.End).Wrap().Children(func() {
+			mygoui.Column(c).Grow(1).Shrink(1).MinWidth(220).Gap(6).Children(func() {
+				titleEl := mygoui.Text(c, displayTitle).FontSize(tok.Metrics.FontTitle).FontWeight(700).TextColor(toColor(pal.textPrimary))
+				applyBackdropTextShadow(titleEl, pal, 10)
+				subEl := mygoui.Textf(c.Key("smart-rule-summary"), "%s · 命中 %d 首 · 按%s%s",
+					ruleSummary, st.PreviewCount, sortLabelForKey(s.smartDraft.sortBy), dirText).
+					FontSize(tok.Metrics.FontSM).
+					TextColor(toColor(pal.textSecondary)).
+					LineHeight(1.5)
+				applyBackdropTextShadow(subEl, pal, 7)
+			})
+			mygoui.Row(c.Key("smart-header-actions")).Gap(8).AlignItems(mygoui.Center).Children(func() {
+				if len(st.Tracks) > 0 {
+					tracks := st.Tracks
+					s.renderAccentPillButton(c, tok, pal, mp, "btn-smart-play-all", iconPlay, "播放全部", "播放智能歌单 "+displayTitle, func() {
+						s.dispatch(domain.Action{Kind: domain.ActionPlayTrackList, Tracks: tracks, Index: 0, SecondaryText: "smart"})
+					})
+				}
+				editLabel := "编辑规则"
+				if s.smartDraft.open {
+					editLabel = "收起规则"
+				}
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-smart-toggle-editor", editLabel, s.smartDraft.open, func() {
+					s.smartDraft.open = !s.smartDraft.open
+				})
+				s.renderGhostButton(c, tok, pal, mp, "btn-smart-new", "+ 新建", "新建智能歌单规则", func() {
 					s.smartDraft.startNew()
 					s.dispatch(domain.Action{Kind: domain.ActionSelectSmartPlaylist, Int64Value: -1})
 					if sp, err := s.smartDraft.buildDomain(); err == nil {
@@ -277,49 +398,30 @@ func (s *Shell) renderSmartPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pa
 					}
 				})
 			})
-			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider))
-			for _, item := range st.Items {
-				sp := item
-				isSel := st.SelectedID == sp.ID
-				row := mygoui.Box(c.Key(fmt.Sprintf("sp-nav-%d", sp.ID))).
-					FillWidth().
-					ClipX().
-					Padding(9, 12, 9, 12).
-					Radius(tok.Metrics.RadiusSM).
-					Cursor(mygoui.CursorPointer).
-					Role(mygoui.RoleButton).
-					Label("选择智能歌单 " + sp.Name).
-					Focusable()
-				bg := theme.Color{}
-				border := theme.Color{}
-				switch {
-				case isSel:
-					bg = pal.accentSoft
-					border = pal.accentBorder
-				case row.Hovered():
-					bg = pal.surfaceHover
-				}
-				row.Background(toColor(bg)).Border(1, toColor(border)).Transition(mp.hoverColors)
-				row.OnClick(func() {
-					s.smartDraft.loadSaved(sp)
-					s.dispatch(domain.Action{Kind: domain.ActionSelectSmartPlaylist, Int64Value: sp.ID})
-				})
-				row.Children(func() {
-					mygoui.Text(c, sp.Name).FillWidth().SingleLine().FontSize(tok.Metrics.FontBody).FontWeight(450).TextColor(toColor(pal.textPrimary))
-				})
-			}
 		})
 
-		right := mygoui.Column(c.Key("smart-editor-col")).Grow(1).MinWidth(0).Gap(tok.Metrics.SpaceMD)
-		right.Children(func() {
+		// Collapsible rule editor card (auto-expanded when creating a new playlist or clicking "编辑规则").
+		if s.smartDraft.open {
 			editor := s.newSurfaceCard(c.Key("smart-editor-card"), tok, pal, mp)
 			editor.Children(func() {
+				// One-click quick templates eliminate repetitive manual dropdown picking.
+				mygoui.Row(c.Key("smart-templates-row")).FillWidth().Gap(6).AlignItems(mygoui.Center).Wrap().Children(func() {
+					mygoui.Text(c, "常用模板").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+					for i, tpl := range smartQuickTemplates {
+						item := tpl
+						s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("smart-tpl-%d", i), item.label, "套用模板 "+item.label, func() {
+							s.smartDraft.applyTemplate(item)
+							s.triggerSmartPreview()
+						})
+					}
+				})
+
 				mygoui.Row(c.Key("smart-name-row")).FillWidth().Gap(8).AlignItems(mygoui.Center).Children(func() {
 					mygoui.Text(c, "名称").Width(40).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 					mygoui.TextInput(c.Key("smart-name-input"), &s.smartDraft.name).
 						Grow(1).
 						MinWidth(0).
-						Placeholder("智能歌单名称").
+						Placeholder("给智能歌单起个名字").
 						Label("智能歌单名称").
 						OnChange(func() { s.smartDraft.dirty = true })
 				})
@@ -341,11 +443,7 @@ func (s *Shell) renderSmartPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pa
 							}
 							s.triggerSmartPreview()
 						})
-					dirLabel := "降序"
-					if s.smartDraft.sortDir == "asc" {
-						dirLabel = "升序"
-					}
-					s.renderGhostButton(c, tok, pal, mp, "btn-smart-sort-dir", dirLabel, "切换排序方向", func() {
+					s.renderGhostButton(c, tok, pal, mp, "btn-smart-sort-dir", dirText, "切换排序方向", func() {
 						if s.smartDraft.sortDir == "asc" {
 							s.smartDraft.sortDir = "desc"
 						} else {
@@ -355,7 +453,7 @@ func (s *Shell) renderSmartPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pa
 					})
 					mygoui.Text(c, "上限").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 					mygoui.TextInput(c.Key("smart-limit-input"), &s.smartDraft.limitText).
-						Width(76).
+						Width(74).
 						Placeholder("不限").
 						Label("条数上限").
 						OnChange(func() { s.triggerSmartPreview() })
@@ -376,9 +474,13 @@ func (s *Shell) renderSmartPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pa
 						FontWeight(500).
 						TextColor(toColor(pal.accent))
 					mygoui.Spacer(c)
-					s.renderGhostButton(c, tok, pal, mp, "btn-smart-preview", "预览命中", "预览智能歌单命中结果", func() {
-						s.triggerSmartPreview()
-					})
+					if s.smartDraft.id > 0 {
+						delID := s.smartDraft.id
+						s.renderDangerGhostButton(c, tok, pal, mp, "btn-smart-delete", "删除", "删除当前智能歌单", func() {
+							s.smartDraft.open = false
+							s.dispatch(domain.Action{Kind: domain.ActionDeleteSmartPlaylist, Int64Value: delID})
+						})
+					}
 					s.renderChoiceChip(c, tok, pal, mp, "", "btn-smart-save", "保存规则", true, func() {
 						sp, err := s.smartDraft.buildDomain()
 						if err != nil {
@@ -391,37 +493,25 @@ func (s *Shell) renderSmartPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pa
 						}
 						s.smartDraft.localError = ""
 						s.smartDraft.dirty = false
+						s.smartDraft.open = false
 						s.dispatch(domain.Action{Kind: domain.ActionSaveSmartPlaylist, SmartPlaylist: &sp})
 					})
-					if s.smartDraft.id > 0 {
-						delID := s.smartDraft.id
-						s.renderDangerGhostButton(c, tok, pal, mp, "btn-smart-delete", "删除", "删除当前智能歌单", func() {
-							s.dispatch(domain.Action{Kind: domain.ActionDeleteSmartPlaylist, Int64Value: delID})
-						})
-					}
 				})
 			})
+		}
 
-			mygoui.Row(c.Key("smart-results-head")).FillWidth().AlignItems(mygoui.Center).Children(func() {
-				mygoui.Textf(c, "预览列表（%d 首）", len(st.Tracks)).FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
-				mygoui.Spacer(c)
-				if len(st.Tracks) > 0 {
-					tracks := st.Tracks
-					s.renderChoiceChip(c, tok, pal, mp, "", "btn-smart-play-all", "播放全部", true, func() {
-						s.dispatch(domain.Action{Kind: domain.ActionPlayTrackList, Tracks: tracks, Index: 0, SecondaryText: "smart"})
-					})
-				}
+		// Primary focus: directly show matching songs ready to play!
+		if len(st.Tracks) > 0 {
+			s.renderCollectionTrackRows(c, tok, pal, mp, snap, "sp-tr", st.Tracks, "smart", 150)
+		} else {
+			empty := s.newSurfaceCard(c.Key("smart-results-empty"), tok, pal, mp)
+			empty.Children(func() {
+				mygoui.Text(c, "暂无曲目满足当前规则。可点击右上角“编辑规则”调整条件，或在“歌曲”页给喜欢的歌点红心、评分或打标签。").
+					FontSize(tok.Metrics.FontSM).
+					TextColor(toColor(pal.textMuted)).
+					LineHeight(1.6)
 			})
-
-			if len(st.Tracks) > 0 {
-				s.renderCollectionTrackRows(c, tok, pal, mp, snap, "sp-tr", st.Tracks, "smart", 100)
-			} else {
-				empty := s.newSurfaceCard(c.Key("smart-results-empty"), tok, pal, mp)
-				empty.Children(func() {
-					mygoui.Text(c, "暂无曲目满足当前规则。").FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textMuted))
-				})
-			}
-		})
+		}
 	})
 }
 
@@ -439,9 +529,9 @@ func (s *Shell) renderSmartGroup(c *mygoui.Context, tok theme.Tokens, pal uiPale
 			op    smartplaylist.LogicOp
 			label string
 		}{
-			{smartplaylist.LogicAll, "且 (全部)"},
-			{smartplaylist.LogicAny, "或 (任一)"},
-			{smartplaylist.LogicNone, "非 (排除)"},
+			{smartplaylist.LogicAll, "全部满足"},
+			{smartplaylist.LogicAny, "任一满足"},
+			{smartplaylist.LogicNone, "排除以下"},
 		}
 		mygoui.Row(c.Key(fmt.Sprintf("sp-grp-head-%d", grp.id))).FillWidth().Gap(6).AlignItems(mygoui.Center).Wrap().Children(func() {
 			for _, lc := range logicChoices {
@@ -477,7 +567,7 @@ func (s *Shell) renderSmartGroup(c *mygoui.Context, tok theme.Tokens, pal uiPale
 		})
 
 		if len(grp.conditions) == 0 && len(grp.groups) == 0 {
-			mygoui.Text(c, "空分组（匹配全部在库可用曲目），可点击“+ 条件”添加约束。").
+			mygoui.Text(c, "空条件（匹配全部在库曲目），可点击“+ 条件”添加约束。").
 				FontSize(tok.Metrics.FontXS).
 				TextColor(toColor(pal.textMuted))
 		}

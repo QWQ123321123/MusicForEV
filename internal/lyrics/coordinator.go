@@ -190,20 +190,30 @@ func loadLocalSiblingLRC(track domain.Track) *domain.LyricDocument {
 	ext := filepath.Ext(audioPath)
 	stem := strings.TrimSuffix(audioPath, ext)
 	raw, ok := readBoundedTextFile(stem + ".lrc")
-	if !ok {
+	if ok {
+		trans, ok := readBoundedTextFile(stem + ".zh.lrc")
+		if !ok {
+			trans, _ = readBoundedTextFile(stem + ".tr.lrc")
+		}
+		return Parse(source.LyricPayload{
+			SourceID:       source.LocalSourceID,
+			SourceName:     "本地 .lrc",
+			Title:          track.Title,
+			Artist:         track.Artist,
+			RawLRC:         raw,
+			TranslationLRC: trans,
+		}, track.Key)
+	}
+	embedded := source.ExtractEmbeddedLyrics(audioPath)
+	if embedded == "" {
 		return nil
 	}
-	trans, ok := readBoundedTextFile(stem + ".zh.lrc")
-	if !ok {
-		trans, _ = readBoundedTextFile(stem + ".tr.lrc")
-	}
 	return Parse(source.LyricPayload{
-		SourceID:       source.LocalSourceID,
-		SourceName:     "本地 .lrc",
-		Title:          track.Title,
-		Artist:         track.Artist,
-		RawLRC:         raw,
-		TranslationLRC: trans,
+		SourceID:   source.LocalSourceID,
+		SourceName: "内嵌歌词",
+		Title:      track.Title,
+		Artist:     track.Artist,
+		RawLRC:     embedded,
 	}, track.Key)
 }
 

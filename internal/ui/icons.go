@@ -20,7 +20,8 @@ var (
 	iconMusic  = strokeSVG(`<path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>`)
 	iconDisc   = strokeSVG(`<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.6"/>`)
 	iconUser   = strokeSVG(`<circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/>`)
-	iconHeart  = strokeSVG(`<path d="M12 20.2s-7.5-4.7-9.3-8.9C1.1 7.6 3.5 4 7.2 4c2.1 0 3.7 1.1 4.8 2.6C13.1 5.1 14.7 4 16.8 4c3.7 0 6.1 3.6 4.5 7.3-1.8 4.2-9.3 8.9-9.3 8.9z"/>`)
+	iconHeart       = strokeSVG(`<path d="M12 20.2s-7.5-4.7-9.3-8.9C1.1 7.6 3.5 4 7.2 4c2.1 0 3.7 1.1 4.8 2.6C13.1 5.1 14.7 4 16.8 4c3.7 0 6.1 3.6 4.5 7.3-1.8 4.2-9.3 8.9-9.3 8.9z"/>`)
+	iconHeartFilled = fillSVG(`<path d="M12 20.8s-7.7-4.8-9.5-9.1C.8 7.8 3.3 4 7.2 4c2.1 0 3.7 1.1 4.8 2.6C13.1 5.1 14.7 4 16.8 4c3.9 0 6.4 3.8 4.7 7.7-1.8 4.3-9.5 9.1-9.5 9.1z"/>`)
 	iconTag    = strokeSVG(`<path d="M20.2 13.2l-7 7a2 2 0 0 1-2.8 0L3 12.8V3h9.8l7.4 7.4a2 2 0 0 1 0 2.8z"/><circle cx="7.8" cy="7.8" r="1.3" fill="currentColor" stroke="none"/>`)
 	iconStats  = strokeSVG(`<line x1="6" y1="19" x2="6" y2="12"/><line x1="12" y1="19" x2="12" y2="5"/><line x1="18" y1="19" x2="18" y2="9"/>`)
 	iconSparkles = strokeSVG(`<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/>`)
@@ -51,7 +52,7 @@ var (
 func allUIIcons() []*mygoui.SVG {
 	return []*mygoui.SVG{
 		iconSearch, iconHome, iconCompass, iconMusic, iconDisc, iconUser,
-		iconHeart, iconTag, iconStats, iconSparkles, iconPlaylist, iconPuzzle,
+		iconHeart, iconHeartFilled, iconTag, iconStats, iconSparkles, iconPlaylist, iconPuzzle,
 		iconSettings, iconChevronDown, iconChevronRight, iconPlus, iconFolder,
 		iconPlay, iconPause, iconPrev, iconNext, iconShuffle, iconRepeat,
 		iconRepeat1, iconLyrics, iconQueue, iconVolume, iconVolumeMute, iconLoader,

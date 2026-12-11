@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
@@ -212,6 +213,13 @@ type Shell struct {
 	sidebarQuickPlaylistName  string
 	selectedAlbumKey          string
 	selectedArtistKey         string
+	nowPlayingTab             string
+	vinylAngleDeg             float64
+	vinylLastFrame            time.Time
+	vinylTrackKey             domain.TrackKey
+	lyricScrollTrack          domain.TrackKey
+	lyricScrollLine           int
+	npWasOpen                 bool
 }
 
 // NewShell wires snapshot lookup, action dispatch, and optional media lookup for the main window shell.
@@ -313,6 +321,10 @@ func (s *Shell) View(c *mygoui.Context) {
 
 		if snap.NowPlayingOpen {
 			s.renderNowPlayingOverlay(c, tok, pal, mp, snap)
+			s.npWasOpen = true
+		} else {
+			s.npWasOpen = false
+			s.vinylLastFrame = time.Time{}
 		}
 
 		if snap.Relink != nil {
@@ -725,7 +737,8 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 											selfHeader := snap.Section == domain.NavHome ||
 												snap.Section == domain.NavAlbums ||
 												snap.Section == domain.NavArtists ||
-												snap.Section == domain.NavFavorites
+												snap.Section == domain.NavFavorites ||
+												snap.Section == domain.NavSmartPlaylists
 											if !selfHeader {
 												s.renderPageHeader(c, tok, pal, mp, sectionMeta[snap.Section])
 											}

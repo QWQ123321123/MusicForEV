@@ -110,3 +110,34 @@ func TestLocalProviderScanTagsCoverAndOpen(t *testing.T) {
 		t.Fatalf("unexpected handle: size=%d buf=%v", h.ContentSize, h.BufferedRatio())
 	}
 }
+
+func TestExtractEmbeddedID3v2USLTLyrics(t *testing.T) {
+	dir := t.TempDir()
+	lrcText := "[00:08.00]思念的季节我独自悲伤\n[00:12.50]可一夜秋风凉"
+	// USLT payload: encoding(3=UTF-8) + lang("zho") + empty desc(0x00) + lyrics text.
+	payload := append([]byte{3, 'z', 'h', 'o', 0}, []byte(lrcText)...)
+	frame := make([]byte, 10+len(payload))
+	copy(frame[0:4], "USLT")
+	frame[4] = byte(len(payload) >> 24)
+	frame[5] = byte(len(payload) >> 16)
+	frame[6] = byte(len(payload) >> 8)
+	frame[7] = byte(len(payload))
+	copy(frame[10:], payload)
+
+	tagSize := len(frame)
+	hdr := []byte{
+		'I', 'D', '3', 3, 0, 0,
+		byte((tagSize >> 21) & 0x7F),
+		byte((tagSize >> 14) & 0x7F),
+		byte((tagSize >> 7) & 0x7F),
+		byte(tagSize & 0x7F),
+	}
+	mp3Path := filepath.Join(dir, "embedded.mp3")
+	if err := os.WriteFile(mp3Path, append(hdr, frame...), 0o600); err != nil {
+		t.Fatalf("write embedded mp3: %v", err)
+	}
+	got := ExtractEmbeddedLyrics(mp3Path)
+	if got != lrcText {
+		t.Fatalf("ExtractEmbeddedLyrics() = %q, want %q", got, lrcText)
+	}
+}

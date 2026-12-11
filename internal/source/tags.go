@@ -27,6 +27,17 @@ type parsedTags struct {
 	decodable    bool
 	coverData    []byte
 	coverExt     string
+	lyrics       string
+}
+
+// ExtractEmbeddedLyrics reads embedded USLT / Vorbis LYRICS / MP4 ©lyr text from a local audio file if present.
+func ExtractEmbeddedLyrics(path string) string {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || !info.Mode().IsRegular() {
+		return ""
+	}
+	ext := strings.ToLower(filepath.Ext(path))
+	return strings.TrimSpace(readAudioTags(path, ext, info.Size()).lyrics)
 }
 
 func readAudioTags(path, ext string, size int64) parsedTags {
@@ -265,6 +276,10 @@ func parseVorbisComments(data []byte, out *parsedTags) {
 			if g, ok := parseGainDB(v); ok {
 				out.replayGainDB = g
 			}
+		case "LYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS":
+			if out.lyrics == "" && v != "" {
+				out.lyrics = v
+			}
 		}
 	}
 }
@@ -417,6 +432,10 @@ func readID3v2Tags(f *os.File, out *parsedTags) {
 			out.albumArtist = decodeID3Text(payload)
 		case "TXXX":
 			parseID3TXXX(payload, out)
+		case "USLT":
+			if out.lyrics == "" {
+				out.lyrics = parseID3USLT(payload)
+			}
 		case "APIC":
 			if len(out.coverData) == 0 {
 				parseID3APIC(payload, out)
@@ -450,6 +469,19 @@ func parseID3TXXX(payload []byte, out *parsedTags) {
 			out.replayGainDB = g
 		}
 	}
+}
+
+func parseID3USLT(payload []byte) string {
+	// USLT: [encoding(1)] [lang(3)] [content descriptor + null] [lyrics text]
+	if len(payload) < 5 {
+		return ""
+	}
+	enc := payload[0]
+	_, body, ok := splitEncodedNull(enc, payload[4:])
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimRight(decodeEncodedString(enc, body), "\x00"))
 }
 
 func parseID3APIC(payload []byte, out *parsedTags) {
@@ -569,7 +601,7 @@ func walkMP4Boxes(r io.ReaderAt, start, end int64, depth int, out *parsedTags) {
 			if bodyStart+4 < bodyEnd {
 				walkMP4Boxes(r, bodyStart+4, bodyEnd, depth+1, out)
 			}
-		case "\xa9nam", "\xa9ART", "\xa9alb", "aART", "covr":
+		case "\xa9nam", "\xa9ART", "\xa9alb", "aART", "covr", "\xa9lyr":
 			data, dataType, err := readMP4DataAtom(r, bodyStart, bodyEnd)
 			if err == nil {
 				switch boxType {
@@ -581,6 +613,10 @@ func walkMP4Boxes(r io.ReaderAt, start, end int64, depth int, out *parsedTags) {
 					out.album = strings.TrimSpace(string(data))
 				case "aART":
 					out.albumArtist = strings.TrimSpace(string(data))
+				case "\xa9lyr":
+					if out.lyrics == "" {
+						out.lyrics = strings.TrimSpace(string(data))
+					}
 				case "covr":
 					if len(out.coverData) == 0 {
 						out.coverData = data

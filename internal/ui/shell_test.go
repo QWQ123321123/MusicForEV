@@ -264,17 +264,17 @@ func TestShellNowPlayingOverlayTransitionsInterruptAndShortcuts(t *testing.T) {
 		t.Fatalf("expected Escape to dismiss overlay cleanly, state=%+v", state)
 	}
 
-	// Re-open and dismiss via top-center grabber pill.
+	// Re-open and dismiss via top-center collapse chevron button.
 	if err := tt.Click("打开播放页"); err != nil {
-		t.Fatalf("re-open for grabber failed: %v", err)
+		t.Fatalf("re-open for collapse chevron failed: %v", err)
 	}
 	settleTransitions(tt)
-	if err := tt.Click("下拉收起正在播放"); err != nil {
-		t.Fatalf("grabber dismiss failed: %v", err)
+	if err := tt.Click("收起正在播放"); err != nil {
+		t.Fatalf("collapse chevron dismiss failed: %v", err)
 	}
 	settleTransitions(tt)
 	if state.NowPlayingOpen {
-		t.Fatal("expected top-center grabber pill to dismiss overlay")
+		t.Fatal("expected top-center collapse chevron to dismiss overlay")
 	}
 
 	// Ctrl+, jumps straight to settings.
@@ -537,6 +537,10 @@ func TestShellLibraryQueueAndPlaybackControls(t *testing.T) {
 		t.Fatalf("open now playing failed: %v", err)
 	}
 	settleTransitions(tt)
+	if err := tt.Click("音效与复读"); err != nil {
+		t.Fatalf("switch to tuning tab failed: %v", err)
+	}
+	settleTransitions(tt)
 	if err := tt.Click("1.5×"); err != nil {
 		t.Fatalf("select speed 1.5x failed: %v", err)
 	}
@@ -721,7 +725,7 @@ func TestShellPluginsDiscoverAndSearchFlow(t *testing.T) {
 	if shell.pluginDraftSecs[1] != "" {
 		t.Fatal("expected secret input draft to be cleared right after dispatch")
 	}
-	if err := tt.Click("授权地址"); err != nil {
+	if err := tt.Click("授权主机"); err != nil {
 		t.Fatalf("grant local network failed: %v", err)
 	}
 
@@ -766,6 +770,33 @@ func TestShellPluginsDiscoverAndSearchFlow(t *testing.T) {
 		if !seen[want] {
 			t.Fatalf("missing dispatched action %q in %+v", want, actions)
 		}
+	}
+}
+
+func TestShellPluginListMarksMyGoCompatibility(t *testing.T) {
+	mf := domain.PluginManifest{
+		SchemaVersion: 1,
+		ID:            "mygo-source",
+		Name:          "MyGo Source",
+		Version:       "0.3.0",
+		Main:          "index.js",
+		Runtime:       domain.PluginRuntimeMyGoMusic,
+		Capabilities:  []domain.PluginCapability{domain.CapBrowse},
+	}
+	_, _, tt := newTestShell(domain.Snapshot{
+		Section:          domain.NavPlugins,
+		Settings:         domain.DefaultSettings(),
+		SelectedPluginID: "mygo-source",
+		Plugins: []domain.PluginInfo{{
+			Manifest: mf,
+			Enabled:  true,
+			Loaded:   true,
+		}},
+	})
+	tt.SetSize(1120, 900)
+	settleTransitions(tt)
+	if !tt.HasText("v0.3.0 · 运行中 · MyGo 兼容") {
+		t.Fatalf("expected MyGo compatibility marker in plugin list: %q", tt.Texts())
 	}
 }
 
@@ -995,19 +1026,30 @@ func TestShellPlaylistsTagsSmartAndStatsFlow(t *testing.T) {
 		t.Fatalf("cycle tag filter click failed: %v", err)
 	}
 
-	// Smart playlists page: nested visual builder add-subgroup, save & preview dispatch.
+	// Smart playlists page: playlist-first view -> open rule editor -> apply template / add nested group -> save & collapse.
 	if err := tt.Click("智能歌单"); err != nil {
 		t.Fatalf("navigate to smart playlists failed: %v", err)
 	}
 	settleTransitions(tt)
+	if !tt.HasText("编辑规则") || !tt.HasText("Night Rain") {
+		t.Fatalf("expected direct smart playlist tracks and edit button: %q", tt.Texts())
+	}
+	if err := tt.Click("编辑规则"); err != nil {
+		t.Fatalf("open smart rule editor failed: %v", err)
+	}
+	tt.Frame()
 	if !tt.HasText("实时命中 1 首") {
-		t.Fatalf("expected live hit count preview text: %q", tt.Texts())
+		t.Fatalf("expected live hit count inside expanded rule editor: %q", tt.Texts())
 	}
 	if err := tt.Click("添加嵌套条件分组"); err != nil {
 		t.Fatalf("add nested rule group failed: %v", err)
 	}
 	if err := tt.Click("保存规则"); err != nil {
 		t.Fatalf("save smart playlist failed: %v", err)
+	}
+	tt.Frame()
+	if shell.smartDraft.open {
+		t.Fatalf("expected rule editor to collapse after saving")
 	}
 
 	// Stats page: KPI overview, 24h chart heading, window switch.
@@ -1223,5 +1265,101 @@ func TestShellMyGoMusicLayoutAndIcons(t *testing.T) {
 	settleTransitions(tt)
 	if !tt.HasText("Tori no Uta") {
 		t.Fatalf("expected liked track on Favorites page: %q", tt.Texts())
+	}
+}
+
+func TestShellVinylRotationAndSyncedLyrics(t *testing.T) {
+	tr := domain.Track{
+		Key:        "local:autumn",
+		SourceID:   "local",
+		ItemID:     "autumn",
+		Title:      "一念秋风起",
+		Artist:     "桃籽",
+		Album:      "秋风",
+		DurationMS: 184_000,
+		Available:  true,
+	}
+	lyr := &domain.LyricDocument{
+		TrackKey:   tr.Key,
+		SourceID:   "local",
+		SourceName: "内嵌歌词",
+		Format:     domain.LyricFormatLRC,
+		Lines: []domain.LyricLine{
+			{StartMS: 2000, Text: "又一念秋风起"},
+			{StartMS: 8000, Text: "思念的季节我独自悲伤"},
+			{StartMS: 14500, Text: "可一夜秋风凉"},
+		},
+	}
+	var actions []domain.Action
+	state, shell, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:        domain.NavHome,
+		Settings:       domain.DefaultSettings(),
+		NowPlayingOpen: true,
+		CurrentLyrics:  lyr,
+		Playback: domain.PlaybackSnapshot{
+			Status:     domain.PlaybackPlaying,
+			Current:    &tr,
+			Queue:      []domain.Track{tr},
+			QueueIndex: 0,
+			PositionMS: 9500,
+			DurationMS: tr.DurationMS,
+			Volume:     0.8,
+		},
+	}, nil, func(a domain.Action) {
+		actions = append(actions, a)
+	})
+	tt.SetSize(1160, 760)
+	tt.Frame()
+	if !tt.HasText("一念秋风起") || !tt.HasText("可一夜秋风凉") {
+		t.Fatalf("expected split now playing vinyl and synced lyrics: %q", tt.Texts())
+	}
+	if !tt.FramePending() {
+		t.Fatalf("expected spinning vinyl to request animation frames while playing")
+	}
+	time.Sleep(25 * time.Millisecond)
+	tt.Advance(25 * time.Millisecond)
+	anglePlaying := shell.vinylAngleDeg
+	if anglePlaying <= 0 {
+		t.Fatalf("expected vinylAngleDeg to advance while playing, got %v", anglePlaying)
+	}
+
+	// Clicking a timed lyric line must seek to that line's StartMS.
+	if err := tt.Click("跳转到歌词 可一夜秋风凉"); err != nil {
+		t.Fatalf("click synced lyric line failed: %v", err)
+	}
+	foundSeek := false
+	for _, a := range actions {
+		if a.Kind == domain.ActionSeekMS && a.Int64Value == 14500 {
+			foundSeek = true
+		}
+	}
+	if !foundSeek {
+		t.Fatalf("expected ActionSeekMS(14500), got %+v", actions)
+	}
+
+	// Pausing must freeze the vinyl angle in place and stop scheduling continuous redraws once tonearm settles.
+	state.Playback.Status = domain.PlaybackPaused
+	settleTransitions(tt)
+	if shell.vinylAngleDeg < anglePlaying-0.01 {
+		t.Fatalf("expected vinyl angle preserved on pause (was %.2f, now %.2f)", anglePlaying, shell.vinylAngleDeg)
+	}
+	if tt.FramePending() {
+		t.Fatalf("expected paused vinyl to stop scheduling animation frames once tonearm settles")
+	}
+
+	// Switch to queue tab inside Now Playing and then dismiss overlay.
+	if err := tt.Click("待播清单"); err != nil {
+		t.Fatalf("switch to queue tab failed: %v", err)
+	}
+	settleTransitions(tt)
+	if !tt.HasText("待播清单（1 首）") {
+		t.Fatalf("expected embedded queue panel: %q", tt.Texts())
+	}
+	if err := tt.Click("收起正在播放"); err != nil {
+		t.Fatalf("dismiss now playing failed: %v", err)
+	}
+	settleTransitions(tt)
+	if state.NowPlayingOpen {
+		t.Fatalf("expected NowPlayingOpen=false after dismiss")
 	}
 }
