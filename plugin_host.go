@@ -434,6 +434,7 @@ func (h *pluginHost) reloadOne(pluginID string) {
 				return
 			}
 			h.ctrl.SetNotice("已重载插件 " + pluginID)
+			h.refreshDiscoverIfRelevant(pluginID)
 		})
 	}()
 }
@@ -506,12 +507,14 @@ func (h *pluginHost) saveConfig(pluginID string, publicVals, secretVals map[stri
 				if p.Manifest.ID == pluginID {
 					if suggested := domain.SuggestPluginHosts(p.Manifest, p.Settings, p.LocalHosts); len(suggested) > 0 {
 						h.ctrl.SetNotice(fmt.Sprintf("已保存插件配置；检测到未授权主机 %s，请在下方点击「一键授权」放行。", strings.Join(suggested, "、")))
+						h.refreshDiscoverIfRelevant(pluginID)
 						return
 					}
 					break
 				}
 			}
 			h.ctrl.SetNotice("已保存插件配置（敏感字段已隔离存入系统密钥环）")
+			h.refreshDiscoverIfRelevant(pluginID)
 		})
 	}()
 }
@@ -548,6 +551,25 @@ func (h *pluginHost) grantLocalHost(pluginID, rawHost string) {
 	h.mgr.SetLocalGrants(pluginID, cur)
 	h.ctrl.SetPluginLocalGrants(pluginID, cur)
 	h.ctrl.SetNotice(fmt.Sprintf("已授权插件 %s 访问 %s", pluginID, norm))
+	h.refreshDiscoverIfRelevant(pluginID)
+}
+
+func (h *pluginHost) refreshDiscoverIfRelevant(pluginID string) {
+	if h == nil || h.closed || pluginID == "" {
+		return
+	}
+	inst := h.mgr.Instance(pluginID)
+	if inst == nil || !inst.Manifest().HasCapability(domain.CapBrowse) {
+		return
+	}
+	cur := h.ctrl.Snapshot().Discover
+	if cur.SourceID == "" || cur.SourceID == pluginID || cur.Error != "" {
+		sec := cur.Section
+		if cur.SourceID != pluginID {
+			sec = ""
+		}
+		h.loadBrowse(pluginID, "", sec, false)
+	}
 }
 
 func (h *pluginHost) revokeLocalHost(pluginID, target string) {

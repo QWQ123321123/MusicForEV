@@ -832,6 +832,9 @@ func (c *Controller) Dispatch(action domain.Action) {
 			if action.Section == domain.NavStats {
 				forwardedLibrary = domain.Action{Kind: domain.ActionRefreshStats}
 				libraryHook = c.hooks.OnLibraryAction
+			} else if action.Section == domain.NavDiscover && c.discover.SourceID != "" && (c.discover.Error != "" || (!c.discover.Busy && len(c.discover.Page.Tracks) == 0 && len(c.discover.Page.Collections) == 0)) {
+				forwardedPlugin = domain.Action{Kind: domain.ActionSelectDiscoverSource, PluginID: c.discover.SourceID}
+				pluginHook = c.hooks.OnPluginAction
 			}
 		}
 	case domain.ActionSetThemeID:

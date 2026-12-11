@@ -447,6 +447,54 @@ func (s *Shell) renderPluginDetailCard(c *mygoui.Context, tok theme.Tokens, pal 
 	})
 }
 
+func (s *Shell) dispatchSavePluginDraft(info domain.PluginInfo) {
+	pid := info.Manifest.ID
+	fields := info.Manifest.Settings
+	if s.pluginDraftID != pid || len(s.pluginDraftVals) != len(fields) {
+		return
+	}
+	pub := make(map[string]string, len(fields))
+	sec := make(map[string]string)
+	for i, f := range fields {
+		if f.Type == domain.SettingSecret {
+			if strings.TrimSpace(s.pluginDraftSecs[i]) != "" {
+				sec[f.Key] = s.pluginDraftSecs[i]
+				s.pluginDraftSecs[i] = ""
+			}
+			continue
+		}
+		pub[f.Key] = s.pluginDraftVals[i]
+	}
+	s.dispatch(domain.Action{
+		Kind:        domain.ActionSavePluginConfig,
+		PluginID:    pid,
+		SettingsMap: pub,
+		SecretMap:   sec,
+	})
+}
+
+func (s *Shell) hasUnsavedPluginDraft(info domain.PluginInfo) bool {
+	if s.pluginDraftID != info.Manifest.ID || len(s.pluginDraftVals) != len(info.Manifest.Settings) {
+		return false
+	}
+	for i, f := range info.Manifest.Settings {
+		if f.Type == domain.SettingSecret {
+			if strings.TrimSpace(s.pluginDraftSecs[i]) != "" {
+				return true
+			}
+			continue
+		}
+		saved, ok := info.Settings[f.Key]
+		if !ok {
+			saved = f.Default
+		}
+		if s.pluginDraftVals[i] != saved {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Shell) renderPluginSettingsForm(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, info domain.PluginInfo) {
 	pid := info.Manifest.ID
 	fields := info.Manifest.Settings
@@ -527,24 +575,7 @@ func (s *Shell) renderPluginSettingsForm(c *mygoui.Context, tok theme.Tokens, pa
 
 		mygoui.Row(c.Key("pf-save-row-"+pid)).Padding(2, 0, 0, 0).Children(func() {
 			s.renderChoiceChip(c, tok, pal, mp, "", "btn-save-plugin-cfg-"+pid, "保存配置", true, func() {
-				pub := make(map[string]string, len(fields))
-				sec := make(map[string]string)
-				for i, f := range fields {
-					if f.Type == domain.SettingSecret {
-						if strings.TrimSpace(s.pluginDraftSecs[i]) != "" {
-							sec[f.Key] = s.pluginDraftSecs[i]
-							s.pluginDraftSecs[i] = ""
-						}
-						continue
-					}
-					pub[f.Key] = s.pluginDraftVals[i]
-				}
-				s.dispatch(domain.Action{
-					Kind:        domain.ActionSavePluginConfig,
-					PluginID:    pid,
-					SettingsMap: pub,
-					SecretMap:   sec,
-				})
+				s.dispatchSavePluginDraft(info)
 			})
 		})
 	})
@@ -596,6 +627,9 @@ func (s *Shell) renderLocalNetworkGrants(c *mygoui.Context, tok theme.Tokens, pa
 						for i, h := range suggested {
 							target := h
 							s.renderChoiceChip(c, tok, pal, mp, "", fmt.Sprintf("btn-suggest-grant-%s-%d", pid, i), "一键授权 "+target, true, func() {
+								if s.hasUnsavedPluginDraft(info) {
+									s.dispatchSavePluginDraft(info)
+								}
 								s.dispatch(domain.Action{Kind: domain.ActionGrantLocalNetwork, PluginID: pid, StringValue: target})
 							})
 						}

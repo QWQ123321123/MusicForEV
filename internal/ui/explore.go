@@ -43,11 +43,30 @@ func (s *Shell) renderDiscoverPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 			mygoui.Spacer(c)
 			if disc.Busy {
 				mygoui.Text(c.Key("discover-busy"), "正在加载…").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.accent))
+			} else if disc.SourceID != "" {
+				s.renderGhostButton(c, tok, pal, mp, "btn-discover-refresh", "刷新", "刷新发现内容", func() {
+					s.dispatch(domain.Action{Kind: domain.ActionSelectDiscoverSource, PluginID: disc.SourceID})
+				})
 			}
 		})
 
 		if disc.Error != "" {
-			s.renderInlineError(c, tok, pal, "discover-error", disc.Error)
+			mygoui.Column(c.Key("discover-error-wrap")).FillWidth().Gap(8).Children(func() {
+				s.renderInlineError(c, tok, pal, "discover-error", disc.Error)
+				mygoui.Row(c.Key("discover-error-actions")).Gap(8).Children(func() {
+					if disc.SourceID != "" {
+						s.renderChoiceChip(c, tok, pal, mp, "", "btn-discover-retry", "重试加载", true, func() {
+							s.dispatch(domain.Action{Kind: domain.ActionSelectDiscoverSource, PluginID: disc.SourceID})
+						})
+					}
+					s.renderGhostButton(c, tok, pal, mp, "btn-discover-goto-plugins", "前往插件配置", "前往插件管理检查配置与主机授权", func() {
+						if disc.SourceID != "" {
+							s.dispatch(domain.Action{Kind: domain.ActionSelectPlugin, PluginID: disc.SourceID})
+						}
+						s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavPlugins})
+					})
+				})
+			})
 		}
 
 		if disc.Collection != nil {
