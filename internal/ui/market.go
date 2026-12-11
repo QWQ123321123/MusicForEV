@@ -245,17 +245,16 @@ func (s *Shell) renderMarketTab(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 					card.OnClick(func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSelectMarketEntry, StringValue: entry.Key})
 					})
-					card.Children(func() {
+					card.ClipX().AlignItems(mygoui.Stretch).Children(func() {
 						mygoui.Row(c).FillWidth().Gap(6).AlignItems(mygoui.Center).Children(func() {
-							mygoui.Text(c, entry.Name).
-								Grow(1).
-								MinWidth(0).
-								MaxLines(1).
-								NoWrap().
-								Ellipsis("…").
-								FontSize(tok.Metrics.FontSM).
-								FontWeight(600).
-								TextColor(toColor(pal.textPrimary))
+							mygoui.Box(c).Grow(1).Shrink(1).MinWidth(0).ClipX().Children(func() {
+								mygoui.Text(c, entry.Name).
+									FillWidth().
+									SingleLine().
+									FontSize(tok.Metrics.FontSM).
+									FontWeight(600).
+									TextColor(toColor(pal.textPrimary))
+							})
 							statusText := "v" + entry.Version
 							statusCol := pal.textMuted
 							switch {
@@ -276,9 +275,8 @@ func (s *Shell) renderMarketTab(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 							sigTag = "含签名"
 						}
 						mygoui.Textf(c, "%s · %s", entry.SourceName, sigTag).
-							MaxLines(1).
-							NoWrap().
-							Ellipsis("…").
+							FillWidth().
+							SingleLine().
 							FontSize(tok.Metrics.FontXS).
 							TextColor(toColor(pal.textMuted))
 						if entry.Description != "" {
@@ -466,7 +464,7 @@ func (s *Shell) renderMarketSourcesTab(c *mygoui.Context, tok theme.Tokens, pal 
 			card := s.newSurfaceCard(c.Key("ms-card-"+sid), tok, pal, mp)
 			card.Children(func() {
 				mygoui.Row(c.Key("ms-head-"+sid)).FillWidth().Gap(8).AlignItems(mygoui.Center).Wrap().Children(func() {
-					mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+					mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(2).Children(func() {
 						title := item.Name
 						if title == "" {
 							title = item.ID
@@ -474,11 +472,10 @@ func (s *Shell) renderMarketSourcesTab(c *mygoui.Context, tok theme.Tokens, pal 
 						if item.Builtin {
 							title += " · 离线内置"
 						}
-						mygoui.Text(c, title).FontSize(tok.Metrics.FontBody).FontWeight(600).TextColor(toColor(pal.textPrimary))
+						mygoui.Text(c, title).FillWidth().SingleLine().FontSize(tok.Metrics.FontBody).FontWeight(600).TextColor(toColor(pal.textPrimary))
 						mygoui.Text(c, item.URL).
-							MaxLines(1).
-							NoWrap().
-							Ellipsis("…").
+							FillWidth().
+							SingleLine().
 							FontSize(tok.Metrics.FontXS).
 							TextColor(toColor(pal.textMuted))
 					})

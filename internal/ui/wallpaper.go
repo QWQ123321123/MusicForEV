@@ -548,9 +548,8 @@ func (s *Shell) renderWallpaperCard(c *mygoui.Context, tok theme.Tokens, pal uiP
 				Children(func() {
 					mygoui.Box(c).Grow(1).Shrink(1).MinWidth(0).ClipX().Children(func() {
 						mygoui.Text(c, itemName).
-							MaxLines(1).
-							NoWrap().
-							Ellipsis("…").
+							FillWidth().
+							SingleLine().
 							FontSize(tok.Metrics.FontXS).
 							TextColor(toColor(pal.textSecondary))
 					})

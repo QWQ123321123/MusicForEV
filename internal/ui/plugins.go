@@ -167,11 +167,10 @@ func (s *Shell) renderPluginsPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 					item.OnClick(func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSelectPlugin, PluginID: pid})
 					})
-					item.Children(func() {
+					item.ClipX().AlignItems(mygoui.Stretch).Children(func() {
 						mygoui.Text(c, p.Manifest.Name).
-							MaxLines(1).
-							NoWrap().
-							Ellipsis("…").
+							FillWidth().
+							SingleLine().
 							FontSize(tok.Metrics.FontSM).
 							FontWeight(600).
 							TextColor(toColor(pal.textPrimary))

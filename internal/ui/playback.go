@@ -1180,7 +1180,7 @@ func (s *Shell) renderQueueDrawer(c *mygoui.Context, tok theme.Tokens, pal uiPal
 							if info.RowClicked() {
 								s.dispatch(domain.Action{Kind: domain.ActionPlayQueueIndex, Index: idx})
 							}
-							info.Children(func() {
+							info.AlignItems(mygoui.Stretch).Children(func() {
 								titleColor := pal.textPrimary
 								weight := 450
 								if isCurrent {
@@ -1188,16 +1188,14 @@ func (s *Shell) renderQueueDrawer(c *mygoui.Context, tok theme.Tokens, pal uiPal
 									weight = 600
 								}
 								mygoui.Text(rc, title).
-									MaxLines(1).
-									NoWrap().
-									Ellipsis("…").
+									FillWidth().
+									SingleLine().
 									FontSize(tok.Metrics.FontSM).
 									FontWeight(weight).
 									TextColor(toColor(titleColor))
 								mygoui.Text(rc, artist).
-									MaxLines(1).
-									NoWrap().
-									Ellipsis("…").
+									FillWidth().
+									SingleLine().
 									FontSize(tok.Metrics.FontXS).
 									TextColor(toColor(pal.textMuted))
 							})

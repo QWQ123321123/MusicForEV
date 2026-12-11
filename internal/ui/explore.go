@@ -260,6 +260,8 @@ func (s *Shell) renderCollectionGrid(c *mygoui.Context, tok theme.Tokens, pal ui
 				Padding(14, 16, 14, 16).
 				Gap(5).
 				Radius(tok.Metrics.RadiusMD).
+				ClipX().
+				AlignItems(mygoui.Stretch).
 				Background(toColor(pal.cardBg)).
 				Border(1, toColor(pal.border)).
 				Cursor(mygoui.CursorPointer).
@@ -285,17 +287,15 @@ func (s *Shell) renderCollectionGrid(c *mygoui.Context, tok theme.Tokens, pal ui
 					FontWeight(600).
 					TextColor(toColor(pal.accent))
 				mygoui.Text(c, item.Title).
-					MaxLines(1).
-					NoWrap().
-					Ellipsis("…").
+					FillWidth().
+					SingleLine().
 					FontSize(tok.Metrics.FontBody).
 					FontWeight(500).
 					TextColor(toColor(pal.textPrimary))
 				if item.Subtitle != "" {
 					mygoui.Text(c, item.Subtitle).
-						MaxLines(1).
-						NoWrap().
-						Ellipsis("…").
+						FillWidth().
+						SingleLine().
 						FontSize(tok.Metrics.FontXS).
 						TextColor(toColor(pal.textMuted))
 				}
