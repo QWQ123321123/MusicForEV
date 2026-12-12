@@ -194,7 +194,7 @@ func New(opts Options) *Engine {
 	}
 	decodeFn := opts.decodeFunc
 	if decodeFn == nil {
-		decodeFn = audio.NewDecoder
+		decodeFn = decodeMediaStream
 	}
 	backendFn := opts.buildBackend
 	if backendFn == nil {
