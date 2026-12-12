@@ -473,6 +473,14 @@ func CheckPermissionsWithinDeclared(declared, actual domain.PluginPermissions) e
 	if actual.Secrets && !declared.Secrets {
 		excess = append(excess, "secrets（系统密钥环凭据）")
 	}
+	for _, proc := range actual.Process {
+		if !slices.Contains(declared.Process, proc) {
+			excess = append(excess, "process:"+proc)
+		}
+	}
+	if len(actual.RequestHeaders) > len(declared.RequestHeaders) {
+		excess = append(excess, "requestHeaders（自定义请求头注入）")
+	}
 	if len(excess) > 0 {
 		return fmt.Errorf("插件包真实权限超出市场索引声明，已拒绝安装：%s", strings.Join(excess, "、"))
 	}
@@ -492,6 +500,14 @@ func ComparePermissionEscalations(oldPerm, nextPerm domain.PluginPermissions) []
 	}
 	if nextPerm.Secrets && !oldPerm.Secrets {
 		out = append(out, "新增系统密钥环机密存储权限（secrets）")
+	}
+	for _, proc := range nextPerm.Process {
+		if !slices.Contains(oldPerm.Process, proc) {
+			out = append(out, "新增外部程序执行声明（process）："+proc)
+		}
+	}
+	if len(nextPerm.RequestHeaders) > len(oldPerm.RequestHeaders) {
+		out = append(out, "新增音频/封面自动附加请求头规则（requestHeaders）")
 	}
 	return out
 }

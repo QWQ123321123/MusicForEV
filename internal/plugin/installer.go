@@ -301,6 +301,10 @@ func inspectImportSource(sourcePath, pluginsDir string) (domain.PluginImportPrev
 	if manifest.Permissions.Secrets {
 		preview.Warnings = append(preview.Warnings, "该插件可读写归属其独立命名空间的系统密钥环凭据。")
 	}
+	if len(manifest.Permissions.Process) > 0 {
+		preview.Warnings = append(preview.Warnings,
+			fmt.Sprintf("该插件声明可调用外部程序（%s）；安装后默认禁止执行，需你在插件详情中逐项显式授权，且仅允许白名单参数数组调用。", strings.Join(manifest.Permissions.Process, "、")))
+	}
 	for _, pat := range manifest.Permissions.Network {
 		if strings.HasPrefix(pat, "*.") {
 			preview.Warnings = append(preview.Warnings, fmt.Sprintf("该插件请求访问通配符域名 %s。", pat))
@@ -453,6 +457,10 @@ func scanZipSource(zipPath string) ([]stagedFile, int64, func(), error) {
 			return nil, 0, cleanup, fmt.Errorf("ZIP 包含非法条目 %q", f.Name)
 		}
 		if f.UncompressedSize64 > maxPluginFileBytes {
+			ext := strings.ToLower(path.Ext(norm))
+			if ext == ".dylib" || ext == ".so" || ext == ".dll" || ext == ".exe" || ext == ".node" {
+				return nil, 0, cleanup, fmt.Errorf("ZIP 内原生二进制文件 %q（%.1f MiB）超过单文件上限（%d MiB）；当前跨平台纯 Go/JS 宿主不支持加载第三方原生动态库", norm, float64(f.UncompressedSize64)/(1024*1024), maxPluginFileBytes/(1024*1024))
+			}
 			return nil, 0, cleanup, fmt.Errorf("ZIP 内文件 %q 超过单文件上限（%d MiB）", norm, maxPluginFileBytes/(1024*1024))
 		}
 		if len(entries)+1 > maxPluginFiles {

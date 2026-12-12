@@ -257,14 +257,18 @@ func (s *Shell) renderImportPreviewCard(c *mygoui.Context, tok theme.Tokens, pal
 		if mf.Permissions.Secrets {
 			secretText = "允许访问自身独立密钥环空间"
 		}
+		procText := "未声明（禁止）"
+		if len(mf.Permissions.Process) > 0 {
+			procText = "声明白名单：" + strings.Join(mf.Permissions.Process, "，") + "（安装后默认禁用，需手动授权）"
+		}
 		s.renderPathRow(c, tok, pal, "prev-caps", "声明能力", joinCapabilities(mf.Capabilities))
 		if mf.Runtime == domain.PluginRuntimeMyGoMusic {
-			s.renderPathRow(c, tok, pal, "prev-runtime", "运行兼容层", "MyGo Music 有限兼容（安装时已规范化清单，不支持 import/子进程/定时器）")
+			s.renderPathRow(c, tok, pal, "prev-runtime", "运行兼容层", "MyGo Music 兼容模式（支持受控子进程白名单、异步定时器与扫码登录）")
 		}
 		s.renderPathRow(c, tok, pal, "prev-net", "域名白名单", netText)
 		s.renderPathRow(c, tok, pal, "prev-local", "自定义主机授权", localText)
 		s.renderPathRow(c, tok, pal, "prev-secret", "机密存储", secretText)
-		s.renderPathRow(c, tok, pal, "prev-proc", "外部子进程", "已永久关闭")
+		s.renderPathRow(c, tok, pal, "prev-proc", "外部子进程", procText)
 		if prev.FromMarket {
 			sigText := "未签名（已通过 SHA-256 与索引权限一致性校验）"
 			if prev.Signed {
@@ -448,6 +452,12 @@ func (s *Shell) renderPluginDetailCard(c *mygoui.Context, tok theme.Tokens, pal 
 			s.renderLocalNetworkGrants(c, tok, pal, mp, info)
 		}
 
+		// Explicit controlled subprocess grants (default-deny until approved by the user).
+		if len(mf.Permissions.Process) > 0 {
+			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider))
+			s.renderProcessGrants(c, tok, pal, mp, info)
+		}
+
 		// Optional QR / device-code authentication panel.
 		if mf.HasCapability(domain.CapAuth) {
 			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider))
@@ -603,6 +613,94 @@ func (s *Shell) suggestedPluginHosts(info domain.PluginInfo) []string {
 		}
 	}
 	return domain.SuggestPluginHosts(info.Manifest, merged, info.LocalHosts)
+}
+
+func (s *Shell) renderProcessGrants(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, info domain.PluginInfo) {
+	pid := info.Manifest.ID
+	targets := info.ProcessTargets
+	if len(targets) == 0 {
+		targets = info.Manifest.Permissions.Process
+	}
+	grantedSet := make(map[string]bool, len(info.ProcessGrants))
+	for _, g := range info.ProcessGrants {
+		grantedSet[strings.ToLower(strings.TrimSpace(g))] = true
+	}
+	allGranted := len(targets) > 0
+	for _, t := range targets {
+		if !grantedSet[strings.ToLower(strings.TrimSpace(t))] {
+			allGranted = false
+			break
+		}
+	}
+
+	mygoui.Column(c.Key("pd-proc-"+pid)).FillWidth().Gap(8).Children(func() {
+		mygoui.Row(c.Key("pd-proc-head-"+pid)).FillWidth().AlignItems(mygoui.Center).Gap(8).Wrap().Children(func() {
+			mygoui.Text(c, "外部程序授权（受控子进程）").
+				FontSize(tok.Metrics.FontSM).
+				FontWeight(600).
+				TextColor(toColor(pal.textPrimary))
+			mygoui.Box(c).Grow(1)
+			if !allGranted {
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-proc-grant-all-"+pid, "一键授权全部声明程序", true, func() {
+					s.dispatch(domain.Action{Kind: domain.ActionGrantPluginProcess, PluginID: pid, StringValue: "*"})
+				})
+			} else if len(info.ProcessGrants) > 0 {
+				s.renderGhostButton(c, tok, pal, mp, "btn-proc-revoke-all-"+pid, "全部撤销", "撤销该插件的全部外部程序权限", func() {
+					s.dispatch(domain.Action{Kind: domain.ActionRevokePluginProcess, PluginID: pid, StringValue: "*"})
+				})
+			}
+		})
+		mygoui.Text(c, "仅允许通过参数数组调用 manifest 白名单内的程序（始终禁止 cmd/pwsh/sh 等系统 Shell）。默认关闭，需你明确确认后放行。").
+			FontSize(tok.Metrics.FontXS).
+			TextColor(toColor(pal.textMuted)).
+			LineHeight(1.5)
+
+		for idx, rawTarget := range targets {
+			target := rawTarget
+			isGranted := grantedSet[strings.ToLower(strings.TrimSpace(target))]
+			availKnown := info.ProcessAvailable != nil
+			avail := info.ProcessAvailable[target]
+			statusText := "未授权"
+			if isGranted {
+				statusText = "已授权"
+			}
+			if availKnown {
+				if avail {
+					statusText += " · 本机已检测到"
+				} else {
+					statusText += " · 本机 PATH 未检测到（请先安装）"
+				}
+			}
+			mygoui.Row(c.Key(fmt.Sprintf("pd-proc-item-%s-%d", pid, idx))).
+				FillWidth().
+				AlignItems(mygoui.Center).
+				Gap(8).
+				Padding(6, 10, 6, 10).
+				Radius(tok.Metrics.RadiusSM).
+				Background(toColor(pal.cardBg)).
+				Border(1, toColor(pal.divider)).
+				Children(func() {
+					mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+						mygoui.Text(c, target).
+							FontSize(tok.Metrics.FontSM).
+							FontWeight(500).
+							TextColor(toColor(pal.textPrimary))
+						mygoui.Text(c, statusText).
+							FontSize(tok.Metrics.FontXS).
+							TextColor(toColor(pal.textMuted))
+					})
+					if isGranted {
+						s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("btn-proc-rev-%s-%d", pid, idx), "撤销", "撤销程序权限 "+target, func() {
+							s.dispatch(domain.Action{Kind: domain.ActionRevokePluginProcess, PluginID: pid, StringValue: target})
+						})
+					} else {
+						s.renderChoiceChip(c, tok, pal, mp, "", fmt.Sprintf("btn-proc-gr-%s-%d", pid, idx), "允许运行", false, func() {
+							s.dispatch(domain.Action{Kind: domain.ActionGrantPluginProcess, PluginID: pid, StringValue: target})
+						})
+					}
+				})
+		}
+	})
 }
 
 func (s *Shell) renderLocalNetworkGrants(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, info domain.PluginInfo) {

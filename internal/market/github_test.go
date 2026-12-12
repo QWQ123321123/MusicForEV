@@ -167,8 +167,18 @@ func TestSearchCommunityReposAndPrepareGitHubInstall(t *testing.T) {
 		t.Fatalf("unexpected GitHub preview: %+v", prev)
 	}
 
-	// A repo declaring permissions.process must be explicitly blocked with a clear error message.
-	if _, err := svc.PrepareGitHubInstall(ctx, "egoist/ytm-proc"); err == nil || !strings.Contains(err.Error(), "process") {
-		t.Fatalf("expected process permission rejection for egoist/ytm-proc, got %v", err)
+	// A repo declaring allowlisted permissions.process (yt-dlp/ffmpeg) now produces an explicit permission preview
+	// with default-deny process warnings instead of rejecting at import time.
+	procPrev, err := svc.PrepareGitHubInstall(ctx, "egoist/ytm-proc")
+	if err != nil {
+		t.Fatalf("PrepareGitHubInstall allowlisted process repo failed: %v", err)
+	}
+	defer os.Remove(procPrev.SourcePath)
+	if len(procPrev.Manifest.Permissions.Process) != 2 {
+		t.Fatalf("expected process permissions preserved in preview, got %+v", procPrev.Manifest.Permissions.Process)
+	}
+	joinedWarn := strings.Join(procPrev.Warnings, "\n")
+	if !strings.Contains(joinedWarn, "默认禁止执行") {
+		t.Fatalf("expected explicit default-deny process warning, got %+v", procPrev.Warnings)
 	}
 }

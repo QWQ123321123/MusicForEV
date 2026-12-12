@@ -95,19 +95,27 @@ func newPluginHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, audH
 		authCancels: map[string]context.CancelFunc{},
 	}
 	h.mgr = plugin.NewManager(plugin.ManagerOptions{
-		PluginsDir:   paths.PluginsDir,
-		Store:        st,
-		Secrets:      plugin.NewMyGoSecretStore(mygo.Secrets),
-		Cache:        cacheMgr,
-		Registry:     audHost.registry,
-		AACSupported: player.AACSupported(),
-		Enabled:      settings.EnabledPlugins,
-		LocalGrants:  settings.LocalNetworkGrants,
-		PluginGains:  settings.PluginGainDB,
+		PluginsDir:    paths.PluginsDir,
+		Store:         st,
+		Secrets:       plugin.NewMyGoSecretStore(mygo.Secrets),
+		Cache:         cacheMgr,
+		Registry:      audHost.registry,
+		AACSupported:  player.AACSupported(),
+		Enabled:       settings.EnabledPlugins,
+		LocalGrants:   settings.LocalNetworkGrants,
+		ProcessGrants: settings.ProcessGrants,
+		PluginGains:   settings.PluginGainDB,
 		OnNotice: func(msg string) {
 			h.win.Update(func() {
 				if !h.closed {
 					h.ctrl.SetNotice(msg)
+				}
+			})
+		},
+		OnAuthPrompt: func(pluginID string, session domain.PluginAuthSession) {
+			h.win.Update(func() {
+				if !h.closed {
+					h.ctrl.SetPluginAuth(pluginID, session)
 				}
 			})
 		},
@@ -186,6 +194,10 @@ func (h *pluginHost) HandleAction(action domain.Action) {
 		h.grantLocalHost(action.PluginID, action.StringValue)
 	case domain.ActionRevokeLocalNetwork:
 		h.revokeLocalHost(action.PluginID, action.StringValue)
+	case domain.ActionGrantPluginProcess:
+		h.grantPluginProcess(action.PluginID, action.StringValue)
+	case domain.ActionRevokePluginProcess:
+		h.revokePluginProcess(action.PluginID, action.StringValue)
 	case domain.ActionStartPluginAuth:
 		h.startAuth(action.PluginID)
 	case domain.ActionCancelPluginAuth:
@@ -584,6 +596,68 @@ func (h *pluginHost) revokeLocalHost(pluginID, target string) {
 	h.ctrl.SetPluginLocalGrants(pluginID, next)
 }
 
+func (h *pluginHost) grantPluginProcess(pluginID, target string) {
+	if pluginID == "" {
+		return
+	}
+	snap := h.ctrl.Snapshot()
+	var targets []string
+	for _, p := range snap.Plugins {
+		if p.Manifest.ID == pluginID {
+			targets = p.ProcessTargets
+			if len(targets) == 0 {
+				targets = plugin.CanonicalProcessTargets(p.Manifest.Permissions.Process)
+			}
+			break
+		}
+	}
+	cur := slices.Clone(snap.Settings.ProcessGrants[pluginID])
+	if target == "*" || strings.TrimSpace(target) == "" {
+		for _, t := range targets {
+			if !slices.Contains(cur, t) {
+				cur = append(cur, t)
+			}
+		}
+		h.mgr.SetProcessGrants(pluginID, cur)
+		h.ctrl.SetPluginProcessGrants(pluginID, cur)
+		h.ctrl.SetNotice(fmt.Sprintf("已授权插件 %s 运行白名单外部程序：%s", pluginID, strings.Join(cur, "、")))
+		return
+	}
+	trimmed := strings.TrimSpace(target)
+	if !slices.Contains(targets, trimmed) {
+		h.ctrl.SetNotice("目标程序不在该插件的 manifest 声明白名单中：" + trimmed)
+		return
+	}
+	if !slices.Contains(cur, trimmed) {
+		cur = append(cur, trimmed)
+	}
+	h.mgr.SetProcessGrants(pluginID, cur)
+	h.ctrl.SetPluginProcessGrants(pluginID, cur)
+	h.ctrl.SetNotice(fmt.Sprintf("已授权插件 %s 运行外部程序 %s", pluginID, trimmed))
+}
+
+func (h *pluginHost) revokePluginProcess(pluginID, target string) {
+	if pluginID == "" {
+		return
+	}
+	cur := h.ctrl.Snapshot().Settings.ProcessGrants[pluginID]
+	var next []string
+	if target != "*" && strings.TrimSpace(target) != "" {
+		for _, g := range cur {
+			if !strings.EqualFold(g, strings.TrimSpace(target)) {
+				next = append(next, g)
+			}
+		}
+	}
+	h.mgr.SetProcessGrants(pluginID, next)
+	h.ctrl.SetPluginProcessGrants(pluginID, next)
+	if len(next) == 0 {
+		h.ctrl.SetNotice("已撤销插件 " + pluginID + " 的全部外部程序权限")
+	} else {
+		h.ctrl.SetNotice("已撤销插件 " + pluginID + " 运行 " + target + " 的权限")
+	}
+}
+
 func (h *pluginHost) startAuth(pluginID string) {
 	inst := h.mgr.Instance(pluginID)
 	if inst == nil {
@@ -601,6 +675,34 @@ func (h *pluginHost) startAuth(pluginID string) {
 		Status:   domain.AuthPending,
 		Message:  "正在发起登录会话…",
 	})
+	if inst.IsMyGo() {
+		go func() {
+			defer h.cancelAuth(pluginID)
+			signCtx, signCancel := context.WithTimeout(ctx, 3*time.Minute)
+			session, err := inst.MyGoSignIn(signCtx)
+			signCancel()
+			if ctx.Err() != nil {
+				return
+			}
+			h.win.Update(func() {
+				if h.closed {
+					return
+				}
+				if err != nil {
+					h.ctrl.SetPluginAuth(pluginID, domain.PluginAuthSession{
+						PluginID: pluginID,
+						Status:   domain.AuthError,
+						Message:  err.Error(),
+					})
+					return
+				}
+				h.ctrl.SetPluginAuth(pluginID, session)
+				h.ctrl.SetNotice(session.Message)
+				h.refreshDiscoverIfRelevant(pluginID)
+			})
+		}()
+		return
+	}
 	go func() {
 		defer h.cancelAuth(pluginID)
 		startCtx, startCancel := context.WithTimeout(ctx, 15*time.Second)

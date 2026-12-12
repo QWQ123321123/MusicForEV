@@ -135,6 +135,33 @@ func ValidateManifest(m *domain.PluginManifest) error {
 		}
 		m.Permissions.Network = cleanNet
 	}
+	if len(m.Permissions.Process) > 0 {
+		seenProc := make(map[string]bool, len(m.Permissions.Process))
+		cleanProc := make([]string, 0, len(m.Permissions.Process))
+		for _, pat := range m.Permissions.Process {
+			norm, err := normalizeProcessPattern(pat)
+			if err != nil {
+				return err
+			}
+			if seenProc[norm] {
+				continue
+			}
+			seenProc[norm] = true
+			cleanProc = append(cleanProc, norm)
+		}
+		m.Permissions.Process = cleanProc
+	}
+	if len(m.Permissions.RequestHeaders) > 0 {
+		cleanRules := make([]domain.PluginHeaderRule, 0, len(m.Permissions.RequestHeaders))
+		for _, rule := range m.Permissions.RequestHeaders {
+			normRule, err := normalizeHeaderRule(rule)
+			if err != nil {
+				return err
+			}
+			cleanRules = append(cleanRules, normRule)
+		}
+		m.Permissions.RequestHeaders = cleanRules
+	}
 
 	if len(m.Settings) > 0 {
 		seenKeys := make(map[string]bool, len(m.Settings))
@@ -218,4 +245,106 @@ func normalizeNetworkPattern(raw string) (string, error) {
 		}
 	}
 	return pat, nil
+}
+
+var blockedShellCommands = map[string]bool{
+	"sh": true, "bash": true, "zsh": true, "fish": true, "dash": true, "ksh": true, "csh": true, "tcsh": true,
+	"cmd": true, "cmd.exe": true, "powershell": true, "powershell.exe": true, "pwsh": true, "pwsh.exe": true,
+	"wsl": true, "wsl.exe": true, "wscript": true, "wscript.exe": true, "cscript": true, "cscript.exe": true,
+	"mshta": true, "mshta.exe": true, "reg": true, "reg.exe": true, "sudo": true, "su": true, "osascript": true,
+}
+
+// isBlockedShellCommand reports whether cmd resolves to a shell or script-host interpreter that plugins may never invoke.
+func isBlockedShellCommand(cmd string) bool {
+	s := strings.TrimSpace(cmd)
+	if s == "" {
+		return true
+	}
+	slashed := strings.ReplaceAll(s, `\`, `/`)
+	base := strings.ToLower(path.Base(slashed))
+	if blockedShellCommands[base] {
+		return true
+	}
+	baseNoExt := strings.TrimSuffix(base, ".exe")
+	return blockedShellCommands[baseNoExt]
+}
+
+func normalizeProcessPattern(raw string) (string, error) {
+	pat := strings.TrimSpace(raw)
+	if pat == "" {
+		return "", errors.New("permissions.process 不允许空命令条目")
+	}
+	if len(pat) > 256 || strings.ContainsAny(pat, "\x00\r\n\t;|&><`$") {
+		return "", fmt.Errorf("permissions.process 条目 %q 包含非法字符", raw)
+	}
+	if strings.Contains(pat, " ") {
+		return "", fmt.Errorf("permissions.process 条目 %q 不能包含空格或拼接参数", raw)
+	}
+	slashed := strings.ReplaceAll(pat, `\`, `/`)
+	for _, seg := range strings.Split(slashed, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("permissions.process 条目 %q 禁止路径穿越", raw)
+		}
+	}
+	if isBlockedShellCommand(slashed) {
+		return "", fmt.Errorf("permissions.process 禁止声明系统 Shell 或脚本宿主 %q", raw)
+	}
+	if strings.HasPrefix(slashed, "/") {
+		cleaned := path.Clean(slashed)
+		if cleaned == "/" || isBlockedShellCommand(cleaned) {
+			return "", fmt.Errorf("permissions.process 条目 %q 非法", raw)
+		}
+		return cleaned, nil
+	}
+	if strings.ContainsRune(slashed, ':') {
+		return "", fmt.Errorf("permissions.process 条目 %q 不支持盘符绝对路径，请填写可执行程序名（如 ffmpeg）或插件内相对路径", raw)
+	}
+	cleaned := path.Clean(slashed)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || isBlockedShellCommand(cleaned) {
+		return "", fmt.Errorf("permissions.process 条目 %q 非法", raw)
+	}
+	return cleaned, nil
+}
+
+func normalizeHeaderRule(rule domain.PluginHeaderRule) (domain.PluginHeaderRule, error) {
+	if len(rule.Headers) == 0 {
+		return domain.PluginHeaderRule{}, errors.New("requestHeaders 规则缺少 headers 字段")
+	}
+	out := domain.PluginHeaderRule{
+		Headers: make(map[string]string, len(rule.Headers)),
+	}
+	for _, h := range rule.Hosts {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		if strings.ContainsAny(h, "\r\n\x00") {
+			return domain.PluginHeaderRule{}, fmt.Errorf("requestHeaders 主机条目 %q 非法", h)
+		}
+		out.Hosts = append(out.Hosts, h)
+	}
+	if len(out.Hosts) == 0 {
+		return domain.PluginHeaderRule{}, errors.New("requestHeaders 规则必须指定至少一个 hosts 目标")
+	}
+	for _, k := range rule.Kinds {
+		k = strings.ToLower(strings.TrimSpace(k))
+		if k == "" {
+			continue
+		}
+		if k != "audio" && k != "image" {
+			return domain.PluginHeaderRule{}, fmt.Errorf("requestHeaders 不支持的资源类型 %q", k)
+		}
+		out.Kinds = append(out.Kinds, k)
+	}
+	for k, v := range rule.Headers {
+		key := strings.TrimSpace(k)
+		if key == "" || strings.ContainsAny(key, "\r\n\x00:") || strings.ContainsAny(v, "\r\n\x00") {
+			return domain.PluginHeaderRule{}, fmt.Errorf("requestHeaders 请求头 %q 非法", k)
+		}
+		if blockedReqHdrs[strings.ToLower(key)] {
+			return domain.PluginHeaderRule{}, fmt.Errorf("requestHeaders 不允许设置受保护请求头 %q", key)
+		}
+		out.Headers[key] = v
+	}
+	return out, nil
 }

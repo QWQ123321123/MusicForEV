@@ -562,7 +562,7 @@ func (s *Shell) renderCommunityTab(c *mygoui.Context, tok theme.Tokens, pal uiPa
 				}
 				s.renderChoiceChip(c, tok, pal, mp, "", "btn-github-install", btnLabel, true, submitInstall)
 			})
-			mygoui.Text(c, "兼容与安全说明：单文件纯 JS（playback: \"stream\"）的 MyGo Music 插件会自动转换并弹出权限预览；声明 permissions.process（如调用 yt-dlp / ffmpeg 子进程）或 requestHeaders 的插件会按当前安全策略明确提示拦截。").
+			mygoui.Text(c, "兼容与安全说明：支持单文件 playback: \"stream\" 的 MyGo Music 社区插件（含 requestHeaders、扫码登录与受控白名单子进程如 ffmpeg / yt-dlp）；子进程权限安装后默认关闭，需在插件详情中手动授权后才允许执行，始终禁止 cmd/pwsh/sh 等系统 Shell。").
 				FontSize(tok.Metrics.FontXS).
 				TextColor(toColor(pal.textSecondary)).
 				LineHeight(1.45)

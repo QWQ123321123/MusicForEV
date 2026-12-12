@@ -28,11 +28,12 @@ type upstreamManifest struct {
 	Icon          string `json:"icon"`
 	Playback      string `json:"playback"`
 	Permissions   struct {
-		Network        []string          `json:"network"`
-		Process        json.RawMessage   `json:"process"`
-		RequestHeaders map[string]string `json:"requestHeaders"`
+		Network        []string        `json:"network"`
+		Process        json.RawMessage `json:"process"`
+		RequestHeaders json.RawMessage `json:"requestHeaders"`
 	} `json:"permissions"`
-	Settings []struct {
+	RequestHeaders json.RawMessage `json:"requestHeaders"`
+	Settings       []struct {
 		Key         string   `json:"key"`
 		Label       string   `json:"label"`
 		Help        string   `json:"help"`
@@ -65,12 +66,6 @@ func ConvertManifest(raw []byte, exports []string) (ManifestResult, error) {
 	if up.SchemaVersion != 0 || up.Playback != "stream" {
 		return ManifestResult{}, errors.New("仅支持 playback=stream 的 MyGo Music 插件")
 	}
-	if rawPresent(up.Permissions.Process) {
-		return ManifestResult{}, errors.New("MyGo Music 插件声明了 process 权限，MusicForEV 禁止插件子进程，拒绝导入")
-	}
-	if len(up.Permissions.RequestHeaders) > 0 {
-		return ManifestResult{}, errors.New("暂不支持 MyGo Music requestHeaders 自动附加权限")
-	}
 
 	m := domain.PluginManifest{
 		SchemaVersion: domain.PluginSchemaVersion,
@@ -84,6 +79,36 @@ func ConvertManifest(raw []byte, exports []string) (ManifestResult, error) {
 		Icon:          strings.TrimSpace(up.Icon),
 	}
 	var warnings []string
+	if rawPresent(up.Permissions.Process) {
+		var procs []string
+		if err := json.Unmarshal(up.Permissions.Process, &procs); err != nil {
+			return ManifestResult{}, fmt.Errorf("解析 MyGo Music permissions.process 失败（需要可执行程序名数组）：%w", err)
+		}
+		for _, p := range procs {
+			t := strings.TrimSpace(p)
+			if t == "" {
+				continue
+			}
+			if isBlockedShellName(t) {
+				return ManifestResult{}, fmt.Errorf("MyGo Music 插件声明了受禁止的 Shell 进程权限 %q，拒绝导入", t)
+			}
+			m.Permissions.Process = append(m.Permissions.Process, t)
+		}
+		if len(m.Permissions.Process) > 0 {
+			warnings = append(warnings, "该插件声明了外部程序调用权限（"+strings.Join(m.Permissions.Process, "、")+"）；安装后默认禁止执行，需在插件详情中手动授权后才允许通过参数数组调用。")
+		}
+	}
+	reqHeadersRaw := up.RequestHeaders
+	if !rawPresent(reqHeadersRaw) {
+		reqHeadersRaw = up.Permissions.RequestHeaders
+	}
+	if rawPresent(reqHeadersRaw) {
+		rules, err := parseUpstreamHeaderRules(reqHeadersRaw, up.Permissions.Network)
+		if err != nil {
+			return ManifestResult{}, err
+		}
+		m.Permissions.RequestHeaders = rules
+	}
 	if up.MinAppVersion != "" {
 		warnings = append(warnings, "上游 minAppVersion="+up.MinAppVersion+" 仅作提示；兼容层按实际支持的 API 子集校验，不与 MusicForEV 版本混比。")
 	}
@@ -111,13 +136,15 @@ func ConvertManifest(raw []byte, exports []string) (ManifestResult, error) {
 			caps[domain.CapStream] = true
 		case "lyrics":
 			caps[domain.CapLyrics] = true
-		case "album", "artist", "playlist":
-			// Collection hooks supplement browse/search rather than adding a new capability.
+		case "signIn":
+			caps[domain.CapAuth] = true
+		case "album", "artist", "playlist", "account", "signOut", "suggest":
+			// Supporting hooks mapped by the compatibility layer.
 		default:
 			unsupported[name] = true
 		}
 	}
-	for _, c := range []domain.PluginCapability{domain.CapBrowse, domain.CapSearch, domain.CapStream, domain.CapLyrics} {
+	for _, c := range []domain.PluginCapability{domain.CapBrowse, domain.CapSearch, domain.CapStream, domain.CapLyrics, domain.CapAuth} {
 		if caps[c] {
 			m.Capabilities = append(m.Capabilities, c)
 		}
@@ -126,7 +153,7 @@ func ConvertManifest(raw []byte, exports []string) (ManifestResult, error) {
 		return ManifestResult{}, errors.New("插件未导出兼容层支持的 home/browse/search/stream/lyrics 能力")
 	}
 	if len(unsupported) > 0 {
-		warnings = append(warnings, "账号、远程播放、评论、电台、播客等未映射导出不会注册；调用不支持的宿主 API 时会明确失败。")
+		warnings = append(warnings, "远程播放、评论、电台、点赞等未映射导出不会注册；调用不支持的宿主 API 时会明确失败。")
 	}
 	for _, field := range up.Settings {
 		f := domain.PluginSettingField{
@@ -165,4 +192,50 @@ func ConvertManifest(raw []byte, exports []string) (ManifestResult, error) {
 func rawPresent(raw json.RawMessage) bool {
 	t := strings.TrimSpace(string(raw))
 	return t != "" && t != "null" && t != "[]" && t != "{}" && t != "false" && t != `""`
+}
+
+func isBlockedShellName(raw string) bool {
+	slashed := strings.ReplaceAll(strings.TrimSpace(raw), `\`, `/`)
+	idx := strings.LastIndexByte(slashed, '/')
+	base := strings.ToLower(slashed[idx+1:])
+	base = strings.TrimSuffix(base, ".exe")
+	switch base {
+	case "sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh",
+		"cmd", "powershell", "pwsh", "wsl", "wscript", "cscript", "mshta", "reg", "sudo", "su", "osascript":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseUpstreamHeaderRules(raw json.RawMessage, networkHosts []string) ([]domain.PluginHeaderRule, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(trimmed, "[") {
+		var rules []domain.PluginHeaderRule
+		if err := json.Unmarshal(raw, &rules); err != nil {
+			return nil, fmt.Errorf("解析 MyGo Music requestHeaders 规则数组失败：%w", err)
+		}
+		return rules, nil
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var hdrs map[string]string
+		if err := json.Unmarshal(raw, &hdrs); err != nil {
+			return nil, fmt.Errorf("解析 MyGo Music requestHeaders 映射失败：%w", err)
+		}
+		if len(hdrs) == 0 {
+			return nil, nil
+		}
+		var hosts []string
+		for _, h := range networkHosts {
+			h = strings.TrimSpace(h)
+			if h != "" && h != "*" {
+				hosts = append(hosts, h)
+			}
+		}
+		if len(hosts) == 0 {
+			return nil, errors.New("requestHeaders 缺少目标 hosts 声明")
+		}
+		return []domain.PluginHeaderRule{{Hosts: hosts, Headers: hdrs}}, nil
+	}
+	return nil, errors.New("不支持的 requestHeaders 格式")
 }

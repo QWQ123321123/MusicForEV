@@ -29,18 +29,20 @@ type StateStore interface {
 
 // ManagerOptions supplies directories, stores, stream cache, and initial enablement/grant maps.
 type ManagerOptions struct {
-	PluginsDir   string
-	Store        StateStore
-	Secrets      SecretStore
-	Cache        *cache.Manager
-	Registry     *source.Registry
-	AACSupported bool
-	HookTimeout  time.Duration
-	Enabled      map[string]bool
-	LocalGrants  map[string][]string
-	PluginGains  map[string]float64
-	Logger       func(level, pluginID, message string)
-	OnNotice     func(string)
+	PluginsDir    string
+	Store         StateStore
+	Secrets       SecretStore
+	Cache         *cache.Manager
+	Registry      *source.Registry
+	AACSupported  bool
+	HookTimeout   time.Duration
+	Enabled       map[string]bool
+	LocalGrants   map[string][]string
+	ProcessGrants map[string][]string
+	PluginGains   map[string]float64
+	Logger        func(level, pluginID, message string)
+	OnNotice      func(string)
+	OnAuthPrompt  func(pluginID string, session domain.PluginAuthSession)
 }
 
 type managedEntry struct {
@@ -66,13 +68,15 @@ type Manager struct {
 	hookTimeout  time.Duration
 	logger       func(level, pluginID, message string)
 	onNotice     func(string)
+	onAuthPrompt func(pluginID string, session domain.PluginAuthSession)
 
-	mu          sync.RWMutex
-	entries     map[string]*managedEntry
-	enabled     map[string]bool
-	localGrants map[string][]string
-	pluginGains map[string]float64
-	closed      bool
+	mu            sync.RWMutex
+	entries       map[string]*managedEntry
+	enabled       map[string]bool
+	localGrants   map[string][]string
+	processGrants map[string][]string
+	pluginGains   map[string]float64
+	closed        bool
 }
 
 // NewManager constructs a plugin Manager without starting scripts until ReloadAll is called.
@@ -85,24 +89,30 @@ func NewManager(opts ManagerOptions) *Manager {
 	for k, v := range opts.LocalGrants {
 		grants[k] = slices.Clone(v)
 	}
+	procGrants := make(map[string][]string, len(opts.ProcessGrants))
+	for k, v := range opts.ProcessGrants {
+		procGrants[k] = slices.Clone(v)
+	}
 	gains := maps.Clone(opts.PluginGains)
 	if gains == nil {
 		gains = map[string]float64{}
 	}
 	return &Manager{
-		pluginsDir:   filepath.Clean(opts.PluginsDir),
-		store:        opts.Store,
-		secrets:      opts.Secrets,
-		cacheMgr:     opts.Cache,
-		registry:     opts.Registry,
-		aacSupported: opts.AACSupported,
-		hookTimeout:  opts.HookTimeout,
-		logger:       opts.Logger,
-		onNotice:     opts.OnNotice,
-		entries:      map[string]*managedEntry{},
-		enabled:      enabled,
-		localGrants:  grants,
-		pluginGains:  gains,
+		pluginsDir:    filepath.Clean(opts.PluginsDir),
+		store:         opts.Store,
+		secrets:       opts.Secrets,
+		cacheMgr:      opts.Cache,
+		registry:      opts.Registry,
+		aacSupported:  opts.AACSupported,
+		hookTimeout:   opts.HookTimeout,
+		logger:        opts.Logger,
+		onNotice:      opts.OnNotice,
+		onAuthPrompt:  opts.OnAuthPrompt,
+		entries:       map[string]*managedEntry{},
+		enabled:       enabled,
+		localGrants:   grants,
+		processGrants: procGrants,
+		pluginGains:   gains,
 	}
 }
 
@@ -140,6 +150,7 @@ func (m *Manager) Uninstall(ctx context.Context, pluginID string) error {
 	}
 	delete(m.enabled, pluginID)
 	delete(m.localGrants, pluginID)
+	delete(m.processGrants, pluginID)
 	delete(m.pluginGains, pluginID)
 	m.mu.Unlock()
 
@@ -299,6 +310,17 @@ func (m *Manager) SetLocalGrants(pluginID string, grants []string) {
 	m.mu.Unlock()
 }
 
+// SetProcessGrants updates explicitly authorized external executables for pluginID and applies them immediately if running.
+func (m *Manager) SetProcessGrants(pluginID string, grants []string) {
+	cloned := slices.Clone(grants)
+	m.mu.Lock()
+	m.processGrants[pluginID] = cloned
+	if entry := m.entries[pluginID]; entry != nil && entry.instance != nil {
+		entry.instance.SetProcessGrants(cloned)
+	}
+	m.mu.Unlock()
+}
+
 // SetGainDB records the plugin-level loudness offset displayed inside PluginInfo snapshots.
 func (m *Manager) SetGainDB(pluginID string, db float64) {
 	m.mu.Lock()
@@ -322,6 +344,13 @@ func (m *Manager) FetchCover(ctx context.Context, pluginID, rawURL string) ([]by
 	}
 	req.Header.Set("User-Agent", "MusicForEV/1.0")
 	req.Header.Set("Accept", "image/*,*/*;q=0.8")
+	if extra := inst.ResolveHeadersForURL(ctx, rawURL, "image"); len(extra) > 0 {
+		for k, vals := range extra {
+			if len(vals) > 0 {
+				req.Header.Set(k, vals[0])
+			}
+		}
+	}
 	client := inst.guard.NewHTTPClient(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
@@ -353,9 +382,11 @@ func (m *Manager) List() []domain.PluginInfo {
 		entries = append(entries, e)
 	}
 	grantsMap := make(map[string][]string, len(entries))
+	procGrantsMap := make(map[string][]string, len(entries))
 	gainsMap := make(map[string]float64, len(entries))
 	for _, e := range entries {
 		grantsMap[e.id] = slices.Clone(m.localGrants[e.id])
+		procGrantsMap[e.id] = slices.Clone(m.processGrants[e.id])
 		gainsMap[e.id] = m.pluginGains[e.id]
 	}
 	m.mu.RUnlock()
@@ -375,16 +406,28 @@ func (m *Manager) List() []domain.PluginInfo {
 				secretSet[f.Key] = true
 			}
 		}
+		procTargets := CanonicalProcessTargets(e.manifest.Permissions.Process)
+		var procAvail map[string]bool
+		if len(procTargets) > 0 {
+			procAvail = make(map[string]bool, len(procTargets))
+			for _, target := range procTargets {
+				_, ok := CheckProcessAvailable(e.dir, target)
+				procAvail[target] = ok
+			}
+		}
 		out = append(out, domain.PluginInfo{
-			Manifest:   e.manifest.Clone(),
-			Enabled:    e.enabled,
-			Loaded:     e.instance != nil,
-			Dir:        e.dir,
-			LastError:  e.lastError,
-			Settings:   maps.Clone(e.settings),
-			SecretSet:  secretSet,
-			GainDB:     gainsMap[e.id],
-			LocalHosts: grantsMap[e.id],
+			Manifest:         e.manifest.Clone(),
+			Enabled:          e.enabled,
+			Loaded:           e.instance != nil,
+			Dir:              e.dir,
+			LastError:        e.lastError,
+			Settings:         maps.Clone(e.settings),
+			SecretSet:        secretSet,
+			GainDB:           gainsMap[e.id],
+			LocalHosts:       grantsMap[e.id],
+			ProcessTargets:   procTargets,
+			ProcessGrants:    procGrantsMap[e.id],
+			ProcessAvailable: procAvail,
 		})
 	}
 	return out
@@ -535,6 +578,7 @@ func (m *Manager) loadEntry(ctx context.Context, folderName string) *managedEntr
 	m.mu.RLock()
 	enabled := m.enabled[manifest.ID]
 	grants := slices.Clone(m.localGrants[manifest.ID])
+	procGrants := slices.Clone(m.processGrants[manifest.ID])
 	m.mu.RUnlock()
 	entry.enabled = enabled
 	if !enabled {
@@ -542,17 +586,19 @@ func (m *Manager) loadEntry(ctx context.Context, folderName string) *managedEntr
 	}
 
 	inst, err := NewInstance(InstanceOptions{
-		Manifest:     manifest,
-		Dir:          dir,
-		Settings:     entry.settings,
-		LocalGrants:  grants,
-		KV:           m.store,
-		Secrets:      newScopedSecrets(manifest.ID, m.secrets),
-		Cache:        m.cacheMgr,
-		AACSupported: m.aacSupported,
-		HookTimeout:  m.hookTimeout,
-		Logger:       m.logger,
-		OnNotice:     m.onNotice,
+		Manifest:      manifest,
+		Dir:           dir,
+		Settings:      entry.settings,
+		LocalGrants:   grants,
+		ProcessGrants: procGrants,
+		KV:            m.store,
+		Secrets:       newScopedSecrets(manifest.ID, m.secrets),
+		Cache:         m.cacheMgr,
+		AACSupported:  m.aacSupported,
+		HookTimeout:   m.hookTimeout,
+		Logger:        m.logger,
+		OnNotice:      m.onNotice,
+		OnAuthPrompt:  m.onAuthPrompt,
 	})
 	if err != nil {
 		entry.lastError = err.Error()

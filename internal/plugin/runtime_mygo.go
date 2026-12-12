@@ -2,10 +2,23 @@ package plugin
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"runtime"
 	"strings"
+	"time"
 
 	"github.com/dop251/goja"
+	qrcode "github.com/skip2/go-qrcode"
 
 	"musicforev/internal/domain"
 	"musicforev/internal/plugin/mygocompat"
@@ -62,42 +75,379 @@ type myGoBrowse struct {
 	Sections []myGoBrowseSection `json:"sections"`
 }
 
+const (
+	maxPluginTimers    = 64
+	maxTimerDelay      = 30 * time.Minute
+	maxLocaleFileBytes = 256 * 1024
+)
+
+var headerPlaceholderRe = regexp.MustCompile(`\{(setting|storage):([a-zA-Z0-9._-]+)\}`)
+
 func (i *Instance) isMyGo() bool { return i.manifest.Runtime == domain.PluginRuntimeMyGoMusic }
 
 func (i *Instance) installMyGoBindings(rt *goja.Runtime) error {
+	if err := mygocompat.InstallWebGlobals(rt); err != nil {
+		return err
+	}
+	if err := i.installTimerBindings(rt); err != nil {
+		return err
+	}
+
 	host := rt.Get("host").ToObject(rt)
-	_ = host.Set("setting", func(key string) goja.Value {
-		for _, field := range i.manifest.Settings {
-			if field.Key != key {
-				continue
-			}
-			if field.Type == domain.SettingSecret {
-				if i.secrets == nil {
-					return goja.Null()
-				}
-				value, ok, err := i.secrets.Get(key)
-				if err != nil {
-					panic(rt.NewGoError(err))
-				}
-				if !ok {
-					return goja.Null()
-				}
-				return rt.ToValue(value)
-			}
-			return rt.ToValue(i.settingsSnapshot()[key])
+	_ = host.Set("platform", runtime.GOOS)
+	_ = host.Set("arch", runtime.GOARCH)
+	_ = host.Set("dir", i.dir)
+	_ = host.Set("dataDir", i.dataDir)
+	_ = host.Set("language", func() string { return "zh-CN" })
+
+	localeMap := i.loadPluginLocales()
+	_ = host.Set("t", func(call goja.FunctionCall) goja.Value {
+		if len(call.Arguments) == 0 || goja.IsUndefined(call.Arguments[0]) || goja.IsNull(call.Arguments[0]) {
+			return rt.ToValue("")
 		}
-		return rt.ToValue("")
+		key := call.Arguments[0].String()
+		tmpl := key
+		if translated, ok := localeMap[key]; ok && translated != "" {
+			tmpl = translated
+		}
+		if len(call.Arguments) > 1 && !goja.IsUndefined(call.Arguments[1]) && !goja.IsNull(call.Arguments[1]) {
+			if obj := call.Arguments[1].ToObject(rt); obj != nil {
+				for _, k := range obj.Keys() {
+					v := obj.Get(k)
+					if v == nil || goja.IsUndefined(v) {
+						continue
+					}
+					tmpl = strings.ReplaceAll(tmpl, "{"+k+"}", v.String())
+				}
+			}
+		}
+		return rt.ToValue(tmpl)
 	})
-	storage := host.Get("storage").ToObject(rt)
-	_ = storage.Set("remove", storage.Get("delete"))
-	crypto := rt.NewObject()
-	_ = crypto.Set("md5", func() {
-		panic(rt.NewGoError(errors.New("当前宿主安全策略不允许 MD5；该 MyGo Music 插件的认证方式不受支持")))
+
+	_ = host.Set("removeDataDir", func(name string) {
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" {
+			return
+		}
+		target, err := ResolveContainedPath(i.dataDir, trimmed)
+		if err != nil {
+			panic(rt.NewGoError(err))
+		}
+		_ = os.RemoveAll(target)
 	})
-	_ = host.Set("crypto", crypto)
+
+	_ = host.Set("setting", func(key string) goja.Value {
+		return i.readMyGoSetting(rt, key)
+	})
+
+	// MyGo Music host.storage preserves JSON-serializable values (strings, objects, arrays, numbers, booleans).
+	storage := rt.NewObject()
+	_ = storage.Set("get", func(key string) goja.Value {
+		if i.kv == nil || key == "" {
+			return goja.Null()
+		}
+		raw, ok, err := i.kv.GetPluginKV(i.hookCtx(), i.manifest.ID, key)
+		if err != nil {
+			panic(rt.NewGoError(err))
+		}
+		if !ok {
+			return goja.Null()
+		}
+		var parsed any
+		if json.Unmarshal([]byte(raw), &parsed) == nil {
+			return rt.ToValue(parsed)
+		}
+		return rt.ToValue(raw)
+	})
+	_ = storage.Set("set", func(key string, value goja.Value) {
+		if i.kv == nil {
+			panic(rt.NewGoError(errors.New("plugin storage unavailable")))
+		}
+		if value == nil || goja.IsUndefined(value) || goja.IsNull(value) {
+			if err := i.kv.DeletePluginKV(i.hookCtx(), i.manifest.ID, key); err != nil {
+				panic(rt.NewGoError(err))
+			}
+			return
+		}
+		encoded, err := json.Marshal(value.Export())
+		if err != nil {
+			panic(rt.NewGoError(fmt.Errorf("host.storage.set 序列化失败：%w", err)))
+		}
+		if err := i.kv.SetPluginKV(i.hookCtx(), i.manifest.ID, key, string(encoded), i.kvQuota); err != nil {
+			panic(rt.NewGoError(err))
+		}
+	})
+	delStorage := func(key string) {
+		if i.kv == nil || key == "" {
+			return
+		}
+		if err := i.kv.DeletePluginKV(i.hookCtx(), i.manifest.ID, key); err != nil {
+			panic(rt.NewGoError(err))
+		}
+	}
+	_ = storage.Set("delete", delStorage)
+	_ = storage.Set("remove", delStorage)
+	_ = host.Set("storage", storage)
+
+	cryptoObj := rt.NewObject()
+	_ = cryptoObj.Set("md5", func(text string) string {
+		sum := md5.Sum([]byte(text))
+		return hex.EncodeToString(sum[:])
+	})
+	_ = cryptoObj.Set("sha256", func(text string) string {
+		sum := sha256.Sum256([]byte(text))
+		return hex.EncodeToString(sum[:])
+	})
+	_ = cryptoObj.Set("aesEcbEncrypt", func(key, text string) string {
+		out, err := aesECBEncryptHex([]byte(key), []byte(text))
+		if err != nil {
+			panic(rt.NewGoError(err))
+		}
+		return out
+	})
+	_ = host.Set("crypto", cryptoObj)
+
+	_ = host.Set("spawn", func(call goja.FunctionCall) goja.Value {
+		if len(call.Arguments) == 0 {
+			panic(rt.NewTypeError("host.spawn requires a command"))
+		}
+		command := call.Arguments[0].String()
+		var args []string
+		if len(call.Arguments) > 1 && !goja.IsUndefined(call.Arguments[1]) && !goja.IsNull(call.Arguments[1]) {
+			if exported, ok := call.Arguments[1].Export().([]any); ok {
+				args = make([]string, len(exported))
+				for idx, a := range exported {
+					args[idx] = fmt.Sprint(a)
+				}
+			} else if strList, ok := call.Arguments[1].Export().([]string); ok {
+				args = append([]string(nil), strList...)
+			} else {
+				panic(rt.NewTypeError("host.spawn args must be an array of strings"))
+			}
+		}
+		proc, err := i.procs.Spawn(command, args)
+		if err != nil {
+			panic(rt.NewGoError(err))
+		}
+		return i.wrapProcessHandle(rt, proc)
+	})
+
+	_ = host.Set("signInPrompt", func(call goja.FunctionCall) goja.Value {
+		if len(call.Arguments) == 0 || goja.IsUndefined(call.Arguments[0]) || goja.IsNull(call.Arguments[0]) {
+			return goja.Undefined()
+		}
+		var prompt struct {
+			QR   string `json:"qr"`
+			Text string `json:"text"`
+		}
+		_ = decodeExported(call.Arguments[0].Export(), &prompt)
+		if i.onAuthPrompt != nil {
+			qrContent := strings.TrimSpace(prompt.QR)
+			var matrix [][]bool
+			if qrContent != "" && len(qrContent) <= 1024 {
+				if code, qerr := qrcode.New(qrContent, qrcode.Medium); qerr == nil {
+					code.DisableBorder = false
+					matrix = code.Bitmap()
+				}
+			}
+			i.onAuthPrompt(i.manifest.ID, domain.PluginAuthSession{
+				PluginID: i.manifest.ID,
+				Status:   domain.AuthPending,
+				QRText:   qrContent,
+				QRMatrix: matrix,
+				Message:  strings.TrimSpace(prompt.Text),
+			})
+		}
+		return goja.Undefined()
+	})
+
 	return mygocompat.InstallFetch(rt, func(request goja.Value) (goja.Value, error) {
 		return i.hostFetch(rt, request)
 	})
+}
+
+func (i *Instance) readMyGoSetting(rt *goja.Runtime, key string) goja.Value {
+	for _, field := range i.manifest.Settings {
+		if field.Key != key {
+			continue
+		}
+		if field.Type == domain.SettingSecret {
+			if i.secrets == nil {
+				return goja.Null()
+			}
+			value, ok, err := i.secrets.Get(key)
+			if err != nil {
+				panic(rt.NewGoError(err))
+			}
+			if !ok {
+				return goja.Null()
+			}
+			return rt.ToValue(value)
+		}
+		return rt.ToValue(i.settingsSnapshot()[key])
+	}
+	return rt.ToValue("")
+}
+
+func (i *Instance) installTimerBindings(rt *goja.Runtime) error {
+	if err := rt.Set("setTimeout", func(call goja.FunctionCall) goja.Value {
+		if len(call.Arguments) == 0 {
+			return rt.ToValue(0)
+		}
+		fn, ok := goja.AssertFunction(call.Arguments[0])
+		if !ok {
+			return rt.ToValue(0)
+		}
+		var delay time.Duration
+		if len(call.Arguments) > 1 && !goja.IsUndefined(call.Arguments[1]) && !goja.IsNull(call.Arguments[1]) {
+			ms := call.Arguments[1].ToInteger()
+			if ms > 0 {
+				delay = time.Duration(ms) * time.Millisecond
+			}
+		}
+		if delay > maxTimerDelay {
+			delay = maxTimerDelay
+		}
+		var extraArgs []goja.Value
+		if len(call.Arguments) > 2 {
+			extraArgs = append([]goja.Value(nil), call.Arguments[2:]...)
+		}
+
+		i.timersMu.Lock()
+		if len(i.timers) >= maxPluginTimers {
+			i.timersMu.Unlock()
+			panic(rt.NewGoError(errors.New("插件定时器数量超过上限")))
+		}
+		i.nextTimerID++
+		id := i.nextTimerID
+		var timer *time.Timer
+		timer = time.AfterFunc(delay, func() {
+			i.timersMu.Lock()
+			if cur, exists := i.timers[id]; !exists || cur != timer {
+				i.timersMu.Unlock()
+				return
+			}
+			delete(i.timers, id)
+			i.timersMu.Unlock()
+			i.postEvent(func() {
+				_, _ = fn(goja.Undefined(), extraArgs...)
+			})
+		})
+		i.timers[id] = timer
+		i.timersMu.Unlock()
+		return rt.ToValue(id)
+	}); err != nil {
+		return err
+	}
+	return rt.Set("clearTimeout", func(call goja.FunctionCall) goja.Value {
+		if len(call.Arguments) == 0 || goja.IsUndefined(call.Arguments[0]) || goja.IsNull(call.Arguments[0]) {
+			return goja.Undefined()
+		}
+		id := call.Arguments[0].ToInteger()
+		i.timersMu.Lock()
+		if t, ok := i.timers[id]; ok {
+			t.Stop()
+			delete(i.timers, id)
+		}
+		i.timersMu.Unlock()
+		return goja.Undefined()
+	})
+}
+
+func (i *Instance) wrapProcessHandle(rt *goja.Runtime, proc *managedProcess) *goja.Object {
+	obj := rt.NewObject()
+	_ = obj.Set("pid", proc.PID())
+	_ = obj.Set("write", func(text string) {
+		if err := proc.Write(text); err != nil {
+			panic(rt.NewGoError(err))
+		}
+	})
+	_ = obj.Set("closeStdin", func() {
+		proc.CloseStdin()
+	})
+	_ = obj.Set("kill", func() {
+		proc.Kill()
+	})
+	_ = obj.Set("errorOutput", func() string {
+		return proc.ErrorOutput()
+	})
+	_ = obj.Set("readLine", func() goja.Value {
+		promise, resolve, _ := rt.NewPromise()
+		go func() {
+			select {
+			case line, ok := <-proc.lines:
+				i.postEvent(func() {
+					if !ok || line.eof {
+						_ = resolve(goja.Null())
+						return
+					}
+					_ = resolve(rt.ToValue(line.text))
+				})
+			case <-i.stopCh:
+			}
+		}()
+		return rt.ToValue(promise)
+	})
+	_ = obj.Set("wait", func() goja.Value {
+		promise, resolve, _ := rt.NewPromise()
+		go func() {
+			select {
+			case <-proc.waitDone:
+				code := proc.ExitCode()
+				i.postEvent(func() {
+					_ = resolve(rt.ToValue(code))
+				})
+			case <-i.stopCh:
+			}
+		}()
+		return rt.ToValue(promise)
+	})
+	return obj
+}
+
+func (i *Instance) loadPluginLocales() map[string]string {
+	for _, rel := range []string{"locales/zh-CN.json", "locales/zh.json", "locales/zh-Hans.json"} {
+		full, err := ResolveContainedPath(i.dir, rel)
+		if err != nil {
+			continue
+		}
+		f, err := os.Open(full)
+		if err != nil {
+			continue
+		}
+		raw, rerr := readBoundedAll(f, maxLocaleFileBytes)
+		_ = f.Close()
+		if rerr != nil {
+			continue
+		}
+		var m map[string]string
+		if json.Unmarshal(raw, &m) == nil && len(m) > 0 {
+			return m
+		}
+	}
+	return nil
+}
+
+func aesECBEncryptHex(key, plaintext []byte) (string, error) {
+	if len(key) != 16 && len(key) != 24 && len(key) != 32 {
+		return "", fmt.Errorf("aesEcbEncrypt 密钥长度必须为 16/24/32 字节（收到 %d）", len(key))
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return "", err
+	}
+	bs := block.BlockSize()
+	padLen := bs - (len(plaintext) % bs)
+	padded := make([]byte, len(plaintext)+padLen)
+	copy(padded, plaintext)
+	for idx := len(plaintext); idx < len(padded); idx++ {
+		padded[idx] = byte(padLen)
+	}
+	out := make([]byte, len(padded))
+	for off := 0; off < len(padded); off += bs {
+		block.Encrypt(out[off:off+bs], padded[off:off+bs])
+	}
+	return hex.EncodeToString(out), nil
 }
 
 func myGoArtistsName(items []myGoArtist) string {
@@ -351,4 +701,150 @@ func (i *Instance) lyricsMyGo(ctx context.Context, track domain.Track) (*source.
 		return nil, nil
 	}
 	return payload, nil
+}
+
+func (i *Instance) myGoAccountLabel(ctx context.Context) string {
+	raw, err := i.callHook(ctx, "account")
+	if err != nil || raw == nil {
+		return ""
+	}
+	var dto struct {
+		Name string `json:"name"`
+		ID   string `json:"id"`
+	}
+	if decodeExported(raw, &dto) != nil {
+		return ""
+	}
+	if strings.TrimSpace(dto.Name) != "" {
+		return strings.TrimSpace(dto.Name)
+	}
+	return strings.TrimSpace(dto.ID)
+}
+
+// ResolveHeadersForURL evaluates manifest permissions.requestHeaders rules matching rawURL and kind ("audio" or "image"),
+// safely interpolating {setting:key} and {storage:key} placeholders only when the host matches.
+func (i *Instance) ResolveHeadersForURL(ctx context.Context, rawURL, kind string) http.Header {
+	hdr := http.Header{}
+	rules := i.manifest.Permissions.RequestHeaders
+	if len(rules) == 0 {
+		return hdr
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return hdr
+	}
+	targetHost := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if targetHost == "" {
+		return hdr
+	}
+	settings := i.settingsSnapshot()
+	resolvePlaceholder := func(kindName, key string) (string, bool) {
+		switch kindName {
+		case "setting":
+			for _, f := range i.manifest.Settings {
+				if f.Key != key {
+					continue
+				}
+				if f.Type == domain.SettingSecret {
+					if i.secrets == nil {
+						return "", false
+					}
+					v, ok, err := i.secrets.Get(key)
+					if err != nil || !ok || v == "" {
+						return "", false
+					}
+					return v, true
+				}
+				v := strings.TrimSpace(settings[key])
+				return v, v != ""
+			}
+			v := strings.TrimSpace(settings[key])
+			return v, v != ""
+		case "storage":
+			if i.kv == nil {
+				return "", false
+			}
+			raw, ok, err := i.kv.GetPluginKV(ctx, i.manifest.ID, key)
+			if err != nil || !ok || raw == "" {
+				return "", false
+			}
+			var s string
+			if json.Unmarshal([]byte(raw), &s) == nil {
+				return s, s != ""
+			}
+			return raw, true
+		default:
+			return "", false
+		}
+	}
+	interpolate := func(tmpl string) (string, bool) {
+		okAll := true
+		res := headerPlaceholderRe.ReplaceAllStringFunc(tmpl, func(m string) string {
+			sub := headerPlaceholderRe.FindStringSubmatch(m)
+			if len(sub) != 3 {
+				okAll = false
+				return ""
+			}
+			val, ok := resolvePlaceholder(sub[1], sub[2])
+			if !ok {
+				okAll = false
+				return ""
+			}
+			return val
+		})
+		return res, okAll
+	}
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	for _, rule := range rules {
+		if len(rule.Kinds) > 0 {
+			matchedKind := false
+			for _, rk := range rule.Kinds {
+				if strings.EqualFold(rk, kind) {
+					matchedKind = true
+					break
+				}
+			}
+			if !matchedKind {
+				continue
+			}
+		}
+		matchedHost := false
+		for _, hostPat := range rule.Hosts {
+			expanded, ok := interpolate(hostPat)
+			if !ok {
+				continue
+			}
+			expanded = strings.TrimSpace(expanded)
+			if strings.Contains(expanded, "://") {
+				if hu, herr := url.Parse(expanded); herr == nil && hu.Hostname() != "" {
+					expanded = hu.Hostname()
+				}
+			} else if hOnly, _, hasPort := strings.Cut(expanded, ":"); hasPort && !strings.Contains(expanded, "]") {
+				expanded = hOnly
+			}
+			expanded = strings.ToLower(strings.TrimSuffix(expanded, "."))
+			if expanded == "" {
+				continue
+			}
+			if matchesAllowlist(targetHost, []string{expanded}) {
+				matchedHost = true
+				break
+			}
+		}
+		if !matchedHost {
+			continue
+		}
+		for hk, hv := range rule.Headers {
+			expanded, ok := interpolate(hv)
+			if !ok || strings.TrimSpace(expanded) == "" {
+				continue
+			}
+			lk := strings.ToLower(strings.TrimSpace(hk))
+			if lk == "" || blockedReqHdrs[lk] || strings.ContainsAny(hk+expanded, "\r\n") {
+				continue
+			}
+			hdr.Set(hk, expanded)
+		}
+	}
+	return hdr
 }

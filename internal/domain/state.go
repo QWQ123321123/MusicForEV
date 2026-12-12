@@ -201,6 +201,8 @@ const (
 	ActionSetPluginGainDB      ActionKind = "set_plugin_gain_db"
 	ActionGrantLocalNetwork    ActionKind = "grant_local_network"
 	ActionRevokeLocalNetwork   ActionKind = "revoke_local_network"
+	ActionGrantPluginProcess   ActionKind = "grant_plugin_process"
+	ActionRevokePluginProcess  ActionKind = "revoke_plugin_process"
 	ActionStartPluginAuth      ActionKind = "start_plugin_auth"
 	ActionCancelPluginAuth     ActionKind = "cancel_plugin_auth"
 	ActionLogoutPluginAuth     ActionKind = "logout_plugin_auth"

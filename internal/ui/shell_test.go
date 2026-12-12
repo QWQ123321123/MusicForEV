@@ -1786,3 +1786,85 @@ func TestShellCommunityDiscoverAndGitHubInstall(t *testing.T) {
 		t.Fatalf("expected both repo and deep-link install actions, got %+v", actions)
 	}
 }
+
+func TestShellProcessPermissionPreviewAndGrants(t *testing.T) {
+	var actions []domain.Action
+	plg := domain.PluginInfo{
+		Manifest: domain.PluginManifest{
+			SchemaVersion: domain.PluginSchemaVersion,
+			Runtime:       domain.PluginRuntimeMyGoMusic,
+			ID:            "bilibili-demo",
+			Name:          "Bilibili Demo",
+			Version:       "0.5.0",
+			Main:          "index.js",
+			Capabilities:  []domain.PluginCapability{domain.CapBrowse, domain.CapSearch, domain.CapStream, domain.CapAuth},
+			Permissions: domain.PluginPermissions{
+				Network: []string{"api.bilibili.com"},
+				Process: []string{"ffmpeg", "/opt/homebrew/bin/ffmpeg"},
+			},
+		},
+		Enabled:          true,
+		Loaded:           true,
+		ProcessTargets:   []string{"ffmpeg"},
+		ProcessAvailable: map[string]bool{"ffmpeg": true},
+	}
+	state, _, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:          domain.NavPlugins,
+		Settings:         domain.DefaultSettings(),
+		Plugins:          []domain.PluginInfo{plg},
+		SelectedPluginID: plg.Manifest.ID,
+		ImportPreview: &domain.PluginImportPreview{
+			SourcePath: "demo.zip",
+			IsZip:      true,
+			FileCount:  2,
+			TotalBytes: 4096,
+			Manifest:   plg.Manifest,
+		},
+	}, nil, func(a domain.Action) {
+		actions = append(actions, a)
+	})
+	tt.SetSize(1160, 920)
+	tt.Frame()
+
+	if !tt.HasText("声明白名单：ffmpeg，/opt/homebrew/bin/ffmpeg（安装后默认禁用，需手动授权）") {
+		t.Fatalf("expected import preview to disclose process allowlist: %q", tt.Texts())
+	}
+
+	// Dismiss preview and test process grant/revoke UI controls.
+	state.ImportPreview = nil
+	tt.Frame()
+	if !tt.HasText("外部程序授权（受控子进程）") || !tt.HasText("未授权 · 本机已检测到") {
+		t.Fatalf("expected controlled subprocess grant section in plugin detail: %q", tt.Texts())
+	}
+	if err := tt.Click("允许运行"); err != nil {
+		t.Fatalf("click process grant failed: %v", err)
+	}
+	gotGrant := false
+	for _, a := range actions {
+		if a.Kind == domain.ActionGrantPluginProcess && a.PluginID == plg.Manifest.ID && a.StringValue == "ffmpeg" {
+			gotGrant = true
+		}
+	}
+	if !gotGrant {
+		t.Fatalf("expected ActionGrantPluginProcess(ffmpeg), got %+v", actions)
+	}
+
+	// Once granted, button switches to 撤销 and dispatches ActionRevokePluginProcess.
+	state.Plugins[0].ProcessGrants = []string{"ffmpeg"}
+	tt.Frame()
+	if !tt.HasText("已授权 · 本机已检测到") {
+		t.Fatalf("expected granted status text: %q", tt.Texts())
+	}
+	if err := tt.Click("撤销"); err != nil {
+		t.Fatalf("click process revoke failed: %v", err)
+	}
+	gotRevoke := false
+	for _, a := range actions {
+		if a.Kind == domain.ActionRevokePluginProcess && a.PluginID == plg.Manifest.ID && a.StringValue == "ffmpeg" {
+			gotRevoke = true
+		}
+	}
+	if !gotRevoke {
+		t.Fatalf("expected ActionRevokePluginProcess(ffmpeg), got %+v", actions)
+	}
+}

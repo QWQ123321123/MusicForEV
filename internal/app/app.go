@@ -680,12 +680,33 @@ func (c *Controller) SetPluginLocalGrants(pluginID string, grants []string) {
 	c.enqueueSave(saveRequest{seq: seq, settings: snap})
 }
 
+// SetPluginProcessGrants persists explicitly approved external executables for pluginID.
+func (c *Controller) SetPluginProcessGrants(pluginID string, grants []string) {
+	c.mu.Lock()
+	if c.settings.ProcessGrants == nil {
+		c.settings.ProcessGrants = map[string][]string{}
+	}
+	c.settings.ProcessGrants[pluginID] = slices.Clone(grants)
+	for i := range c.plugins {
+		if c.plugins[i].Manifest.ID == pluginID {
+			c.plugins[i].ProcessGrants = slices.Clone(grants)
+			break
+		}
+	}
+	c.saveSeq++
+	seq := c.saveSeq
+	snap := c.settings.Clone()
+	c.mu.Unlock()
+	c.enqueueSave(saveRequest{seq: seq, settings: snap})
+}
+
 // RemovePluginSettings strips AppSettings entries belonging to an uninstalled plugin (never altering track user metadata).
 func (c *Controller) RemovePluginSettings(pluginID string) {
 	c.mu.Lock()
 	delete(c.settings.EnabledPlugins, pluginID)
 	delete(c.settings.PluginGainDB, pluginID)
 	delete(c.settings.LocalNetworkGrants, pluginID)
+	delete(c.settings.ProcessGrants, pluginID)
 	if len(c.settings.LyricsSourcePriority) > 0 {
 		filtered := c.settings.LyricsSourcePriority[:0]
 		for _, id := range c.settings.LyricsSourcePriority {
@@ -1324,6 +1345,8 @@ func (c *Controller) Dispatch(action domain.Action) {
 		domain.ActionClearPluginSecret,
 		domain.ActionGrantLocalNetwork,
 		domain.ActionRevokeLocalNetwork,
+		domain.ActionGrantPluginProcess,
+		domain.ActionRevokePluginProcess,
 		domain.ActionStartPluginAuth,
 		domain.ActionCancelPluginAuth,
 		domain.ActionLogoutPluginAuth,

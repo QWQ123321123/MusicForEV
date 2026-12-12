@@ -60,6 +60,7 @@ type AppSettings struct {
 	PluginGainDB           map[string]float64  `json:"plugin_gain_db,omitempty"`
 	LyricsSourcePriority   []string            `json:"lyrics_source_priority,omitempty"`
 	LocalNetworkGrants     map[string][]string `json:"local_network_grants,omitempty"`
+	ProcessGrants          map[string][]string `json:"process_grants,omitempty"`
 }
 
 // DefaultSettings returns safe baseline settings matching the agreed product defaults.
@@ -87,6 +88,7 @@ func DefaultSettings() AppSettings {
 		PluginGainDB:           map[string]float64{},
 		LyricsSourcePriority:   nil,
 		LocalNetworkGrants:     map[string][]string{},
+		ProcessGrants:          map[string][]string{},
 	}
 }
 
@@ -109,6 +111,12 @@ func (s AppSettings) Clone() AppSettings {
 		out.LocalNetworkGrants = make(map[string][]string, len(s.LocalNetworkGrants))
 		for k, v := range s.LocalNetworkGrants {
 			out.LocalNetworkGrants[k] = slices.Clone(v)
+		}
+	}
+	if s.ProcessGrants != nil {
+		out.ProcessGrants = make(map[string][]string, len(s.ProcessGrants))
+		for k, v := range s.ProcessGrants {
+			out.ProcessGrants[k] = slices.Clone(v)
 		}
 	}
 	return out
@@ -230,6 +238,23 @@ func (s AppSettings) Normalize() (AppSettings, []string) {
 				clean = append(clean, norm)
 			}
 			out.LocalNetworkGrants[pid] = clean
+		}
+	}
+	if out.ProcessGrants == nil {
+		out.ProcessGrants = map[string][]string{}
+	} else {
+		for pid, cmds := range out.ProcessGrants {
+			seen := make(map[string]bool, len(cmds))
+			clean := make([]string, 0, len(cmds))
+			for _, cmd := range cmds {
+				trimmed := strings.TrimSpace(cmd)
+				if trimmed == "" || seen[trimmed] {
+					continue
+				}
+				seen[trimmed] = true
+				clean = append(clean, trimmed)
+			}
+			out.ProcessGrants[pid] = clean
 		}
 	}
 	return out, warnings

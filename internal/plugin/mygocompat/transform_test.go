@@ -167,10 +167,21 @@ func TestConvertManifestSecurityMapping(t *testing.T) {
 	}
 }
 
-func TestConvertManifestRejectsProcess(t *testing.T) {
-	raw := []byte(`{"id":"x","name":"X","version":"1","main":"index.js","playback":"stream","permissions":{"process":["sh"]}}`)
-	if _, err := ConvertManifest(raw, []string{"search"}); err == nil {
-		t.Fatal("expected process permission to be rejected")
+func TestConvertManifestRejectsShellProcessAndAllowsBinaries(t *testing.T) {
+	shellRaw := []byte(`{"id":"x","name":"X","version":"1","main":"index.js","playback":"stream","permissions":{"process":["sh"]}}`)
+	if _, err := ConvertManifest(shellRaw, []string{"search"}); err == nil {
+		t.Fatal("expected shell process permission to be rejected")
+	}
+	binRaw := []byte(`{"id":"bili","name":"Bili","version":"1","main":"index.js","playback":"stream","permissions":{"network":["api.example.com"],"process":["ffmpeg","/opt/homebrew/bin/ffmpeg"]},"requestHeaders":[{"hosts":["*.example.com"],"kinds":["image"],"headers":{"Referer":"https://example.com"}}]}`)
+	res, err := ConvertManifest(binRaw, []string{"search", "stream", "signIn"})
+	if err != nil {
+		t.Fatalf("ConvertManifest allowlisted process failed: %v", err)
+	}
+	if len(res.Manifest.Permissions.Process) != 2 || len(res.Manifest.Permissions.RequestHeaders) != 1 {
+		t.Fatalf("unexpected converted permissions: %+v", res.Manifest.Permissions)
+	}
+	if !res.Manifest.HasCapability("auth") {
+		t.Fatalf("expected signIn export to map to auth capability, got %+v", res.Manifest.Capabilities)
 	}
 }
 
@@ -218,7 +229,7 @@ func TestFetchPromiseSurface(t *testing.T) {
 	}
 }
 
-func TestFetchRejectionAndUnknownOptions(t *testing.T) {
+func TestFetchRejectionAndAbortedSignal(t *testing.T) {
 	rt := goja.New()
 	calls := 0
 	if err := InstallFetch(rt, func(request goja.Value) (goja.Value, error) {
@@ -230,10 +241,10 @@ func TestFetchRejectionAndUnknownOptions(t *testing.T) {
 	_, _ = rt.RunString(`async function denied() {
 		try { await fetch("https://example.com"); return "miss"; } catch (e) { return "caught"; }
 	}
-	async function unknown() {
-		try { await fetch("https://example.com", {signal: {}}); return "miss"; } catch (e) { return "rejected"; }
+	async function aborted() {
+		try { await fetch("https://example.com", {signal: {aborted: true}}); return "miss"; } catch (e) { return "rejected"; }
 	}`)
-	for name, want := range map[string]string{"denied": "caught", "unknown": "rejected"} {
+	for name, want := range map[string]string{"denied": "caught", "aborted": "rejected"} {
 		fn, _ := goja.AssertFunction(rt.Get(name))
 		value, err := fn(rt.NewObject())
 		if err != nil {
@@ -245,6 +256,6 @@ func TestFetchRejectionAndUnknownOptions(t *testing.T) {
 		}
 	}
 	if calls != 1 {
-		t.Fatalf("unknown options must not reach guarded callback, calls=%d", calls)
+		t.Fatalf("aborted signal must not reach guarded callback, calls=%d", calls)
 	}
 }

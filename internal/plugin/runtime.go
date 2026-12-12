@@ -12,9 +12,11 @@ import (
 	"io"
 	"log"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -69,18 +71,21 @@ type KVStore interface {
 
 // InstanceOptions configures a single isolated goja plugin runtime instance.
 type InstanceOptions struct {
-	Manifest     domain.PluginManifest
-	Dir          string
-	Settings     map[string]string
-	LocalGrants  []string
-	KV           KVStore
-	KVQuotaBytes int
-	Secrets      *ScopedSecrets
-	Cache        *cache.Manager
-	AACSupported bool
-	HookTimeout  time.Duration
-	Logger       func(level, pluginID, message string)
-	OnNotice     func(string)
+	Manifest      domain.PluginManifest
+	Dir           string
+	DataDir       string
+	Settings      map[string]string
+	LocalGrants   []string
+	ProcessGrants []string
+	KV            KVStore
+	KVQuotaBytes  int
+	Secrets       *ScopedSecrets
+	Cache         *cache.Manager
+	AACSupported  bool
+	HookTimeout   time.Duration
+	Logger        func(level, pluginID, message string)
+	OnNotice      func(string)
+	OnAuthPrompt  func(pluginID string, session domain.PluginAuthSession)
 }
 
 type runtimeJob struct {
@@ -95,22 +100,26 @@ type runtimeResult struct {
 }
 
 // Instance executes one plugin's JavaScript hooks sequentially on a dedicated goja.Runtime goroutine
-// with cooperative/interruptible deadlines, redacted logging, and zero child-process or filesystem access.
+// with cooperative/interruptible deadlines, redacted logging, and controlled allowlisted subprocesses.
 type Instance struct {
-	manifest     domain.PluginManifest
-	dir          string
-	scriptSource string
-	guard        *NetGuard
-	fetchClient  *http.Client
-	streamClient *http.Client
-	kv           KVStore
-	kvQuota      int
-	secrets      *ScopedSecrets
-	cacheMgr     *cache.Manager
-	aacSupported bool
-	hookTimeout  time.Duration
-	logger       func(level, pluginID, message string)
-	onNotice     func(string)
+	manifest       domain.PluginManifest
+	dir            string
+	dataDir        string
+	scriptSource   string
+	guard          *NetGuard
+	procs          *ProcessManager
+	fetchClient    *http.Client
+	streamClient   *http.Client
+	loopbackClient *http.Client
+	kv             KVStore
+	kvQuota        int
+	secrets        *ScopedSecrets
+	cacheMgr       *cache.Manager
+	aacSupported   bool
+	hookTimeout    time.Duration
+	logger         func(level, pluginID, message string)
+	onNotice       func(string)
+	onAuthPrompt   func(pluginID string, session domain.PluginAuthSession)
 
 	settingsMu sync.RWMutex
 	settings   map[string]string
@@ -120,8 +129,13 @@ type Instance struct {
 	exports *goja.Object
 	rtDirty bool
 
+	timersMu    sync.Mutex
+	nextTimerID int64
+	timers      map[int64]*time.Timer
+
 	activeCtx context.Context
 	jobs      chan runtimeJob
+	events    chan func()
 	stopCh    chan struct{}
 	doneCh    chan struct{}
 	closeOnce sync.Once
@@ -156,26 +170,37 @@ func NewInstance(opts InstanceOptions) (*Instance, error) {
 		logger = defaultPluginLog
 	}
 	guard := NewNetGuard(opts.Manifest.Permissions.Network, opts.Manifest.Permissions.LocalNetwork, opts.LocalGrants)
+	dataDir := strings.TrimSpace(opts.DataDir)
+	if dataDir == "" {
+		dataDir = filepath.Join(filepath.Dir(filepath.Clean(opts.Dir)), ".plugin-data", opts.Manifest.ID)
+	}
+	procs := newProcessManager(opts.Dir, dataDir, opts.Manifest.Permissions.Process, opts.ProcessGrants)
 	inst := &Instance{
-		manifest:     opts.Manifest.Clone(),
-		dir:          opts.Dir,
-		scriptSource: string(rawScript),
-		guard:        guard,
-		fetchClient:  guard.NewHTTPClient(defaultFetchTimeout),
-		streamClient: guard.NewHTTPClient(0),
-		kv:           opts.KV,
-		kvQuota:      quota,
-		secrets:      opts.Secrets,
-		cacheMgr:     opts.Cache,
-		aacSupported: opts.AACSupported,
-		hookTimeout:  hookTimeout,
-		logger:       logger,
-		onNotice:     opts.OnNotice,
-		settings:     filterPublicSettings(opts.Manifest, opts.Settings),
-		rtDirty:      true,
-		jobs:         make(chan runtimeJob),
-		stopCh:       make(chan struct{}),
-		doneCh:       make(chan struct{}),
+		manifest:       opts.Manifest.Clone(),
+		dir:            filepath.Clean(opts.Dir),
+		dataDir:        filepath.Clean(dataDir),
+		scriptSource:   string(rawScript),
+		guard:          guard,
+		procs:          procs,
+		fetchClient:    guard.NewHTTPClient(defaultFetchTimeout),
+		streamClient:   guard.NewHTTPClient(0),
+		loopbackClient: newLoopbackProxyClient(procs),
+		kv:             opts.KV,
+		kvQuota:        quota,
+		secrets:        opts.Secrets,
+		cacheMgr:       opts.Cache,
+		aacSupported:   opts.AACSupported,
+		hookTimeout:    hookTimeout,
+		logger:         logger,
+		onNotice:       opts.OnNotice,
+		onAuthPrompt:   opts.OnAuthPrompt,
+		settings:       filterPublicSettings(opts.Manifest, opts.Settings),
+		rtDirty:        true,
+		timers:         map[int64]*time.Timer{},
+		jobs:           make(chan runtimeJob),
+		events:         make(chan func(), 64),
+		stopCh:         make(chan struct{}),
+		doneCh:         make(chan struct{}),
 	}
 	go inst.runLoop()
 
@@ -231,21 +256,79 @@ func (i *Instance) SetLocalGrants(grants []string) {
 	i.guard.SetLocalGrants(grants)
 }
 
+// SetProcessGrants updates the plugin's user-approved external executable allowlist immediately.
+func (i *Instance) SetProcessGrants(grants []string) {
+	if i.procs != nil {
+		i.procs.SetGrants(grants)
+	}
+}
+
+// IsMyGo reports whether this plugin runs under the MyGo Music compatibility runtime.
+func (i *Instance) IsMyGo() bool { return i.isMyGo() }
+
 func (i *Instance) settingsSnapshot() map[string]string {
 	i.settingsMu.RLock()
 	defer i.settingsMu.RUnlock()
 	return maps.Clone(i.settings)
 }
 
-// Close interrupts any running hook and tears down the dedicated worker goroutine.
+// Close interrupts any running hook, stops timers and child processes, and tears down the worker goroutine.
 func (i *Instance) Close() {
 	i.closeOnce.Do(func() {
 		close(i.stopCh)
+		i.cancelAllTimers()
+		if i.procs != nil {
+			i.procs.CloseAll()
+		}
 		i.interruptActive(errPluginClosed)
 		<-i.doneCh
 		i.fetchClient.CloseIdleConnections()
 		i.streamClient.CloseIdleConnections()
+		if i.loopbackClient != nil {
+			i.loopbackClient.CloseIdleConnections()
+		}
 	})
+}
+
+func (i *Instance) cancelAllTimers() {
+	i.timersMu.Lock()
+	for id, t := range i.timers {
+		t.Stop()
+		delete(i.timers, id)
+	}
+	i.timersMu.Unlock()
+}
+
+func (i *Instance) postEvent(cb func()) {
+	if cb == nil {
+		return
+	}
+	select {
+	case i.events <- cb:
+	case <-i.stopCh:
+	}
+}
+
+func newLoopbackProxyClient(procs *ProcessManager) *http.Client {
+	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 15 * time.Second}
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if procs == nil || !procs.IsPluginLoopbackHost(addr) {
+				return nil, ErrLocalNetworkDenied
+			}
+			return dialer.DialContext(ctx, network, addr)
+		},
+		MaxIdleConns:        4,
+		IdleConnTimeout:     30 * time.Second,
+		DisableCompression:  true,
+		ForceAttemptHTTP2:   false,
+	}
+	return &http.Client{
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("plugin local proxy stream may not redirect")
+		},
+	}
 }
 
 func (i *Instance) interruptActive(reason error) {
@@ -263,11 +346,31 @@ func (i *Instance) runLoop() {
 		select {
 		case <-i.stopCh:
 			return
+		case cb := <-i.events:
+			i.runEventOnWorker(cb)
 		case job := <-i.jobs:
 			val, err := i.executeWithWatchdog(job.ctx, job.fn)
 			job.done <- runtimeResult{val: val, err: err}
 		}
 	}
+}
+
+func (i *Instance) runEventOnWorker(cb func()) {
+	if cb == nil {
+		return
+	}
+	i.rtMu.Lock()
+	ready := i.rt != nil && !i.rtDirty
+	i.rtMu.Unlock()
+	if !ready {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			i.logger("warn", i.manifest.ID, "async callback exception: "+RedactText(fmt.Sprint(r)))
+		}
+	}()
+	cb()
 }
 
 func (i *Instance) executeWithWatchdog(ctx context.Context, fn func(context.Context) (any, error)) (val any, err error) {
@@ -427,6 +530,18 @@ func (i *Instance) callHook(ctx context.Context, name string, args ...any) (any,
 			return nil, nil
 		}
 		if promise, ok := ret.Export().(*goja.Promise); ok {
+			for promise.State() == goja.PromiseStatePending {
+				select {
+				case cb := <-i.events:
+					if cb != nil {
+						cb()
+					}
+				case <-runCtx.Done():
+					return nil, mapCtxErr(runCtx.Err())
+				case <-i.stopCh:
+					return nil, errPluginClosed
+				}
+			}
 			switch promise.State() {
 			case goja.PromiseStateFulfilled:
 				res := promise.Result()
@@ -437,7 +552,7 @@ func (i *Instance) callHook(ctx context.Context, name string, args ...any) (any,
 			case goja.PromiseStateRejected:
 				return nil, fmt.Errorf("插件 %s.%s 失败：%s", i.manifest.ID, name, RedactText(promise.Result().String()))
 			default:
-				return nil, fmt.Errorf("插件 %s.%s 返回了未完成的异步 Promise（host API 为同步调用，请勿等待外部定时器）", i.manifest.ID, name)
+				return nil, fmt.Errorf("插件 %s.%s 返回了未完成的异步 Promise", i.manifest.ID, name)
 			}
 		}
 		return ret.Export(), nil
@@ -604,6 +719,7 @@ type fetchReqSpec struct {
 	Body         string            `json:"body"`
 	TimeoutMS    int               `json:"timeoutMs"`
 	ResponseType string            `json:"responseType"`
+	Redirect     string            `json:"redirect"`
 }
 
 func (i *Instance) hostFetch(rt *goja.Runtime, arg goja.Value) (goja.Value, error) {
@@ -645,7 +761,15 @@ func (i *Instance) hostFetch(rt *goja.Runtime, arg goja.Value) (goja.Value, erro
 	}
 	applySafeHeaders(req.Header, spec.Headers)
 
-	resp, err := i.fetchClient.Do(req)
+	client := i.fetchClient
+	if strings.EqualFold(strings.TrimSpace(spec.Redirect), "manual") {
+		cp := *i.fetchClient
+		cp.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		client = &cp
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("请求 %s 失败：%s", RedactURL(spec.URL), RedactText(err.Error()))
 	}
@@ -663,6 +787,7 @@ func (i *Instance) hostFetch(rt *goja.Runtime, arg goja.Value) (goja.Value, erro
 	for k, vals := range resp.Header {
 		hdrMap[strings.ToLower(k)] = strings.Join(vals, ", ")
 	}
+	setCookies := append([]string(nil), resp.Header.Values("Set-Cookie")...)
 	finalURL := ""
 	if resp.Request != nil && resp.Request.URL != nil {
 		cp := *resp.Request.URL
@@ -675,6 +800,8 @@ func (i *Instance) hostFetch(rt *goja.Runtime, arg goja.Value) (goja.Value, erro
 	_ = obj.Set("statusText", resp.Status)
 	_ = obj.Set("url", finalURL)
 	_ = obj.Set("headers", hdrMap)
+	_ = obj.Set("_setCookies", setCookies)
+	_ = obj.Set("_rawBytes", rt.NewArrayBuffer(rawBody))
 	_ = obj.Set("body", bodyText)
 	_ = obj.Set("text", func() string { return bodyText })
 	_ = obj.Set("json", func() goja.Value {
@@ -937,17 +1064,25 @@ func (i *Instance) OpenStream(ctx context.Context, track domain.Track) (*source.
 			skippedCodecs = appendUnique(skippedCodecs, reason)
 			continue
 		}
-		if _, verr := i.guard.ValidateURL(cand.URL); verr != nil {
-			lastErr = verr
-			continue
+		httpClient := i.streamClient
+		isLocalProxy := false
+		if parsed, perr := url.Parse(cand.URL); perr == nil && strings.EqualFold(parsed.Scheme, "http") && i.procs != nil && i.procs.IsPluginLoopbackHost(parsed.Host) {
+			isLocalProxy = true
+			httpClient = i.loopbackClient
 		}
-		hdr := http.Header{}
+		if !isLocalProxy {
+			if _, verr := i.guard.ValidateURL(cand.URL); verr != nil {
+				lastErr = verr
+				continue
+			}
+		}
+		hdr := i.ResolveHeadersForURL(ctx, cand.URL, "audio")
 		applySafeHeaders(hdr, cand.Headers)
 		stream, oerr := i.cacheMgr.Open(ctx, cache.FetchRequest{
 			CacheKey:   streamCacheKey(i.manifest.ID, track.ItemID, cand),
 			URL:        cand.URL,
 			Headers:    hdr,
-			HTTPClient: i.streamClient,
+			HTTPClient: httpClient,
 			MaxBytes:   cand.SizeBytes,
 		})
 		if oerr != nil {
@@ -1203,8 +1338,36 @@ func (i *Instance) AuthLogout(ctx context.Context) error {
 	if !i.manifest.HasCapability(domain.CapAuth) {
 		return nil
 	}
+	if i.isMyGo() {
+		_, err := i.callHook(ctx, "signOut")
+		if err != nil && strings.Contains(err.Error(), "未实现 signOut") {
+			return nil
+		}
+		return err
+	}
 	_, err := i.callHook(ctx, "authLogout")
 	return err
+}
+
+// MyGoSignIn executes a MyGo Music plugin's signIn() hook, streaming live QR prompt updates via OnAuthPrompt.
+func (i *Instance) MyGoSignIn(ctx context.Context) (domain.PluginAuthSession, error) {
+	if !i.isMyGo() || !i.manifest.HasCapability(domain.CapAuth) {
+		return domain.PluginAuthSession{}, fmt.Errorf("插件 %s 未声明兼容登录能力", i.manifest.Name)
+	}
+	if _, err := i.callHook(ctx, "signIn"); err != nil {
+		return domain.PluginAuthSession{}, err
+	}
+	label := i.myGoAccountLabel(ctx)
+	msg := "登录成功"
+	if label != "" {
+		msg = "已登录：" + label
+	}
+	return domain.PluginAuthSession{
+		PluginID:     i.manifest.ID,
+		Status:       domain.AuthAuthorized,
+		Message:      msg,
+		AccountLabel: label,
+	}, nil
 }
 
 func decodeExported(val any, dst any) error {

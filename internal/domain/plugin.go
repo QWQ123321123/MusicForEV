@@ -39,17 +39,46 @@ func (c PluginCapability) Valid() bool {
 	}
 }
 
-// PluginPermissions declares the minimum host capabilities requested by a plugin manifest.
-type PluginPermissions struct {
-	Network      []string `json:"network,omitempty"`
-	LocalNetwork bool     `json:"localNetwork,omitempty"`
-	Secrets      bool     `json:"secrets,omitempty"`
+// PluginHeaderRule declares conditional request headers attached by the host to audio/image fetches
+// targeting allowed hosts (supports {setting:key} and {storage:key} placeholders).
+type PluginHeaderRule struct {
+	Hosts   []string          `json:"hosts,omitempty"`
+	Kinds   []string          `json:"kinds,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
 }
 
-// Clone returns a copy with detached Network slice storage.
+// Clone detaches slices and maps.
+func (r PluginHeaderRule) Clone() PluginHeaderRule {
+	out := PluginHeaderRule{
+		Hosts: slices.Clone(r.Hosts),
+		Kinds: slices.Clone(r.Kinds),
+	}
+	if r.Headers != nil {
+		out.Headers = maps.Clone(r.Headers)
+	}
+	return out
+}
+
+// PluginPermissions declares the minimum host capabilities requested by a plugin manifest.
+type PluginPermissions struct {
+	Network        []string           `json:"network,omitempty"`
+	LocalNetwork   bool               `json:"localNetwork,omitempty"`
+	Secrets        bool               `json:"secrets,omitempty"`
+	Process        []string           `json:"process,omitempty"`
+	RequestHeaders []PluginHeaderRule `json:"requestHeaders,omitempty"`
+}
+
+// Clone returns a copy with detached Network, Process, and RequestHeaders storage.
 func (p PluginPermissions) Clone() PluginPermissions {
 	out := p
 	out.Network = slices.Clone(p.Network)
+	out.Process = slices.Clone(p.Process)
+	if len(p.RequestHeaders) > 0 {
+		out.RequestHeaders = make([]PluginHeaderRule, len(p.RequestHeaders))
+		for i, r := range p.RequestHeaders {
+			out.RequestHeaders[i] = r.Clone()
+		}
+	}
 	return out
 }
 
@@ -179,9 +208,12 @@ type PluginInfo struct {
 	Settings   map[string]string
 	SecretSet  map[string]bool
 	Auth       PluginAuthSession
-	GainDB     float64
-	LocalHosts []string
-	Origin     *PluginOrigin
+	GainDB           float64
+	LocalHosts       []string
+	ProcessTargets   []string
+	ProcessGrants    []string
+	ProcessAvailable map[string]bool
+	Origin           *PluginOrigin
 }
 
 // Clone returns a deep copy safe for frame rendering.
@@ -196,6 +228,11 @@ func (p PluginInfo) Clone() PluginInfo {
 	}
 	out.Auth = p.Auth.Clone()
 	out.LocalHosts = slices.Clone(p.LocalHosts)
+	out.ProcessTargets = slices.Clone(p.ProcessTargets)
+	out.ProcessGrants = slices.Clone(p.ProcessGrants)
+	if p.ProcessAvailable != nil {
+		out.ProcessAvailable = maps.Clone(p.ProcessAvailable)
+	}
 	out.Origin = p.Origin.Clone()
 	return out
 }
