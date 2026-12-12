@@ -59,6 +59,39 @@ MusicForEV 提供精简、独立的纯 Go JavaScript 插件协议。原生 v1 �
 | `authPoll(sessionId)` | `auth` | 返回 `{ status: "pending" \| "authorized" \| "expired" \| "denied" \| "error", message, accountLabel }` |
 | `authLogout()` | `auth` | 清除插件自身登录态及密钥环 token |
 
+### 曲目对象
+
+`browse` / `search` / `getCollection` 返回的 `tracks[]` 使用以下字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `itemId`（或 `id`） | 源内唯一曲目 ID；宿主据此生成 `track_key = "<plugin-id>:<itemId>"` |
+| `title` | 曲名；为空时回退为 `itemId` |
+| `artist` | 展示用艺人文本，可用 `、` 或 ` / ` 连接多位艺人 |
+| `album` | 专辑名 |
+| `albumArtist` | 专辑级艺人文本，用于专辑详情副标题 |
+| `durationMs` | 时长（毫秒） |
+| `coverUrl` | 封面 URL；需受插件网络白名单约束 |
+| `replayGainDb` | 可选，ReplayGain 增益（dB） |
+| `extra` | 可选对象，承载源内跳转所需的身份信息 |
+
+`extra` 目前识别以下约定字段（缺失或无效时按普通文本降级，不影响播放）：
+
+```json
+{
+  "albumId": "album-123",
+  "albumArtist": "Aoi",
+  "artists": [
+    { "id": "artist-a", "name": "Aoi" },
+    { "id": "artist-b", "name": "Sora" }
+  ]
+}
+```
+
+- 歌曲信息中的专辑/艺人可点击；宿主使用 `extra.albumId` 与 `extra.artists[].id` 调用 `getCollection(kind, id, page)` 打开专辑/艺人合集。
+- 没有 ID 的在线曲目保持纯文本，不发起合集请求。
+- `resolveStream` 的 `quality` 参数取用户在“设置 → 在线音质与下载”选择的值（`standard` / `high` / `lossless`）；插件不提供无损候选时，宿主会自动以 `high` 重试一次。
+
 ## 3. 宿主注入对象（`host`）
 
 外部子进程执行接口（`exec`/`spawn`）与宿主文件系统 API 对原生 v1 插件默认关闭；`runtime: "mygo-music"` 插件仅能通过受控子进程白名单与用户显式授权调用 `host.spawn`（见第 5 节）。
@@ -92,6 +125,7 @@ MusicForEV 提供精简、独立的纯 Go JavaScript 插件协议。原生 v1 �
 - 上游 `permissions.network: ["*"]` 归一化为“允许任意公网主机”，但本机、局域网与链路本地地址仍需显式主机授权；具名网络白名单会归一化为精确主机条目。安装后可根据配置中的服务器 URL 一键授权主机，也支持直接拖拽 `.zip` 或插件文件夹到主窗口触发权限预览。
 - 上游 `permissions.process` 作为受控子进程白名单导入，但安装后默认拒绝执行，需用户在预览或插件详情中逐项授权；系统 Shell/脚本宿主始终硬拒绝，调用只使用参数数组。
 - 上游 `permissions.requestHeaders` 归一化为宿主请求头规则，仅在匹配的音频/封面请求上注入，受保护请求头一律拒绝；`navigation` 声明的页面映射为浏览分区。
+- 上游封面 URL 中的 `{size}` / `%7Bsize%7D` 图片尺寸占位符由适配器统一替换为 `400` 后再交给封面缓存与网络校验，避免插件未展开模板时请求到 404 路径。
 - `playback: "remote"` 可导入但会告警：发现、搜索、歌词与认证接入，远程播放需插件自身进程/外部端配合。
 
 明确不支持或仅部分支持：

@@ -804,6 +804,7 @@ func (s *Shell) renderNowPlayingCollectStrip(c *mygoui.Context, tok theme.Tokens
 					s.npPickerTrackKey = tr.Key
 				}
 			})
+			s.renderDownloadAction(c, tok, pal, mp, snap, "np", tr, false)
 		})
 
 		if s.npPlaylistPickerOpen {

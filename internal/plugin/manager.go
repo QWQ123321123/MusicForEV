@@ -283,7 +283,7 @@ func (m *Manager) SaveConfig(ctx context.Context, pluginID string, publicVals, s
 			continue
 		}
 		if err := scoped.Set(k, v); err != nil {
-			return fmt.Errorf("写入密钥环凭据 %q 失败：%w", k, err)
+			return fmt.Errorf("保存插件凭据 %q 失败：%w", k, err)
 		}
 	}
 	m.mu.Lock()
@@ -570,7 +570,7 @@ func (m *Manager) loadEntry(ctx context.Context, folderName string) *managedEntr
 		return entry
 	}
 	if manifest.ID != folderName {
-		entry.lastError = fmt.Sprintf("目录名 %q 与 manifest.id %q 不一致", folderName, manifest.ID)
+		entry.lastError = fmt.Sprintf("插件目录名 %q 与插件标识 %q 不一致", folderName, manifest.ID)
 		return entry
 	}
 	entry.id = manifest.ID

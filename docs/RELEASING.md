@@ -26,6 +26,8 @@ go tool mygo keygen -o <仓库之外的目录>
 
 3. 构建并签名（私钥只经环境变量传入）：
 
+   > **预装插件资源**：`resources/plugins/` 已在 `.gitignore` 中排除，不进入主仓库。发布构建前把当前要预装的 `netease`、`kugou-lite` 插件目录放到该路径（保留各自的 `LICENSE` / `NOTICE`，并删除 `tests/*.go` 等仅在插件源码仓库使用的文件）。MyGo 会把整个 `plugins/` 目录复制到安装目录，应用首次启动时校验并安装到用户插件目录后自动启用。不要放入 `plugins-example/` 下的示例插件。
+
    ```bash
    MYGO_UPDATER_PRIVATE_KEY="$(cat <密钥目录>/mygo-update.key)" \
      go tool mygo build -platform windows/amd64 -o build

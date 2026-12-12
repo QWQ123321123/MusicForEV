@@ -30,17 +30,45 @@ import (
 )
 
 const (
-	maxCachedCovers        = 96
-	initialCoverPrefetch   = 48
+	maxCachedCovers      = 160
+	initialCoverPrefetch = 96
+	// maxPinnedCovers bounds how much of the cache the visible page and the
+	// always-visible sidebar may reserve; the rest stays available for the
+	// next page and for playback artwork.
+	maxPinnedCovers = 136
+	// Larger artwork is scaled down once on decode: 384 px still fills the Now
+	// Playing art and vinyl platter at common window sizes while keeping dozens
+	// of list and playlist covers resident without exhausting GPU memory.
+	coverDecodeMaxSide     = 384
 	nowPlayingDriftMS      = 1500
 	nowPlayingSupportedCmd = mygo.MediaPlay | mygo.MediaPause | mygo.MediaStop | mygo.MediaNext | mygo.MediaPrevious | mygo.MediaSeek
 
-	// prewarmNextBytes fills a couple of cache chunks of the upcoming remote track so the
-	// next natural advance can start decoding from disk while resolveStream is still running.
-	prewarmNextBytes = 128 * 1024
-	prewarmNextDelay = 1500 * time.Millisecond
+	// prewarmNextBytes fills several cache chunks of the upcoming remote track as soon as
+	// the current one starts, so skipping ahead decodes from disk instead of waiting for a
+	// fresh resolve and CDN first byte.
+	prewarmNextBytes = 512 * 1024
+	prewarmNextDelay = 300 * time.Millisecond
 	prewarmTimeout   = 10 * time.Second
+
+	// hoverPrepare* tune the speculative warm-up armed when the pointer rests on a track
+	// row. The delay separates intent from a pointer merely passing over the list.
+	hoverPrepareDelay   = 250 * time.Millisecond
+	hoverPrepareBytes   = 256 * 1024
+	hoverPrepareTimeout = 8 * time.Second
 )
+
+// qualityOpener resolves playback streams through the registry with the current
+// online quality preference and prefers a completed download when one exists.
+type qualityOpener struct {
+	host *audioHost
+}
+
+func (o *qualityOpener) OpenStream(ctx context.Context, track domain.Track) (*source.StreamHandle, error) {
+	if o == nil || o.host == nil {
+		return nil, errors.New("音频宿主尚未初始化")
+	}
+	return o.host.openStream(ctx, track)
+}
 
 type cachedCover struct {
 	bmp      *mygoui.Bitmap
@@ -63,6 +91,12 @@ type nowPlayingState struct {
 	state    mygo.PlaybackState
 	posMS    int64
 	posAt    time.Time
+}
+
+// hoverPrepareTask is one delayed, cancelable warm-up of a hovered track's stream.
+type hoverPrepareTask struct {
+	key    domain.TrackKey
+	cancel context.CancelFunc
 }
 
 // audioHost owns the audio engine, Range cache manager, local scanner lifecycle,
@@ -91,12 +125,27 @@ type audioHost struct {
 	prewarmCancel context.CancelFunc
 	prewarmKey    domain.TrackKey
 
+	// hoverMu guards the speculative prepare armed by resting the pointer on a track row.
+	hoverMu   sync.Mutex
+	hoverPrep *hoverPrepareTask
+
+	// downloadMu guards the resolver installed after the download host is constructed.
+	downloadMu       sync.RWMutex
+	downloadResolver func(domain.TrackKey) (string, bool)
+
 	// Cover map and nowPlaying diff state are read/written exclusively on the UI main thread.
+	// pinnedCovers holds the artwork of the page currently on screen and playbackPin the
+	// track in the Now Playing bar; the bounded cache must never evict those for
+	// ahead-of-time Discover or search artwork.
 	covers               map[string]*cachedCover
 	coverOrder           []string
+	pinnedCovers         map[string]bool
+	sidebarPins          map[string]bool
+	playbackPin          string
 	coverInFlight        map[string]bool
 	coverResolveInFlight map[domain.TrackKey]bool
 	coverResolveMisses   map[domain.TrackKey]bool
+	coverResolveSem      chan struct{}
 	coverProviders       func() []source.SearchProvider
 	remoteCoverSem       chan struct{}
 	remoteCoverFetcher   func(ctx context.Context, pluginID, rawURL string) ([]byte, error)
@@ -126,14 +175,17 @@ func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths
 		registry:             reg,
 		paths:                paths,
 		covers:               map[string]*cachedCover{},
+		pinnedCovers:         map[string]bool{},
+		sidebarPins:          map[string]bool{},
 		coverInFlight:        map[string]bool{},
 		coverResolveInFlight: map[domain.TrackKey]bool{},
 		coverResolveMisses:   map[domain.TrackKey]bool{},
+		coverResolveSem:      make(chan struct{}, 2),
 		remoteCoverSem:       make(chan struct{}, 4),
 	}
 
 	h.engine = player.New(player.Options{
-		Opener:         reg,
+		Opener:         &qualityOpener{host: h},
 		PrefsLookup:    st.GetTrackAudioPrefs,
 		InitialSpeed:   settings.PlaybackSpeed,
 		PreservesPitch: settings.PreservesPitch,
@@ -269,6 +321,63 @@ func (h *audioHost) cacheRemoteTracksAsync(tracks []domain.Track) {
 	}()
 }
 
+// SetDownloadResolver installs the lookup used to play completed downloads offline.
+// It must be called before playback starts, on the UI main thread.
+func (h *audioHost) SetDownloadResolver(resolver func(domain.TrackKey) (string, bool)) {
+	h.downloadMu.Lock()
+	h.downloadResolver = resolver
+	h.downloadMu.Unlock()
+}
+
+// openStream prefers a completed download, then asks the registry for the track's
+// source while carrying the current quality preference in the context.
+func (h *audioHost) openStream(ctx context.Context, track domain.Track) (*source.StreamHandle, error) {
+	if h == nil || h.registry == nil {
+		return nil, errors.New("音源注册表尚未初始化")
+	}
+	h.downloadMu.RLock()
+	resolver := h.downloadResolver
+	h.downloadMu.RUnlock()
+	if resolver != nil {
+		if path, ok := resolver(track.Key); ok {
+			if stream, err := openDownloadedStream(path); err == nil {
+				return stream, nil
+			}
+		}
+	}
+	quality := domain.DefaultStreamQuality
+	if h.ctrl != nil {
+		quality = h.ctrl.StreamQuality()
+	}
+	return h.registry.OpenStream(source.WithQuality(ctx, quality), track)
+}
+
+// openDownloadedStream opens a completed download exactly like a local file so
+// seeking and duration reporting stay consistent with library playback.
+func openDownloadedStream(path string) (*source.StreamHandle, error) {
+	cleanPath := filepath.Clean(path)
+	f, err := os.Open(cleanPath)
+	if err != nil {
+		return nil, err
+	}
+	var size int64 = -1
+	if info, statErr := f.Stat(); statErr == nil {
+		if info.IsDir() {
+			_ = f.Close()
+			return nil, errors.New("下载路径不是文件")
+		}
+		size = info.Size()
+	}
+	ext := strings.ToLower(filepath.Ext(cleanPath))
+	return &source.StreamHandle{
+		Reader:        f,
+		Closer:        f,
+		BufferedRatio: func() float64 { return 1 },
+		FormatHint:    strings.TrimPrefix(ext, "."),
+		ContentSize:   size,
+	}, nil
+}
+
 // maybePrewarmNextStream warms the first cache chunks of the next remote queue track while
 // the current one plays. It runs off the UI thread and is a no-op for local files, paused
 // playback, repeat-one, and shuffled cycle boundaries where the next order is unknown.
@@ -308,7 +417,7 @@ func (h *audioHost) maybePrewarmNextStream(pb domain.PlaybackSnapshot) {
 			timer.Stop()
 			return
 		}
-		stream, err := h.registry.OpenStream(ctx, next)
+		stream, err := h.openStream(ctx, next)
 		if err != nil {
 			return
 		}
@@ -338,6 +447,7 @@ func (h *audioHost) Cover(ref string) mygoui.ImageSource {
 	if entry == nil || entry.bmp == nil {
 		return nil
 	}
+	h.touchCover(ref)
 	if entry.shown && !entry.released {
 		entry.released = true
 		entry.bmp.ReleasePixels()
@@ -351,6 +461,25 @@ func (h *audioHost) Cover(ref string) mygoui.ImageSource {
 func (h *audioHost) HandlePlaybackAction(action domain.Action) {
 	if h.closed {
 		return
+	}
+	switch action.Kind {
+	case domain.ActionPrepareTrack:
+		h.armTrackPrepare(action.Track)
+		return
+	case domain.ActionCancelTrackPrepare:
+		h.cancelTrackPrepare()
+		return
+	}
+	switch action.Kind {
+	case domain.ActionPlayLibraryIndex,
+		domain.ActionPlayTrackList,
+		domain.ActionPlayQueueIndex,
+		domain.ActionTogglePlayPause,
+		domain.ActionStop,
+		domain.ActionNextTrack,
+		domain.ActionPrevTrack:
+		// Real playback supersedes a speculative hover warm-up.
+		h.cancelTrackPrepare()
 	}
 	switch action.Kind {
 	case domain.ActionPlayLibraryIndex:
@@ -422,6 +551,80 @@ func (h *audioHost) HandlePlaybackAction(action domain.Action) {
 	case domain.ActionClearLoopRange:
 		h.engine.ClearLoopRange()
 	}
+}
+
+// armTrackPrepare arms a short delay before resolving a hovered remote track and reading
+// its first cache chunks. Moving to another row, leaving the list, or starting playback
+// cancels it, so a pointer sweeping the list never downloads a row it merely passed over.
+func (h *audioHost) armTrackPrepare(track *domain.Track) {
+	if h == nil || h.closed || h.registry == nil || track == nil {
+		return
+	}
+	tr := *track
+	if tr.Key == "" || tr.ItemID == "" || tr.SourceID == "" || tr.SourceID == source.LocalSourceID {
+		h.cancelTrackPrepare()
+		return
+	}
+	if h.ctrl != nil {
+		pb := h.ctrl.Snapshot().Playback
+		if pb.Current != nil && pb.Current.Key == tr.Key &&
+			(pb.Status == domain.PlaybackPlaying || pb.Status == domain.PlaybackLoading) {
+			h.cancelTrackPrepare()
+			return
+		}
+	}
+
+	h.hoverMu.Lock()
+	if h.hoverPrep != nil && h.hoverPrep.key == tr.Key {
+		h.hoverMu.Unlock()
+		return
+	}
+	if h.hoverPrep != nil {
+		h.hoverPrep.cancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), hoverPrepareTimeout)
+	task := &hoverPrepareTask{key: tr.Key, cancel: cancel}
+	h.hoverPrep = task
+	h.hoverMu.Unlock()
+
+	go func() {
+		defer func() {
+			h.hoverMu.Lock()
+			if h.hoverPrep == task {
+				h.hoverPrep = nil
+			}
+			h.hoverMu.Unlock()
+			cancel()
+		}()
+		timer := time.NewTimer(hoverPrepareDelay)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		}
+		stream, err := h.openStream(ctx, tr)
+		if err != nil {
+			return
+		}
+		// Reading through the cache stream keeps its fetch worker filling the read-ahead
+		// window; Close then leaves the fetched chunks on disk for the real playback.
+		_, _ = io.CopyN(io.Discard, stream.Reader, hoverPrepareBytes)
+		_ = stream.Close()
+	}()
+}
+
+// cancelTrackPrepare stops the pending hover warm-up, if any, without waiting for it.
+func (h *audioHost) cancelTrackPrepare() {
+	if h == nil {
+		return
+	}
+	h.hoverMu.Lock()
+	if h.hoverPrep != nil {
+		h.hoverPrep.cancel()
+		h.hoverPrep = nil
+	}
+	h.hoverMu.Unlock()
 }
 
 // StartDeviceWatch begins polling active render endpoints. When the previous
@@ -697,6 +900,7 @@ func (h *audioHost) Close() {
 	h.deviceMu.Unlock()
 
 	h.cancelPrewarm()
+	h.cancelTrackPrepare()
 
 	if h.engine != nil {
 		h.engine.Close()
@@ -718,13 +922,16 @@ func (h *audioHost) isCurrentScan(gen uint64) bool {
 	return h.scanGen == gen
 }
 
-func (h *audioHost) prefetchTrackCovers(tracks []domain.Track, limit int) {
+// prefetchTrackCovers schedules artwork loads for tracks and returns the refs it
+// collected so callers can pin the visible page against cache eviction.
+func (h *audioHost) prefetchTrackCovers(tracks []domain.Track, limit int) []string {
 	if h.closed || len(tracks) == 0 {
-		return
+		return nil
 	}
 	localRefs := make([]string, 0, min(len(tracks), limit))
 	seen := make(map[string]bool, min(len(tracks), limit))
 	remoteByPlugin := map[string][]string{}
+	allRefs := make([]string, 0, min(len(tracks), limit))
 	count := 0
 	for _, tr := range tracks {
 		if tr.CoverRef == "" || seen[tr.CoverRef] {
@@ -734,10 +941,12 @@ func (h *audioHost) prefetchTrackCovers(tracks []domain.Track, limit int) {
 		if isRemoteCoverURL(tr.CoverRef) {
 			if tr.SourceID != "" && tr.SourceID != source.LocalSourceID {
 				remoteByPlugin[tr.SourceID] = append(remoteByPlugin[tr.SourceID], tr.CoverRef)
+				allRefs = append(allRefs, tr.CoverRef)
 				count++
 			}
 		} else {
 			localRefs = append(localRefs, tr.CoverRef)
+			allRefs = append(allRefs, tr.CoverRef)
 			count++
 		}
 		if count >= limit {
@@ -750,6 +959,7 @@ func (h *audioHost) prefetchTrackCovers(tracks []domain.Track, limit int) {
 	for pid, urls := range remoteByPlugin {
 		h.PrefetchRemoteCovers(pid, urls)
 	}
+	return allRefs
 }
 
 func (h *audioHost) prefetchTrackCoverRef(sourceID, ref string) {
@@ -765,18 +975,160 @@ func (h *audioHost) prefetchTrackCoverRef(sourceID, ref string) {
 	h.prefetchCoverRefs([]string{ref})
 }
 
+// warmSectionCovers re-warms the artwork of the page the user just opened and
+// pins it while that page is on screen. Every cover shares one bounded cache
+// with Discover, search and playback, so browsing elsewhere can evict art the
+// current page still shows; Cover then answers nil for a miss instead of
+// decoding during the frame. Pinning keeps the visible rows resident, and the
+// prefetch brings back any art that was already evicted.
+func (h *audioHost) warmSectionCovers(section domain.NavSection) {
+	if h == nil || h.closed || h.ctrl == nil {
+		return
+	}
+	snap := h.ctrl.Snapshot()
+	var refs []string
+	switch section {
+	case domain.NavLibrary:
+		refs = append(refs, h.prefetchTrackCovers(snap.LibraryTracks, initialCoverPrefetch)...)
+	case domain.NavHome, domain.NavAlbums, domain.NavArtists:
+		tracks := snap.LibraryAllTracks
+		if len(tracks) == 0 {
+			tracks = snap.LibraryTracks
+		}
+		refs = append(refs, h.prefetchTrackCovers(tracks, initialCoverPrefetch)...)
+	case domain.NavFavorites:
+		tracks := snap.LibraryAllTracks
+		if len(tracks) == 0 {
+			tracks = snap.LibraryTracks
+		}
+		favorites := make([]domain.Track, 0, min(len(tracks), initialCoverPrefetch))
+		for _, tr := range tracks {
+			if snap.TrackMeta[tr.Key].Liked {
+				favorites = append(favorites, tr)
+				if len(favorites) >= initialCoverPrefetch {
+					break
+				}
+			}
+		}
+		refs = append(refs, h.prefetchTrackCovers(favorites, initialCoverPrefetch)...)
+	case domain.NavTags:
+		refs = append(refs, h.prefetchTrackCovers(snap.Tags.Tracks, initialCoverPrefetch)...)
+	case domain.NavPlaylists:
+		h.prefetchPlaylistCovers(snap.Playlists.Items)
+		refs = append(refs, h.prefetchTrackCovers(playlistEntryTracks(snap.Playlists.Entries), initialCoverPrefetch)...)
+	case domain.NavSmartPlaylists:
+		refs = append(refs, h.prefetchTrackCovers(snap.SmartPlaylists.Tracks, initialCoverPrefetch)...)
+	case domain.NavSearch:
+		refs = append(refs, h.prefetchTrackCovers(snap.Search.Tracks, initialCoverPrefetch)...)
+		refs = append(refs, h.prefetchCollectionCovers(snap.Search.SourceID, snap.Search.Collections)...)
+	case domain.NavDiscover:
+		refs = append(refs, h.prefetchTrackCovers(snap.Discover.Page.Tracks, initialCoverPrefetch)...)
+		refs = append(refs, h.prefetchCollectionCovers(snap.Discover.SourceID, snap.Discover.Page.Collections)...)
+	}
+	h.setPinnedCovers(refs)
+}
+
+// setPinnedCovers replaces the refs the visible page needs. Must be called on
+// the UI main thread. The set is capped so ahead-of-time artwork still has room
+// in the shared cache.
+func (h *audioHost) setPinnedCovers(refs []string) {
+	pins := make(map[string]bool, min(len(refs), maxPinnedCovers))
+	for _, ref := range refs {
+		if ref == "" || pins[ref] {
+			continue
+		}
+		pins[ref] = true
+		if len(pins) >= maxPinnedCovers {
+			break
+		}
+	}
+	h.pinnedCovers = pins
+}
+
+// pinCollectionPage reserves the artwork of an open collection overlay, which
+// covers the section page underneath.
+func (h *audioHost) pinCollectionPage(collection domain.CatalogCollection, tracks []domain.Track) {
+	if h == nil || h.closed {
+		return
+	}
+	refs := h.trackCoverRefs(tracks, initialCoverPrefetch)
+	if ref := strings.TrimSpace(collection.CoverURL); ref != "" {
+		refs = append(refs, ref)
+	}
+	h.setPinnedCovers(refs)
+}
+
+// trackCoverRefs collects unique cover refs for pinning without scheduling loads.
+func (h *audioHost) trackCoverRefs(tracks []domain.Track, limit int) []string {
+	refs := make([]string, 0, min(len(tracks), limit))
+	seen := make(map[string]bool, min(len(tracks), limit))
+	for _, tr := range tracks {
+		if tr.CoverRef == "" || seen[tr.CoverRef] {
+			continue
+		}
+		seen[tr.CoverRef] = true
+		refs = append(refs, tr.CoverRef)
+		if len(refs) >= limit {
+			break
+		}
+	}
+	return refs
+}
+
+// coverPinned reports whether ref belongs to a visible surface and therefore
+// must not be evicted by prefetch churn.
+func (h *audioHost) coverPinned(ref string) bool {
+	return ref != "" && (ref == h.playbackPin || h.pinnedCovers[ref] || h.sidebarPins[ref])
+}
+
+// prefetchCollectionCovers warms plugin collection cards for a page that is
+// visible again and returns the refs it collected for pinning. Must be called
+// on the UI main thread.
+func (h *audioHost) prefetchCollectionCovers(defaultSourceID string, collections []domain.CatalogCollection) []string {
+	if h == nil || h.closed || len(collections) == 0 {
+		return nil
+	}
+	byPlugin := map[string][]string{}
+	refs := make([]string, 0, len(collections))
+	for _, col := range collections {
+		ref := strings.TrimSpace(col.CoverURL)
+		if ref == "" {
+			continue
+		}
+		pid := col.SourceID
+		if pid == "" {
+			pid = defaultSourceID
+		}
+		if pid == "" || pid == source.LocalSourceID {
+			continue
+		}
+		byPlugin[pid] = append(byPlugin[pid], ref)
+		refs = append(refs, ref)
+	}
+	for pid, urls := range byPlugin {
+		h.PrefetchRemoteCovers(pid, urls)
+	}
+	return refs
+}
+
 // maxPlaylistCoverPrefetch bounds how many playlist card covers are decoded at
-// once; the shared cover cache evicts the oldest entries beyond 96.
+// once; their refs also stay pinned because the sidebar is always visible.
 const maxPlaylistCoverPrefetch = 24
 
 // prefetchPlaylistCovers warms playlist card artwork for the sidebar list and the
-// selected playlist header. Must be called on the UI main thread.
-func (h *audioHost) prefetchPlaylistCovers(items []domain.PlaylistSummary) {
-	if h == nil || h.closed || len(items) == 0 {
-		return
+// selected playlist header, returning the refs it collected for pinning. Must be
+// called on the UI main thread.
+func (h *audioHost) prefetchPlaylistCovers(items []domain.PlaylistSummary) []string {
+	if h == nil || h.closed {
+		return nil
+	}
+	if len(items) == 0 {
+		h.sidebarPins = map[string]bool{}
+		return nil
 	}
 	localRefs := make([]string, 0, min(len(items), maxPlaylistCoverPrefetch))
 	remoteByPlugin := map[string][]string{}
+	refs := make([]string, 0, len(items))
 	seen := make(map[string]bool, len(items))
 	for _, it := range items {
 		ref := it.CoverRef
@@ -787,10 +1139,12 @@ func (h *audioHost) prefetchPlaylistCovers(items []domain.PlaylistSummary) {
 		if isRemoteCoverURL(ref) {
 			if it.CoverSourceID != "" && it.CoverSourceID != source.LocalSourceID {
 				remoteByPlugin[it.CoverSourceID] = append(remoteByPlugin[it.CoverSourceID], ref)
+				refs = append(refs, ref)
 			}
 			continue
 		}
 		localRefs = append(localRefs, ref)
+		refs = append(refs, ref)
 		if len(localRefs) >= maxPlaylistCoverPrefetch {
 			break
 		}
@@ -801,6 +1155,20 @@ func (h *audioHost) prefetchPlaylistCovers(items []domain.PlaylistSummary) {
 	for pid, urls := range remoteByPlugin {
 		h.PrefetchRemoteCovers(pid, urls)
 	}
+	// The sidebar list is visible on every page, so its playlist artwork must
+	// survive Discover and search prefetch churn too.
+	pins := make(map[string]bool, min(len(refs), maxPlaylistCoverPrefetch))
+	for _, ref := range refs {
+		if ref == "" {
+			continue
+		}
+		pins[ref] = true
+		if len(pins) >= maxPlaylistCoverPrefetch {
+			break
+		}
+	}
+	h.sidebarPins = pins
+	return refs
 }
 
 // playlistEntryTracks flattens playable playlist entries for cover prefetching.
@@ -894,7 +1262,7 @@ func (h *audioHost) PrefetchRemoteCovers(pluginID string, rawURLs []string) {
 			var ambient domain.AmbientPalette
 			var decErr error
 			if len(rawBytes) > 0 {
-				bmp, decErr = mygoui.DecodeBitmap(rawBytes)
+				bmp, decErr = mygoui.DecodeBitmapScaled(rawBytes, coverDecodeMaxSide)
 				if decErr == nil && bmp != nil {
 					if pal, palErr := theme.ExtractAmbientPaletteFromBytes(rawBytes); palErr == nil {
 						ambient = pal
@@ -940,7 +1308,7 @@ func (h *audioHost) prefetchCoverRefs(refs []string) {
 			var bmp *mygoui.Bitmap
 			var ambient domain.AmbientPalette
 			if err == nil {
-				bmp, err = mygoui.DecodeBitmap(raw)
+				bmp, err = mygoui.DecodeBitmapScaled(raw, coverDecodeMaxSide)
 				if err == nil {
 					if pal, palErr := theme.ExtractAmbientPaletteFromBytes(raw); palErr == nil {
 						ambient = pal
@@ -966,15 +1334,60 @@ func (h *audioHost) prefetchCoverRefs(refs []string) {
 func (h *audioHost) storeCover(ref string, entry *cachedCover) {
 	if _, exists := h.covers[ref]; exists {
 		h.covers[ref] = entry
+		h.touchCover(ref)
 		return
 	}
 	for len(h.coverOrder) >= maxCachedCovers {
-		oldest := h.coverOrder[0]
-		h.coverOrder = h.coverOrder[1:]
+		// Prefer evicting artwork no frame has displayed yet: prefetch queues
+		// dozens of off-screen covers, and the rows the user can actually see
+		// must never be pushed out by that ahead-of-time work. Never evict the
+		// page currently on screen or the playing track, so browsing Discover
+		// cannot blank the library that is still visible behind it.
+		victim := -1
+		for i, candidate := range h.coverOrder {
+			if h.coverPinned(candidate) {
+				continue
+			}
+			if cur := h.covers[candidate]; cur == nil || !cur.shown {
+				victim = i
+				break
+			}
+		}
+		if victim < 0 {
+			for i, candidate := range h.coverOrder {
+				if !h.coverPinned(candidate) {
+					victim = i
+					break
+				}
+			}
+		}
+		if victim < 0 {
+			// Every entry is pinned (only possible while the pin cap equals the
+			// cache size): stay bounded and fall back to the least recently used.
+			victim = 0
+		}
+		oldest := h.coverOrder[victim]
+		h.coverOrder = append(h.coverOrder[:victim], h.coverOrder[victim+1:]...)
 		delete(h.covers, oldest)
 	}
 	h.covers[ref] = entry
 	h.coverOrder = append(h.coverOrder, ref)
+}
+
+// touchCover marks ref as most recently used. Both rendered and prefetched
+// entries participate so the eviction policy tracks real access order.
+func (h *audioHost) touchCover(ref string) {
+	for i, r := range h.coverOrder {
+		if r != ref {
+			continue
+		}
+		if i == len(h.coverOrder)-1 {
+			return
+		}
+		copy(h.coverOrder[i:], h.coverOrder[i+1:])
+		h.coverOrder[len(h.coverOrder)-1] = ref
+		return
+	}
 }
 
 func (h *audioHost) syncAmbientForTrack(tr *domain.Track) {
@@ -1039,6 +1452,7 @@ func toNowPlayingState(status domain.PlaybackStatus) mygo.PlaybackState {
 
 func (h *audioHost) syncNowPlaying(pb domain.PlaybackSnapshot) {
 	if pb.Current == nil {
+		h.playbackPin = ""
 		if h.lastNP.hasTrack {
 			mygo.NowPlaying.Clear()
 			h.lastNP = nowPlayingState{}
@@ -1046,6 +1460,7 @@ func (h *audioHost) syncNowPlaying(pb domain.PlaybackSnapshot) {
 		return
 	}
 	cur := *pb.Current
+	h.playbackPin = cur.CoverRef
 	state := toNowPlayingState(pb.Status)
 	var artwork []byte
 	if entry := h.covers[cur.CoverRef]; entry != nil && len(entry.rawBytes) > 0 {

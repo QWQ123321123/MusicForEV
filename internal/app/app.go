@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"maps"
 	"math"
 	"path/filepath"
 	"slices"
@@ -20,22 +21,26 @@ type SettingsRepository interface {
 
 // Hooks connects Controller side effects to window-thread and host platform handlers.
 type Hooks struct {
-	PostUpdate           func(fn func())
-	OnThemeModeChanged   func(mode domain.ThemeMode)
-	OnPickWallpaper      func(slot domain.WallpaperSlot)
-	OnDeleteWallpaper    func(id string)
-	OnAppearanceSync     func()
-	OnAddLocalFolder     func()
-	OnRescanLocal        func()
-	OnRemoveLocalFolder  func(folder string)
-	OnPlaybackAction     func(action domain.Action)
-	OnPickCacheDir       func()
-	OnResetCacheDir      func()
-	OnCacheMaxBytes      func(maxBytes int64)
-	OnClearAudioCache    func()
-	OnPluginAction       func(action domain.Action)
-	OnMarketAction       func(action domain.Action)
-	OnLibraryAction      func(action domain.Action)
+	PostUpdate          func(fn func())
+	OnThemeModeChanged  func(mode domain.ThemeMode)
+	OnPickWallpaper     func(slot domain.WallpaperSlot)
+	OnDeleteWallpaper   func(id string)
+	OnAppearanceSync    func()
+	OnAddLocalFolder    func()
+	OnRescanLocal       func()
+	OnRemoveLocalFolder func(folder string)
+	OnPlaybackAction    func(action domain.Action)
+	OnPickCacheDir      func()
+	OnResetCacheDir     func()
+	OnCacheMaxBytes     func(maxBytes int64)
+	OnClearAudioCache   func()
+	OnDownloadAction    func(action domain.Action)
+	OnPluginAction      func(action domain.Action)
+	OnMarketAction      func(action domain.Action)
+	OnLibraryAction     func(action domain.Action)
+	// OnSectionShown runs when a primary section becomes the visible page
+	// again, either through navigation or by closing the collection overlay.
+	OnSectionShown       func(section domain.NavSection)
 	OnFullscreenChanged  func(fullscreen bool)
 	OnLyricOverlaySync   func()
 	OnLyricOffsetChanged func(key domain.TrackKey, offsetMS int64)
@@ -96,6 +101,8 @@ type Controller struct {
 	lyricOffsetMS      int64
 	playback           domain.PlaybackSnapshot
 	cacheStats         domain.CacheStats
+	downloads          []domain.DownloadRecord
+	downloadByKey      map[domain.TrackKey]domain.DownloadRecord
 	plugins            []domain.PluginInfo
 	selectedPluginID   string
 	importPreview      *domain.PluginImportPreview
@@ -158,6 +165,7 @@ func New(opts Options) *Controller {
 		stats:            domain.StatsReport{Window: domain.StatsWindow7Days},
 		playback:         pb,
 		cacheStats:       cacheStats,
+		downloadByKey:    map[domain.TrackKey]domain.DownloadRecord{},
 		market:           domain.MarketState{Tab: domain.PluginsTabInstalled},
 		pluginOrigins:    map[string]domain.PluginOrigin{},
 		search:           domain.SearchState{Kind: domain.CatalogTrack, Page: 1},
@@ -262,6 +270,8 @@ func (c *Controller) Snapshot() domain.Snapshot {
 		Stats:              c.stats.Clone(),
 		Playback:           c.playback.Clone(),
 		Cache:              c.cacheStats,
+		Downloads:          domain.CloneDownloadRecords(c.downloads),
+		DownloadByKey:      maps.Clone(c.downloadByKey),
 		Plugins:            plugins,
 		SelectedPluginID:   c.selectedPluginID,
 		ImportPreview:      c.importPreview.Clone(),
@@ -363,6 +373,23 @@ func (c *Controller) SetLibraryAllTracks(tracks []domain.Track) {
 	c.mu.Lock()
 	c.libraryAllTracks = slices.Clone(tracks)
 	c.mu.Unlock()
+}
+
+// PatchLibraryTrackCover updates one track's artwork reference in both library
+// snapshots after a background cover fallback resolves, avoiding a full reload.
+func (c *Controller) PatchLibraryTrackCover(key domain.TrackKey, coverRef string) {
+	if key == "" || coverRef == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, tracks := range [][]domain.Track{c.libraryTracks, c.libraryAllTracks} {
+		for i := range tracks {
+			if tracks[i].Key == key {
+				tracks[i].CoverRef = coverRef
+			}
+		}
+	}
 }
 
 // SetTrackMeta replaces the lightweight per-track user metadata summary map.
@@ -479,6 +506,43 @@ func (c *Controller) SetCacheStats(stats domain.CacheStats) {
 	c.mu.Lock()
 	c.cacheStats = stats
 	c.mu.Unlock()
+}
+
+// StreamQuality returns the current online quality preference without cloning a full snapshot.
+func (c *Controller) StreamQuality() domain.StreamQuality {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !c.settings.StreamQuality.Valid() {
+		return domain.DefaultStreamQuality
+	}
+	return c.settings.StreamQuality
+}
+
+// SetDownloads replaces the download projection shown in settings and per-track badges.
+func (c *Controller) SetDownloads(records []domain.DownloadRecord) {
+	cloned := domain.CloneDownloadRecords(records)
+	domain.SortDownloadRecords(cloned)
+	index := make(map[domain.TrackKey]domain.DownloadRecord, len(cloned))
+	for _, rec := range cloned {
+		index[rec.TrackKey] = rec
+	}
+	c.mu.Lock()
+	c.downloads = cloned
+	c.downloadByKey = index
+	c.mu.Unlock()
+}
+
+// ApplyDownloadDir persists a verified custom (or empty default) download root.
+func (c *Controller) ApplyDownloadDir(customDir string, storage domain.StorageInfo) {
+	c.mu.Lock()
+	c.settings.DownloadDir = strings.TrimSpace(customDir)
+	c.storage = storage
+	c.saveSeq++
+	seq := c.saveSeq
+	snap := c.settings.Clone()
+	c.mu.Unlock()
+
+	c.enqueueSave(saveRequest{seq: seq, settings: snap})
 }
 
 // ApplyCacheDir persists a newly verified custom (or empty default) cache root alongside refreshed paths and stats.
@@ -866,12 +930,16 @@ func (c *Controller) Dispatch(action domain.Action) {
 		cacheMaxHook      func(int64)
 		cacheMaxVal       int64
 		clearCacheHook    func()
+		downloadHook      func(domain.Action)
+		forwardedDownload domain.Action
 		pluginHook        func(domain.Action)
 		forwardedPlugin   domain.Action
 		marketHook        func(domain.Action)
 		forwardedMarket   domain.Action
 		libraryHook       func(domain.Action)
 		forwardedLibrary  domain.Action
+		sectionHook       func(domain.NavSection)
+		shownSection      domain.NavSection
 		fullscreenHook    func(bool)
 		fullscreenVal     bool
 		overlaySyncHook   func()
@@ -889,9 +957,22 @@ func (c *Controller) Dispatch(action domain.Action) {
 	switch action.Kind {
 	case domain.ActionNavigate:
 		if action.Section.Valid() {
+			wasShowingCollection := c.discover.Collection != nil || c.discover.CollectionReq != nil
+			sectionChanged := action.Section != c.section
 			c.section = action.Section
 			c.nowPlayingOpen = false
 			c.commandPaletteOpen = false
+			c.discover.Collection = nil
+			c.discover.CollectionReq = nil
+			c.discover.CollectionBusy = false
+			c.discover.CollectionError = ""
+			c.discover.Error = ""
+			if sectionChanged || wasShowingCollection {
+				// Covers of the page now shown may have been evicted while another
+				// section was open; let the host re-warm them.
+				sectionHook = c.hooks.OnSectionShown
+				shownSection = action.Section
+			}
 			if action.Section == domain.NavStats {
 				forwardedLibrary = domain.Action{Kind: domain.ActionRefreshStats}
 				libraryHook = c.hooks.OnLibraryAction
@@ -1253,6 +1334,44 @@ func (c *Controller) Dispatch(action domain.Action) {
 		}
 	case domain.ActionClearAudioCache:
 		clearCacheHook = c.hooks.OnClearAudioCache
+	case domain.ActionSetStreamQuality:
+		q := domain.StreamQuality(strings.TrimSpace(action.StringValue))
+		if q.Valid() && c.settings.StreamQuality != q {
+			c.settings.StreamQuality = q
+			shouldSave = true
+		}
+	case domain.ActionDownloadTrack,
+		domain.ActionDownloadTracks,
+		domain.ActionCancelDownload,
+		domain.ActionRetryDownload,
+		domain.ActionRevealDownload,
+		domain.ActionOpenDownloadDir,
+		domain.ActionPickDownloadDir,
+		domain.ActionResetDownloadDir:
+		forwardedDownload = action
+		downloadHook = c.hooks.OnDownloadAction
+	case domain.ActionFocusLibrary:
+		if kind := action.CatalogKind; (kind == domain.CatalogAlbum || kind == domain.CatalogArtist) && strings.TrimSpace(action.StringValue) != "" {
+			value := strings.TrimSpace(action.StringValue)
+			filter := domain.LibraryFilter{}
+			if kind == domain.CatalogAlbum {
+				filter.Album = value
+			} else {
+				filter.Artist = value
+			}
+			c.libraryFilter = filter
+			c.tags.Filter = domain.LibraryFilter{}
+			c.section = domain.NavLibrary
+			c.nowPlayingOpen = false
+			c.commandPaletteOpen = false
+			c.discover.Collection = nil
+			c.discover.CollectionReq = nil
+			c.discover.CollectionBusy = false
+			c.discover.CollectionError = ""
+			cp := filter.Clone()
+			forwardedLibrary = domain.Action{Kind: domain.ActionSetLibraryFilter, LibraryFilter: &cp}
+			libraryHook = c.hooks.OnLibraryAction
+		}
 	case domain.ActionPlayLibraryIndex,
 		domain.ActionPlayTrackList,
 		domain.ActionPlayQueueIndex,
@@ -1260,6 +1379,8 @@ func (c *Controller) Dispatch(action domain.Action) {
 		domain.ActionEnqueueTrack,
 		domain.ActionRemoveQueueIndex,
 		domain.ActionClearQueue,
+		domain.ActionPrepareTrack,
+		domain.ActionCancelTrackPrepare,
 		domain.ActionTogglePlayPause,
 		domain.ActionStop,
 		domain.ActionNextTrack,
@@ -1348,7 +1469,18 @@ func (c *Controller) Dispatch(action domain.Action) {
 			}
 		}
 	case domain.ActionCloseCollection:
-		c.discover.Collection = nil
+		if c.discover.Collection != nil || c.discover.CollectionReq != nil {
+			c.discover.Collection = nil
+			c.discover.CollectionReq = nil
+			c.discover.CollectionBusy = false
+			c.discover.CollectionError = ""
+			forwardedPlugin = action
+			pluginHook = c.hooks.OnPluginAction
+			// The section underneath is visible again; its artwork may have been
+			// evicted by the collection's covers.
+			sectionHook = c.hooks.OnSectionShown
+			shownSection = c.section
+		}
 	case domain.ActionSetSearchSource:
 		if c.search.SourceID != action.PluginID {
 			c.search.SourceID = action.PluginID
@@ -1533,6 +1665,9 @@ func (c *Controller) Dispatch(action domain.Action) {
 	if clearCacheHook != nil {
 		clearCacheHook()
 	}
+	if downloadHook != nil {
+		downloadHook(forwardedDownload)
+	}
 	if pluginHook != nil {
 		pluginHook(forwardedPlugin)
 	}
@@ -1541,6 +1676,9 @@ func (c *Controller) Dispatch(action domain.Action) {
 	}
 	if libraryHook != nil {
 		libraryHook(forwardedLibrary)
+	}
+	if sectionHook != nil {
+		sectionHook(shownSection)
 	}
 	if fullscreenHook != nil {
 		fullscreenHook(fullscreenVal)

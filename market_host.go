@@ -125,7 +125,7 @@ func (h *marketHost) loadCachedAsync() {
 func (h *marketHost) addSource(rawURL, customName string) {
 	u := strings.TrimSpace(rawURL)
 	if u == "" {
-		h.ctrl.SetNotice("请输入以 https:// 开头的市场订阅源 URL")
+		h.ctrl.SetNotice("请输入有效的订阅源地址")
 		return
 	}
 	go func() {
@@ -140,7 +140,7 @@ func (h *marketHost) addSource(rawURL, customName string) {
 				h.ctrl.SetNotice(err.Error())
 				return
 			}
-			h.ctrl.SetNotice(fmt.Sprintf("已添加订阅源“%s”，正在拉取索引…", src.Name))
+			h.ctrl.SetNotice(fmt.Sprintf("已添加订阅源“%s”，正在获取插件列表…", src.Name))
 			h.refresh(src.ID)
 		})
 	}()
@@ -165,15 +165,15 @@ func (h *marketHost) addDemoSource() {
 				return
 			}
 			if err != nil {
-				h.ctrl.SetNotice("载入本地示例源失败：" + err.Error())
+				h.ctrl.SetNotice("载入内置示例源失败：" + err.Error())
 				return
 			}
 			h.ctrl.SetMarketCatalog(sources, entries, origins, false, "")
 			h.ctrl.SetPluginsTab(domain.PluginsTabMarket)
 			if added {
-				h.ctrl.SetNotice("已载入离线本地示例源（Mock Catalog，未发起任何网络请求）")
+				h.ctrl.SetNotice("已载入内置示例源，不会访问网络")
 			} else {
-				h.ctrl.SetNotice("本地示例源已启用")
+				h.ctrl.SetNotice("内置示例源已启用")
 			}
 		})
 	}()
@@ -274,7 +274,7 @@ func (h *marketHost) refresh(targetSourceID string) {
 					}
 				}
 				if updates > 0 {
-					h.ctrl.SetNotice(fmt.Sprintf("市场索引已同步，共 %d 个插件（%d 个可更新）", len(entries), updates))
+					h.ctrl.SetNotice(fmt.Sprintf("插件列表已更新，共 %d 个插件（%d 个可更新）", len(entries), updates))
 				}
 			}
 		})
@@ -292,7 +292,7 @@ func (h *marketHost) prepareInstall(pluginID string) {
 		}
 	}
 	if target == nil {
-		h.ctrl.SetNotice("未在当前市场索引中找到该插件，请先刷新订阅源")
+		h.ctrl.SetNotice("未在当前订阅源中找到该插件，请先刷新")
 		return
 	}
 	gen, ctx, cancel := h.downloadGate.next(context.Background(), 70*time.Second)
@@ -338,7 +338,7 @@ func (h *marketHost) refreshCommunity(query string) {
 func (h *marketHost) prepareGitHubInstall(rawRef string) {
 	trimmed := strings.TrimSpace(rawRef)
 	if trimmed == "" {
-		h.ctrl.SetNotice("请输入 GitHub 仓库地址（owner/repo）、仓库 URL 或协议链接")
+		h.ctrl.SetNotice("请输入插件仓库地址或安装链接")
 		return
 	}
 	parsed, perr := market.ParseGitHubRepoRef(trimmed)
@@ -348,7 +348,7 @@ func (h *marketHost) prepareGitHubInstall(rawRef string) {
 	}
 	gen, ctx, cancel := h.downloadGate.next(context.Background(), 70*time.Second)
 	h.ctrl.SetCommunityInstalling(parsed.FullName())
-	h.ctrl.SetNotice(fmt.Sprintf("正在从 GitHub 下载并校验 %s…", parsed.FullName()))
+	h.ctrl.SetNotice(fmt.Sprintf("正在获取插件 %s…", parsed.FullName()))
 	go func() {
 		defer cancel()
 		preview, err := h.svc.PrepareGitHubInstall(ctx, trimmed)

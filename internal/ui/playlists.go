@@ -178,7 +178,7 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 								s.dispatch(domain.Action{Kind: domain.ActionDeletePlaylist, Int64Value: selID})
 							})
 						})
-						mygoui.Textf(c, "共 %d 首（可播放 %d 首）· 总时长 %s · 失效曲目将保留快照以便手动换源",
+						mygoui.Textf(c, "共 %d 首（可播放 %d 首）· 总时长 %s · 失效曲目会保留，方便手动换源",
 							len(st.Entries), len(playable), formatStatsDuration(selected.TotalDurationMS)).
 							FontSize(tok.Metrics.FontXS).
 							TextColor(toColor(pal.textMuted))
@@ -224,6 +224,7 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 						Gap(10).
 						AlignItems(mygoui.Center)
 					if row.Hovered() {
+						s.noteTrackHover(disp)
 						row.Background(toColor(pal.surfaceHover))
 					}
 					row.Children(func() {
@@ -364,6 +365,7 @@ func (s *Shell) renderTrackInspector(c *mygoui.Context, tok theme.Tokens, pal ui
 					s.dispatch(domain.Action{Kind: domain.ActionSetTrackRating, Track: &cp, Index: nextRating})
 				})
 			}
+			s.renderDownloadAction(c, tok, pal, mp, snap, "insp", tr, false)
 			s.renderGhostButton(c, tok, pal, mp, "insp-relink", "换源", "为 "+title+" 手动换源", func() {
 				cp := tr
 				s.dispatch(domain.Action{Kind: domain.ActionOpenRelink, Track: &cp})
@@ -376,6 +378,8 @@ func (s *Shell) renderTrackInspector(c *mygoui.Context, tok theme.Tokens, pal ui
 				s.dispatch(domain.Action{Kind: domain.ActionInspectTrack, TrackKey: ""})
 			})
 		})
+
+		s.renderInspectorMetaRow(c, tok, pal, mp, tr)
 
 		mygoui.Row(c.Key("insp-note-row")).FillWidth().Gap(8).AlignItems(mygoui.Center).Children(func() {
 			mygoui.Text(c, "备注").Width(40).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
@@ -426,6 +430,109 @@ func (s *Shell) renderTrackInspector(c *mygoui.Context, tok theme.Tokens, pal ui
 	})
 }
 
+// renderInspectorMetaRow shows album and artist as links: online tracks open the
+// source collection, local tracks jump to an exact library filter.
+func (s *Shell) renderInspectorMetaRow(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, tr domain.Track) {
+	album := strings.TrimSpace(tr.Album)
+	plainArtist := strings.TrimSpace(tr.Artist)
+	refs := tr.ArtistRefs()
+	if album == "" && plainArtist == "" && len(refs) == 0 {
+		return
+	}
+	isLocal := tr.SourceID == "local"
+
+	openCollection := func(kind domain.CatalogKind, id, title, subtitle string) {
+		cp := domain.CatalogCollection{
+			SourceID: tr.SourceID,
+			ID:       id,
+			Kind:     kind,
+			Title:    title,
+			Subtitle: subtitle,
+			CoverURL: tr.CoverRef,
+		}
+		s.dispatch(domain.Action{Kind: domain.ActionOpenCollection, Collection: &cp})
+	}
+
+	mygoui.Row(c.Key("insp-meta-row")).FillWidth().Gap(8).Wrap().AlignItems(mygoui.Center).Children(func() {
+		if album != "" {
+			mygoui.Text(c, "专辑").Width(40).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+			switch {
+			case isLocal:
+				s.renderInspectorLink(c, tok, pal, "insp-meta-album", album, "筛选专辑 "+album, func() {
+					s.dispatch(domain.Action{Kind: domain.ActionFocusLibrary, CatalogKind: domain.CatalogAlbum, StringValue: album})
+				})
+			case tr.AlbumID() != "":
+				subtitle := tr.AlbumArtistName()
+				if subtitle == "" {
+					subtitle = plainArtist
+				}
+				s.renderInspectorLink(c, tok, pal, "insp-meta-album", album, "打开专辑 "+album, func() {
+					openCollection(domain.CatalogAlbum, tr.AlbumID(), album, subtitle)
+				})
+			default:
+				mygoui.Text(c, album).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textSecondary))
+			}
+		}
+		if len(refs) > 0 {
+			mygoui.Text(c, "艺人").Width(40).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+			for i, ref := range refs {
+				idx := i
+				name := ref.Name
+				if name == "" {
+					name = plainArtist
+				}
+				if name == "" {
+					continue
+				}
+				if idx > 0 {
+					mygoui.Text(c, "、").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+				}
+				switch {
+				case isLocal:
+					s.renderInspectorLink(c, tok, pal, fmt.Sprintf("insp-meta-artist-%d", idx), name, "筛选艺人 "+name, func() {
+						s.dispatch(domain.Action{Kind: domain.ActionFocusLibrary, CatalogKind: domain.CatalogArtist, StringValue: name})
+					})
+				case ref.ID != "":
+					s.renderInspectorLink(c, tok, pal, fmt.Sprintf("insp-meta-artist-%d", idx), name, "打开艺人 "+name, func() {
+						openCollection(domain.CatalogArtist, ref.ID, name, "")
+					})
+				default:
+					mygoui.Text(c, name).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textSecondary))
+				}
+			}
+		} else if plainArtist != "" {
+			mygoui.Text(c, "艺人").Width(40).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+			if isLocal {
+				s.renderInspectorLink(c, tok, pal, "insp-meta-artist", plainArtist, "筛选艺人 "+plainArtist, func() {
+					s.dispatch(domain.Action{Kind: domain.ActionFocusLibrary, CatalogKind: domain.CatalogArtist, StringValue: plainArtist})
+				})
+			} else {
+				mygoui.Text(c, plainArtist).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textSecondary))
+			}
+		}
+	})
+}
+
+func (s *Shell) renderInspectorLink(c *mygoui.Context, tok theme.Tokens, pal uiPalette, key, text, label string, onClick func()) {
+	link := mygoui.Box(c.Key(key)).
+		Padding(1, 4, 1, 4).
+		Radius(tok.Metrics.RadiusSM).
+		Cursor(mygoui.CursorPointer).
+		Role(mygoui.RoleLink).
+		Label(label).
+		Focusable()
+	hovered := link.Hovered()
+	color := pal.textSecondary
+	if hovered {
+		color = pal.accent
+		link.Background(toColor(pal.controlHoverBg))
+	}
+	link.OnClick(onClick)
+	link.Children(func() {
+		mygoui.Text(c, text).FontSize(tok.Metrics.FontXS).TextColor(toColor(color)).Underline().NoWrap()
+	})
+}
+
 func (s *Shell) renderRelinkOverlay(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, relink domain.RelinkState) {
 	if s.relinkQueryKey != relink.OldTrack.Key {
 		s.relinkQueryKey = relink.OldTrack.Key
@@ -463,7 +570,7 @@ func (s *Shell) renderRelinkOverlay(c *mygoui.Context, tok theme.Tokens, pal uiP
 			mygoui.Row(c.Key("relink-head")).FillWidth().Gap(10).AlignItems(mygoui.Center).Children(func() {
 				mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(3).Children(func() {
 					mygoui.Text(c, "手动跨源换源").FontSize(17).FontWeight(600).TextColor(toColor(pal.textPrimary))
-					mygoui.Textf(c, "原曲目：%s · %s（%s）", trackDisplayTitle(relink.OldTrack), fallbackText(relink.OldTrack.Artist, "未知艺人"), relink.OldTrack.SourceID).
+					mygoui.Textf(c, "原曲目：%s · %s", trackDisplayTitle(relink.OldTrack), fallbackText(relink.OldTrack.Artist, "未知艺人")).
 						FillWidth().SingleLine().
 						FontSize(tok.Metrics.FontXS).
 						TextColor(toColor(pal.textMuted))
@@ -471,7 +578,7 @@ func (s *Shell) renderRelinkOverlay(c *mygoui.Context, tok theme.Tokens, pal uiP
 				s.renderGhostButton(c, tok, pal, mp, "btn-relink-close", "取消", "关闭换源窗口", closeModal)
 			})
 
-			mygoui.Text(c, "确认后将在单个事务内迁移红心、评分、备注、多标签、歌单条目、听歌流水与手动歌词，原历史播放来源字段保持不变。").
+			mygoui.Text(c, "确认后会迁移红心、评分、备注、标签、歌单与歌词等个人数据，原有播放记录不会改变。").
 				FontSize(tok.Metrics.FontXS).
 				TextColor(toColor(pal.textSecondary)).
 				LineHeight(1.55)
@@ -481,7 +588,7 @@ func (s *Shell) renderRelinkOverlay(c *mygoui.Context, tok theme.Tokens, pal uiP
 					Grow(1).
 					MinWidth(0).
 					FocusBind(&s.relinkFocus, true).
-					Placeholder("输入曲名、艺人或音源 ID 筛选可用缓存曲目").
+					Placeholder("输入曲名、艺人或关键词筛选可用曲目").
 					Label("搜索换源候选曲目").
 					OnChange(runSearch).
 					OnSubmit(runSearch)
@@ -491,7 +598,7 @@ func (s *Shell) renderRelinkOverlay(c *mygoui.Context, tok theme.Tokens, pal uiP
 			mygoui.Scroll(c.Key("relink-candidates-scroll")).Grow(1).MinHeight(140).MaxHeight(300).FillWidth().Children(func() {
 				mygoui.Column(c.Key("relink-candidates")).FillWidth().Gap(6).Children(func() {
 					if len(relink.Candidates) == 0 {
-						mygoui.Text(c.Key("relink-empty"), "未找到匹配的可用曲目。可先在“搜索”页检索新音源曲目试听缓存后再来换源。").
+						mygoui.Text(c.Key("relink-empty"), "未找到匹配的可用曲目。可以先去“搜索”页试听新音源曲目，再回来换源。").
 							FontSize(tok.Metrics.FontSM).
 							TextColor(toColor(pal.textMuted)).
 							LineHeight(1.6)

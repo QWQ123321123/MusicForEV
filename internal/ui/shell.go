@@ -52,22 +52,22 @@ var sectionMeta = map[domain.NavSection]pageMeta{
 		displayHeader: "Discover",
 		eyebrow:       "DISCOVER",
 		title:         "发现",
-		summary:       "浏览第三方在线音源插件提供的首页推荐与分区榜单。",
-		detail:        "启用支持发现能力的音源插件后即可在此试听；试听不会自动写入个人曲库。",
+		summary:       "浏览已启用的在线音源提供的推荐与榜单。",
+		detail:        "启用支持“发现”的音源插件后即可在这里浏览和试听；试听不会自动加入曲库。",
 	},
 	domain.NavSearch: {
 		displayHeader: "Search",
 		eyebrow:       "SEARCH",
 		title:         "搜索",
-		summary:       "跨音源与本地曲库全文检索，试听不自动污染个人曲库。",
-		detail:        "聚合本地 SQLite FTS5 与已启用在线插件的检索结果，收藏、点红心或打标后自动沉淀入库。",
+		summary:       "同时搜索本地曲库与已启用的在线音源，试听不会自动加入曲库。",
+		detail:        "收藏、点红心或打标后，曲目会自动加入个人曲库。",
 	},
 	domain.NavLibrary: {
 		displayHeader: "Library",
 		eyebrow:       "LIBRARY",
 		title:         "歌曲",
 		summary:       "这里还很安静。",
-		detail:        "收藏、点红心、打标签、评分或加入歌单的曲目都会沉淀在此，与音源缓存分离保存，不会因插件刷新或卸载而丢失。",
+		detail:        "收藏、点红心、打标签、评分或加入歌单的曲目都会保存在这里，不会因插件刷新或卸载而丢失。",
 	},
 	domain.NavAlbums: {
 		displayHeader: "Albums",
@@ -91,15 +91,15 @@ var sectionMeta = map[domain.NavSection]pageMeta{
 		displayHeader: "Playlists",
 		eyebrow:       "PLAYLISTS",
 		title:         "歌单",
-		summary:       "跨音源与本地曲目自由混排，失效曲目自动保留快照以便手动换源。",
+		summary:       "跨音源与本地曲目自由混排，失效曲目会保留，方便手动换源。",
 		detail:        "在左侧点击“我的歌单”旁的 + 或在此输入名称即可新建，随后在“歌曲”页展开任意曲目的“详情”快速加入。",
 	},
 	domain.NavSmartPlaylists: {
 		displayHeader: "Smart Playlists",
 		eyebrow:       "SMART PLAYLISTS",
 		title:         "智能歌单",
-		summary:       "用嵌套 且 / 或 / 非 可视化条件组合整理常听与遗忘的歌，实时预览命中数。",
-		detail:        "所有字段、运算符与排序键均经白名单校验并编译为参数化 SQL 查询。",
+		summary:       "用嵌套的 且 / 或 / 非 条件整理常听与遗忘的歌，实时预览命中数量。",
+		detail:        "条件可以自由组合，修改时会实时显示命中的曲目。",
 	},
 	domain.NavTags: {
 		displayHeader: "Tags",
@@ -113,14 +113,14 @@ var sectionMeta = map[domain.NavSection]pageMeta{
 		eyebrow:       "STATISTICS",
 		title:         "听歌统计",
 		summary:       "按近 7 天、30 天、今年与全部汇总累计时长、时段分布与常听排行。",
-		detail:        "全部有效播放（含未入库的在线试听）都会记入本地流水，切歌或退出前自动刷盘保存。",
+		detail:        "所有有效播放（含未入库的在线试听）都会自动记录，切歌或退出前不会丢失。",
 	},
 	domain.NavPlugins: {
 		displayHeader: "Plugins",
 		eyebrow:       "PLUGINS",
 		title:         "插件",
-		summary:       "管理 MusicForEV v1 沙盒音源与歌词插件。",
-		detail:        "支持目录加载与本地文件夹 / ZIP 导入（先校验 manifest 并预览权限）、纯 Go goja 沙盒隔离、凭据密钥环保存与可选扫码登录。",
+		summary:       "管理音源与歌词插件。",
+		detail:        "支持导入插件文件夹或 ZIP 压缩包，安装前会展示插件需要的权限。",
 	},
 	domain.NavSettings: {
 		displayHeader: "Preferences",
@@ -239,6 +239,10 @@ type Shell struct {
 	cmdScrollPending          bool
 	confirmActionKey          string
 	confirmActionUntil        time.Time
+	// hoverTrackKey is the track row under the pointer in the frame being built.
+	// Hovering arms at most one delayed stream prepare per row instead of one per frame.
+	hoverTrackKey domain.TrackKey
+	hoverSeen     bool
 }
 
 // NewShell wires snapshot lookup, action dispatch, and optional media lookup for the main window shell.
@@ -279,6 +283,28 @@ func (s *Shell) resetConfirm() {
 	s.confirmActionUntil = time.Time{}
 }
 
+// noteTrackHover reports that a track row is under the pointer in this frame. Only a
+// change of row dispatches an action; the host waits 250 ms before resolving the stream,
+// so merely passing the pointer over the list costs no network work.
+func (s *Shell) noteTrackHover(track domain.Track) {
+	s.hoverSeen = true
+	if track.Key == "" || track.Key == s.hoverTrackKey {
+		return
+	}
+	s.hoverTrackKey = track.Key
+	cp := track
+	s.dispatch(domain.Action{Kind: domain.ActionPrepareTrack, Track: &cp})
+}
+
+// settleTrackHover cancels a pending prepare once the pointer leaves every track row.
+func (s *Shell) settleTrackHover() {
+	if s.hoverSeen || s.hoverTrackKey == "" {
+		return
+	}
+	s.hoverTrackKey = ""
+	s.dispatch(domain.Action{Kind: domain.ActionCancelTrackPrepare})
+}
+
 func (s *Shell) themeResolver() ThemeResolver {
 	if tr, ok := s.media.(ThemeResolver); ok {
 		return tr
@@ -289,6 +315,9 @@ func (s *Shell) themeResolver() ThemeResolver {
 // View builds one pure immediate-mode frame of the MusicForEV window.
 func (s *Shell) View(c *mygoui.Context) {
 	snap := s.snapshot()
+	// Track-row hover is only meaningful for the frame being built; settleTrackHover
+	// at the end cancels the pending prepare once nothing is hovered any more.
+	s.hoverSeen = false
 	tok := resolveTokens(s.themeResolver(), snap.Settings, snap.SystemDark)
 	applyUITheme(c, tok)
 
@@ -443,6 +472,7 @@ func (s *Shell) View(c *mygoui.Context) {
 			s.renderFileDropOverlay(c, tok, pal)
 		}
 	})
+	s.settleTrackHover()
 }
 
 func (s *Shell) renderFileDropOverlay(c *mygoui.Context, tok theme.Tokens, pal uiPalette) {
@@ -475,7 +505,7 @@ func (s *Shell) renderFileDropOverlay(c *mygoui.Context, tok theme.Tokens, pal u
 						FontSize(18).
 						FontWeight(600).
 						TextColor(toColor(pal.textPrimary))
-					mygoui.Text(c, "支持 MusicForEV v1 与 MyGo Music 兼容插件（.zip 压缩包或插件文件夹），导入前将自动校验并展示权限清单。").
+					mygoui.Text(c, "支持 ZIP 压缩包或插件文件夹，导入前会显示插件需要的权限。").
 						FontSize(tok.Metrics.FontSM).
 						TextColor(toColor(pal.textSecondary)).
 						TextAlign(mygoui.Center).
@@ -487,19 +517,6 @@ func (s *Shell) renderFileDropOverlay(c *mygoui.Context, tok theme.Tokens, pal u
 func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	bar := c.TitleBar()
 	topPad := max(bar.Bottom, 16) + 2
-
-	submitSidebarSearch := func() {
-		q := strings.TrimSpace(s.searchQuery)
-		s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavSearch})
-		// Always run the search, even for an empty query: the host clears the
-		// previous result set, so an empty field never sits above stale hits.
-		s.dispatch(domain.Action{
-			Kind:        domain.ActionRunSearch,
-			StringValue: q,
-			PluginID:    snap.Search.SourceID,
-			CatalogKind: snap.Search.Kind,
-		})
-	}
 
 	submitQuickPlaylist := func() {
 		name := strings.TrimSpace(s.sidebarQuickPlaylistName)
@@ -539,27 +556,17 @@ func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, pal uiPalette
 					NoWrap()
 				brand.TextColor(brand.AnimateColor("fg", toColor(pal.textPrimary), mp.surfaceColor))
 				applyBackdropTextShadow(brand, pal, 8)
+				mygoui.Spacer(c)
 				if snap.Storage.Portable {
-					mygoui.Spacer(c)
 					mygoui.Text(c, "便携模式").
 						FontSize(10.5).
 						TextColor(toColor(pal.textMuted)).
 						NoWrap()
 				}
+				s.renderSVGIconButton(c, tok, pal, mp, "sidebar-cmd-palette", iconCommand, "打开命令面板 (Ctrl+K)", 30, 14, snap.CommandPaletteOpen, func() {
+					s.dispatch(domain.Action{Kind: domain.ActionToggleCommandPalette})
+				})
 			})
-
-		// Embedded rounded search box + quick Ctrl+K Command Palette trigger right under the crest.
-		mygoui.Row(c.Key("sidebar-search-wrap")).FillWidth().Padding(0, 2, 4, 2).Gap(6).AlignItems(mygoui.Center).Children(func() {
-			mygoui.SearchField(c.Key("sidebar-search-input"), &s.searchQuery).
-				Grow(1).
-				MinWidth(0).
-				Placeholder("搜索").
-				Label("搜索曲库与插件").
-				OnSubmit(submitSidebarSearch)
-			s.renderSVGIconButton(c, tok, pal, mp, "sidebar-cmd-palette", iconCommand, "打开命令面板 (Ctrl+K)", 30, 14, snap.CommandPaletteOpen, func() {
-				s.dispatch(domain.Action{Kind: domain.ActionToggleCommandPalette})
-			})
-		})
 
 		mygoui.Scroll(c.Key("sidebar-scroll")).Grow(1).MinHeight(0).FillWidth().Children(func() {
 			mygoui.Column(c.Key("sidebar-nav-list")).FillWidth().Gap(2).Children(func() {
@@ -906,6 +913,31 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 				Clip().
 				ChildExit(pageExit).
 				Children(func() {
+					if snap.Discover.Collection != nil || snap.Discover.CollectionReq != nil {
+						mygoui.Scroll(c.Key("page-collection")).
+							Absolute().
+							Fill().
+							Transition(pageTr).
+							Children(func() {
+								mygoui.Column(c.Key("collection-page-wrap")).
+									FillWidth().
+									Padding(tok.Metrics.SpaceMD, tok.Metrics.SpaceXL, tok.Metrics.SpaceXL, tok.Metrics.SpaceXL).
+									Children(func() {
+										mygoui.Column(c.Key("collection-page-content")).
+											FillWidth().
+											MaxWidth(tok.Metrics.ContentMaxWidth).
+											Gap(tok.Metrics.SpaceLG).
+											Children(func() {
+												if page := snap.Discover.Collection; page != nil {
+													s.renderCollectionDetail(c, tok, pal, mp, snap, *page)
+												} else {
+													s.renderCollectionPending(c, tok, pal, mp, snap)
+												}
+											})
+									})
+							})
+						return
+					}
 					if snap.Section == domain.NavLibrary {
 						mygoui.Column(c.Key("page-" + string(snap.Section))).
 							Absolute().
@@ -1032,7 +1064,7 @@ func (s *Shell) renderEmptyStateCard(c *mygoui.Context, tok theme.Tokens, pal ui
 func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	mygoui.Column(c.Key("settings-sections")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
 		s.renderSettingsCard(c, tok, pal, mp, "settings-appearance", "外观与氛围", func() {
-			s.renderSettingRow(c, tok, pal, "row-theme-mode", "主题与基调", "内置和纸浅色、墨韵深色、暖调黑胶与跟随系统；将 *.json 放入主题目录保存即可自动热重载。", func() {
+			s.renderSettingRow(c, tok, pal, "row-theme-mode", "主题与基调", "内置和纸浅色、墨韵深色、暖调黑胶与跟随系统；自定义主题放入主题目录后会自动刷新。", func() {
 				mygoui.Column(c.Key("theme-preset-col")).Gap(8).AlignItems(mygoui.End).Children(func() {
 					mygoui.Row(c.Key("theme-mode-group")).Gap(6).Wrap().Justify(mygoui.End).Children(func() {
 						isWashi := tok.ID == domain.DefaultThemeID && snap.Settings.ThemeMode != domain.ThemeModeSystem
@@ -1068,14 +1100,14 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 						s.renderGhostButton(c, tok, pal, mp, "btn-open-themes-dir", "打开主题目录", "打开用户主题目录", func() {
 							s.dispatch(domain.Action{Kind: domain.ActionOpenThemesDir})
 						})
-						s.renderGhostButton(c, tok, pal, mp, "btn-reload-themes", "重载主题", "重新扫描用户 JSON 主题", func() {
+						s.renderGhostButton(c, tok, pal, mp, "btn-reload-themes", "重载主题", "重新加载自定义主题", func() {
 							s.dispatch(domain.Action{Kind: domain.ActionReloadThemes})
 						})
 					})
 				})
 			})
 			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
-			s.renderSettingRow(c, tok, pal, "row-np-skin", "正在播放皮肤", "通过统一渲染器切换黑胶唱盘、沉浸雾感歌词或极简留白封面（播放页内也可按 F11 全屏）。", func() {
+			s.renderSettingRow(c, tok, pal, "row-np-skin", "正在播放皮肤", "切换黑胶唱盘、沉浸歌词或极简封面样式（播放页内也可按 F11 全屏）。", func() {
 				mygoui.Row(c.Key("np-skin-group")).Gap(6).Children(func() {
 					for _, sk := range NowPlayingSkinOptions() {
 						opt := sk
@@ -1086,7 +1118,7 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 				})
 			})
 			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
-			s.renderSettingRow(c, tok, pal, "row-cover-ambient", "封面动态取色", "从当前专辑封面提取 4 色低饱和雾感调色板，平滑驱动流体背景并保持文字高对比度。", func() {
+			s.renderSettingRow(c, tok, pal, "row-cover-ambient", "封面动态取色", "根据当前封面自动调整背景色调，并保持文字清晰。", func() {
 				lbl := "跟随主题"
 				if snap.Settings.DynamicCoverColors {
 					lbl = "动态取色"
@@ -1097,7 +1129,7 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 				})
 			})
 			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
-			s.renderSettingRow(c, tok, pal, "row-fluid-main", "主窗口微弱流体背景", "默认仅在展开正在播放浮层时渲染雾感流体着色器以保持纸感纯净与低功耗。", func() {
+			s.renderSettingRow(c, tok, pal, "row-fluid-main", "主窗口微弱流体背景", "默认仅在正在播放页显示动态背景，以减少资源占用。", func() {
 				fluidLabel := "仅播放页"
 				if snap.Settings.FluidInMainWindow {
 					fluidLabel = "已延展"
@@ -1108,7 +1140,7 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 				})
 			})
 			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
-			s.renderSettingRow(c, tok, pal, "row-reduced-motion", "减弱动态效果", "关闭页面滑移、缩放与共享元素过渡，仅保留极轻淡入淡出（同时跟随系统设置）。", func() {
+			s.renderSettingRow(c, tok, pal, "row-reduced-motion", "减弱动态效果", "减少页面动画，只保留轻微的淡入淡出（跟随系统设置）。", func() {
 				motionLabel := "标准动效"
 				if snap.Settings.ReducedMotion {
 					motionLabel = "已减弱"
@@ -1123,6 +1155,8 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 		s.renderWallpaperSettingsCard(c, tok, pal, mp, snap)
 
 		s.renderPlaybackSettingsCard(c, tok, pal, mp, snap)
+
+		s.renderDownloadSettingsCard(c, tok, pal, mp, snap)
 
 		s.renderUpdateSettingsCard(c, tok, pal, mp, snap)
 
@@ -1140,7 +1174,7 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 		})
 
 		s.renderSettingsCard(c, tok, pal, mp, "settings-lyrics-overlay", "桌面悬浮歌词与快捷键", func() {
-			s.renderSettingRow(c, tok, pal, "row-overlay-visible", "独立桌面悬浮歌词", "无边框透明置顶窗口，全局快捷键 Ctrl+Alt+L 可随时切换显隐。", func() {
+			s.renderSettingRow(c, tok, pal, "row-overlay-visible", "独立桌面悬浮歌词", "悬浮在桌面最上层的歌词窗口，按 Ctrl+Alt+L 可随时显示或隐藏。", func() {
 				lbl := "已隐藏"
 				if snap.Settings.LyricOverlayVisible {
 					lbl = "已开启"
@@ -1201,12 +1235,12 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 		})
 
 		s.renderSettingsCard(c, tok, pal, mp, "settings-backup", "数据备份与恢复", func() {
-			s.renderSettingRow(c, tok, pal, "row-library-backup", "脱敏 JSON 整库备份", "导出或幂等合并导入曲目缓存、个人红心/评分/备注、标签、歌单、智能歌单、手动歌词与听歌流水；严格排除插件 Token、Cookie 与密钥环凭据。", func() {
+			s.renderSettingRow(c, tok, pal, "row-library-backup", "曲库备份", "导出或导入曲目、红心、评分、备注、标签、歌单、智能歌单、歌词与听歌记录；备份不包含插件账号与密码。", func() {
 				mygoui.Row(c.Key("backup-actions")).Gap(6).Children(func() {
-					s.renderChoiceChip(c, tok, pal, mp, "", "btn-export-backup", "导出脱敏 JSON 备份", false, func() {
+					s.renderChoiceChip(c, tok, pal, mp, "", "btn-export-backup", "导出备份", false, func() {
 						s.dispatch(domain.Action{Kind: domain.ActionExportBackup})
 					})
-					s.renderChoiceChip(c, tok, pal, mp, "", "btn-import-backup", "导入 JSON 备份", false, func() {
+					s.renderChoiceChip(c, tok, pal, mp, "", "btn-import-backup", "导入备份", false, func() {
 						s.dispatch(domain.Action{Kind: domain.ActionImportBackup})
 					})
 				})
@@ -1214,17 +1248,18 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 		})
 
 		s.renderSettingsCard(c, tok, pal, mp, "settings-storage", "存储路径", func() {
-			modeText := "标准系统目录（可在程序同级放置 portable.flag 切换便携模式）"
+			modeText := "标准系统目录（便携版使用程序目录）"
 			if snap.Storage.Portable {
-				modeText = "便携模式（portable.flag 已生效）"
+				modeText = "便携模式（已启用）"
 			}
 			s.renderPathRow(c, tok, pal, "path-mode", "运行模式", modeText)
 			s.renderPathRow(c, tok, pal, "path-data", "数据目录", snap.Storage.DataDir)
-			s.renderPathRow(c, tok, pal, "path-db", "数据库", snap.Storage.DBPath)
+			s.renderPathRow(c, tok, pal, "path-db", "曲库数据", snap.Storage.DBPath)
 			s.renderPathRow(c, tok, pal, "path-plugins", "插件目录", snap.Storage.PluginsDir)
 			s.renderPathRow(c, tok, pal, "path-themes", "主题目录", snap.Storage.ThemesDir)
 			s.renderPathRow(c, tok, pal, "path-wallpapers", "壁纸目录", snap.Storage.WallpapersDir)
 			s.renderPathRow(c, tok, pal, "path-cache", "音频缓存", snap.Storage.CacheDir)
+			s.renderPathRow(c, tok, pal, "path-download", "下载目录", snap.Storage.DownloadDir)
 		})
 	})
 }

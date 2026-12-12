@@ -207,7 +207,7 @@ func ParseRule(raw string) (RuleGroup, error) {
 	}
 	var g RuleGroup
 	if err := json.Unmarshal([]byte(trimmed), &g); err != nil {
-		return RuleGroup{}, fmt.Errorf("智能歌单规则 JSON 无效：%w", err)
+		return RuleGroup{}, errors.New("智能歌单规则格式无效")
 	}
 	if g.SchemaVersion == 0 {
 		g.SchemaVersion = RuleSchemaVersion

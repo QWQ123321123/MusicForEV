@@ -38,6 +38,7 @@ type StorageInfo struct {
 	ThemesDir     string
 	WallpapersDir string
 	CacheDir      string
+	DownloadDir   string
 }
 
 // ThemeOption describes an available built-in or user-provided JSON theme.
@@ -92,6 +93,8 @@ type Snapshot struct {
 	Stats              StatsReport
 	Playback           PlaybackSnapshot
 	Cache              CacheStats
+	Downloads          []DownloadRecord
+	DownloadByKey      map[TrackKey]DownloadRecord
 	Plugins            []PluginInfo
 	SelectedPluginID   string
 	ImportPreview      *PluginImportPreview
@@ -151,6 +154,8 @@ const (
 	ActionEnqueueTrack              ActionKind = "enqueue_track"
 	ActionRemoveQueueIndex          ActionKind = "remove_queue_index"
 	ActionClearQueue                ActionKind = "clear_queue"
+	ActionPrepareTrack              ActionKind = "prepare_track"
+	ActionCancelTrackPrepare        ActionKind = "cancel_track_prepare"
 	ActionTogglePlayPause           ActionKind = "toggle_play_pause"
 	ActionStop                      ActionKind = "stop"
 	ActionNextTrack                 ActionKind = "next_track"
@@ -176,6 +181,16 @@ const (
 	ActionResetCacheDir             ActionKind = "reset_cache_dir"
 	ActionSetCacheMaxBytes          ActionKind = "set_cache_max_bytes"
 	ActionClearAudioCache           ActionKind = "clear_audio_cache"
+	ActionSetStreamQuality          ActionKind = "set_stream_quality"
+	ActionDownloadTrack             ActionKind = "download_track"
+	ActionDownloadTracks            ActionKind = "download_tracks"
+	ActionCancelDownload            ActionKind = "cancel_download"
+	ActionRetryDownload             ActionKind = "retry_download"
+	ActionRevealDownload            ActionKind = "reveal_download"
+	ActionOpenDownloadDir           ActionKind = "open_download_dir"
+	ActionPickDownloadDir           ActionKind = "pick_download_dir"
+	ActionResetDownloadDir          ActionKind = "reset_download_dir"
+	ActionFocusLibrary              ActionKind = "focus_library"
 	ActionSelectPlugin              ActionKind = "select_plugin"
 	ActionImportPluginFolder        ActionKind = "import_plugin_folder"
 	ActionImportPluginZip           ActionKind = "import_plugin_zip"

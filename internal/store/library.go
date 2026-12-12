@@ -334,6 +334,14 @@ func (s *Store) FilterLibraryTracks(ctx context.Context, filter domain.LibraryFi
 		clauses = append(clauses, `(LOWER(t.title) LIKE ? ESCAPE '\' OR LOWER(t.artist) LIKE ? ESCAPE '\' OR LOWER(t.album) LIKE ? ESCAPE '\')`)
 		args = append(args, pat, pat, pat)
 	}
+	if album := strings.TrimSpace(filter.Album); album != "" {
+		clauses = append(clauses, "LOWER(t.album) = LOWER(?)")
+		args = append(args, album)
+	}
+	if artist := strings.TrimSpace(filter.Artist); artist != "" {
+		clauses = append(clauses, "LOWER(t.artist) = LOWER(?)")
+		args = append(args, artist)
+	}
 	query := `SELECT
 		t.track_key, t.source_id, t.item_id, t.title, t.artist, t.album, t.album_artist,
 		t.duration_ms, t.cover_ref, t.replay_gain_db, t.extra_json, t.available, t.updated_at

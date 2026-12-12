@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -71,6 +72,7 @@ type pluginHost struct {
 	ctrl       *app.Controller
 	audHost    *audioHost
 	pluginsDir string
+	dataDir    string
 	mgr        *plugin.Manager
 	lyrics     *lyrics.Coordinator
 
@@ -93,6 +95,7 @@ func newPluginHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, audH
 		ctrl:        ctrl,
 		audHost:     audHost,
 		pluginsDir:  paths.PluginsDir,
+		dataDir:     paths.DataDir,
 		authCancels: map[string]context.CancelFunc{},
 	}
 	h.mgr = plugin.NewManager(plugin.ManagerOptions{
@@ -137,6 +140,17 @@ func newPluginHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, audH
 func (h *pluginHost) Start() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		seedErr := error(nil)
+		if root := bundledPluginsRoot(); root != "" {
+			installed, err := seedBundledPlugins(ctx, root, h.pluginsDir, filepath.Join(h.dataDir, bundledPluginsStateFile), h.mgr.Install)
+			for _, id := range installed {
+				// Persist enablement so later launches load the preinstalled
+				// sources without depending on the in-memory manager state.
+				h.ctrl.SetPluginEnabledSetting(id, true)
+			}
+			seedErr = err
+			logSeedErr(seedErr)
+		}
 		err := h.mgr.ReloadAll(ctx)
 		list := h.mgr.List()
 		cancel()
@@ -145,8 +159,11 @@ func (h *pluginHost) Start() {
 				return
 			}
 			h.ctrl.SetPlugins(list)
-			if err != nil {
+			switch {
+			case err != nil:
 				h.ctrl.SetNotice("加载插件目录失败：" + err.Error())
+			case seedErr != nil:
+				h.ctrl.SetNotice("部分预装插件未能安装：" + truncateNotice(seedErr.Error(), 160))
 			}
 			h.ensureDefaultDiscover()
 			h.notifyPluginsChanged()
@@ -229,6 +246,8 @@ func (h *pluginHost) HandleAction(action domain.Action) {
 		if action.Collection != nil {
 			h.loadCollection(*action.Collection)
 		}
+	case domain.ActionCloseCollection:
+		h.colGate.cancelCurrent()
 	case domain.ActionRunSearch:
 		kind := action.CatalogKind
 		if !kind.Valid() {
@@ -343,7 +362,7 @@ func (h *pluginHost) pickImport(directory bool) {
 				return
 			}
 			if perr != nil {
-				h.ctrl.SetNotice("插件校验未通过：" + perr.Error())
+				h.ctrl.SetNotice("插件文件检查未通过：" + perr.Error())
 				return
 			}
 			cleanupPreviewTemp(h.ctrl.SetImportPreview(&preview))
@@ -629,14 +648,14 @@ func (h *pluginHost) saveConfig(pluginID string, publicVals, secretVals map[stri
 			for _, p := range list {
 				if p.Manifest.ID == pluginID {
 					if suggested := domain.SuggestPluginHosts(p.Manifest, p.Settings, p.LocalHosts); len(suggested) > 0 {
-						h.ctrl.SetNotice(fmt.Sprintf("已保存插件配置；检测到未授权主机 %s，请在下方点击「一键授权」放行。", strings.Join(suggested, "、")))
+						h.ctrl.SetNotice(fmt.Sprintf("已保存插件配置；检测到未授权地址 %s，请在下方点击「一键授权」放行。", strings.Join(suggested, "、")))
 						h.refreshDiscoverIfRelevant(pluginID)
 						return
 					}
 					break
 				}
 			}
-			h.ctrl.SetNotice("已保存插件配置（敏感字段已隔离存入系统密钥环）")
+			h.ctrl.SetNotice("已保存插件配置（敏感信息已安全保存）")
 			h.refreshDiscoverIfRelevant(pluginID)
 		})
 	}()
@@ -652,10 +671,10 @@ func (h *pluginHost) clearSecret(pluginID, key string) {
 			}
 			h.ctrl.SetPlugins(list)
 			if err != nil {
-				h.ctrl.SetNotice("清除密钥环凭据失败：" + err.Error())
+				h.ctrl.SetNotice("清除保存的登录信息失败：" + err.Error())
 				return
 			}
-			h.ctrl.SetNotice("已从系统密钥环清除凭据 " + key)
+			h.ctrl.SetNotice("已清除保存的登录信息 " + key)
 		})
 	}()
 }
@@ -731,12 +750,12 @@ func (h *pluginHost) grantPluginProcess(pluginID, target string) {
 		}
 		h.mgr.SetProcessGrants(pluginID, cur)
 		h.ctrl.SetPluginProcessGrants(pluginID, cur)
-		h.ctrl.SetNotice(fmt.Sprintf("已授权插件 %s 运行白名单外部程序：%s", pluginID, strings.Join(cur, "、")))
+		h.ctrl.SetNotice(fmt.Sprintf("已授权插件运行以下程序：%s", strings.Join(cur, "、")))
 		return
 	}
 	trimmed := strings.TrimSpace(target)
 	if !slices.Contains(targets, trimmed) {
-		h.ctrl.SetNotice("目标程序不在该插件的 manifest 声明白名单中：" + trimmed)
+		h.ctrl.SetNotice("目标程序不在该插件声明的程序列表中：" + trimmed)
 		return
 	}
 	if !slices.Contains(cur, trimmed) {
@@ -744,7 +763,7 @@ func (h *pluginHost) grantPluginProcess(pluginID, target string) {
 	}
 	h.mgr.SetProcessGrants(pluginID, cur)
 	h.ctrl.SetPluginProcessGrants(pluginID, cur)
-	h.ctrl.SetNotice(fmt.Sprintf("已授权插件 %s 运行外部程序 %s", pluginID, trimmed))
+	h.ctrl.SetNotice(fmt.Sprintf("已授权插件运行外部程序 %s", trimmed))
 }
 
 func (h *pluginHost) revokePluginProcess(pluginID, target string) {
@@ -763,9 +782,9 @@ func (h *pluginHost) revokePluginProcess(pluginID, target string) {
 	h.mgr.SetProcessGrants(pluginID, next)
 	h.ctrl.SetPluginProcessGrants(pluginID, next)
 	if len(next) == 0 {
-		h.ctrl.SetNotice("已撤销插件 " + pluginID + " 的全部外部程序权限")
+		h.ctrl.SetNotice("已撤销该插件的全部外部程序权限")
 	} else {
-		h.ctrl.SetNotice("已撤销插件 " + pluginID + " 运行 " + target + " 的权限")
+		h.ctrl.SetNotice("已撤销该插件运行 " + target + " 的权限")
 	}
 }
 
@@ -1010,11 +1029,13 @@ func (h *pluginHost) loadCollection(col domain.CatalogCollection) {
 		return
 	}
 	gen, ctx, cancel := h.colGate.next(context.Background(), 15*time.Second)
+	colCopy := col
 	cur := h.ctrl.Snapshot().Discover
-	cur.Busy = true
-	cur.Error = ""
+	cur.Collection = nil
+	cur.CollectionReq = &colCopy
+	cur.CollectionBusy = true
+	cur.CollectionError = ""
 	h.ctrl.SetDiscover(cur)
-	h.ctrl.Dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavDiscover})
 
 	go func() {
 		defer cancel()
@@ -1024,17 +1045,25 @@ func (h *pluginHost) loadCollection(col domain.CatalogCollection) {
 				return
 			}
 			next := h.ctrl.Snapshot().Discover
-			next.Busy = false
+			if next.CollectionReq == nil || next.CollectionReq.SourceID != col.SourceID || next.CollectionReq.ID != col.ID {
+				return
+			}
+			next.CollectionBusy = false
 			if err != nil {
-				next.Error = err.Error()
+				next.CollectionError = err.Error()
 			} else {
 				if page.Collection.Title == "" {
 					page.Collection = col
 				}
 				next.Collection = &page
+				next.CollectionReq = nil
+				next.CollectionError = ""
 			}
 			h.ctrl.SetDiscover(next)
 			if err == nil && next.Collection != nil {
+				// The overlay covers the section page; keep its artwork from being
+				// evicted by the remaining prefetches of the page underneath.
+				h.audHost.pinCollectionPage(next.Collection.Collection, next.Collection.Tracks)
 				h.prefetchPageCovers(col.SourceID, []domain.CatalogCollection{next.Collection.Collection}, next.Collection.Tracks)
 			}
 		})
@@ -1256,7 +1285,7 @@ func (h *pluginHost) prefetchPageCovers(defaultSourceID string, cols []domain.Ca
 func openSafeExternalURL(raw string, onErr func(string)) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		onErr("已拒绝打开非 HTTP/HTTPS 外部链接")
+		onErr("已拒绝打开不支持的外部链接")
 		return
 	}
 	go func() {

@@ -226,6 +226,38 @@ var migrations = []migration{
 				ON playlist_items(playlist_id, track_key)`,
 		},
 	},
+	{
+		version: 5,
+		name:    "track_downloads",
+		statements: []string{
+			// Download state is machine-specific and must survive source removal or
+			// plugin uninstall, so it is keyed only by track_key without foreign keys.
+			`CREATE TABLE IF NOT EXISTS track_downloads (
+				track_key        TEXT PRIMARY KEY,
+				source_id        TEXT NOT NULL DEFAULT '',
+				item_id          TEXT NOT NULL DEFAULT '',
+				title            TEXT NOT NULL DEFAULT '',
+				artist           TEXT NOT NULL DEFAULT '',
+				album            TEXT NOT NULL DEFAULT '',
+				duration_ms      INTEGER NOT NULL DEFAULT 0,
+				quality          TEXT NOT NULL DEFAULT '',
+				actual_quality   TEXT NOT NULL DEFAULT '',
+				format           TEXT NOT NULL DEFAULT '',
+				bitrate          INTEGER NOT NULL DEFAULT 0,
+				file_path        TEXT NOT NULL DEFAULT '',
+				file_size        INTEGER NOT NULL DEFAULT 0,
+				downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+				total_bytes      INTEGER NOT NULL DEFAULT 0,
+				status           TEXT NOT NULL DEFAULT 'completed'
+					CHECK (status IN ('queued','downloading','completed','failed')),
+				error            TEXT NOT NULL DEFAULT '',
+				created_at       INTEGER NOT NULL DEFAULT 0,
+				updated_at       INTEGER NOT NULL DEFAULT 0
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_track_downloads_status
+				ON track_downloads(status, updated_at DESC)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

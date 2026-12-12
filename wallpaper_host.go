@@ -35,10 +35,10 @@ type wallpaperHost struct {
 	ctrl  *app.Controller
 	paths store.Paths
 
-	activeID          string
-	activeLoadID      string
-	activeLoadGen     uint64
-	activeKind        domain.WallpaperKind
+	activeID             string
+	activeLoadID         string
+	activeLoadGen        uint64
+	activeKind           domain.WallpaperKind
 	activeBitmap         *mygoui.Bitmap
 	activeBitmapShown    bool
 	activeBitmapReleased bool
@@ -46,10 +46,10 @@ type wallpaperHost struct {
 	activeVideoErred     bool
 	retired              []*retiredVideo
 
-	thumbs        map[string]*mygoui.Bitmap
-	thumbShown    map[string]bool
-	thumbReleased map[string]bool
-	thumbInFlight map[string]bool
+	thumbs          map[string]*mygoui.Bitmap
+	thumbShown      map[string]bool
+	thumbReleased   map[string]bool
+	thumbInFlight   map[string]bool
 	windowHidden    bool
 	closed          bool
 	cancelActiveCtx context.CancelFunc
@@ -228,7 +228,7 @@ func (h *wallpaperHost) startLoad(item domain.WallpaperItem, reducedMotion bool)
 			}
 			h.activeLoadID = ""
 			if err != nil {
-				h.ctrl.SetNotice("解码壁纸失败：" + err.Error())
+				h.ctrl.SetNotice("加载壁纸失败：" + err.Error())
 				return
 			}
 			if dec != nil {

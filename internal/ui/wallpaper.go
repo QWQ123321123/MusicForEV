@@ -301,7 +301,7 @@ func (s *Shell) renderWallpaperSettingsCard(c *mygoui.Context, tok theme.Tokens,
 			})
 		})
 
-		s.renderSettingRow(c, tok, pal, "row-wp-blur", "高斯模糊", "从清晰原图平滑过渡到雾感宣纸质感（0–32 px，边缘已自动外扩裁切）。", func() {
+		s.renderSettingRow(c, tok, pal, "row-wp-blur", "高斯模糊", "让壁纸呈现柔和的宣纸质感（0–32 px）。", func() {
 			mygoui.Row(c.Key("wp-blur-control")).Width(228).Gap(12).AlignItems(mygoui.Center).Children(func() {
 				mygoui.Slider(c.Key("slider-wp-blur"), &s.blurVal, domain.MinWallpaperBlur, domain.MaxWallpaperBlur).
 					Step(1).
@@ -388,7 +388,7 @@ func (s *Shell) renderWallpaperSettingsCard(c *mygoui.Context, tok theme.Tokens,
 			})
 		})
 
-		s.renderSettingRow(c, tok, pal, "row-wp-overlay", "同步用于正在播放浮层", "默认关闭以保留播放浮层的独立纸感与未来流体背景。", func() {
+		s.renderSettingRow(c, tok, pal, "row-wp-overlay", "同步用于正在播放浮层", "默认关闭，保持播放浮层的独立纸感。", func() {
 			label := "仅主界面"
 			if wp.ApplyToNowPlaying {
 				label = "已同步浮层"

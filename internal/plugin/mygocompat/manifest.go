@@ -68,17 +68,17 @@ func ConvertManifest(raw []byte, exports []string) (ManifestResult, error) {
 	var up upstreamManifest
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if err := dec.Decode(&up); err != nil {
-		return ManifestResult{}, fmt.Errorf("解析 MyGo Music plugin.json 失败：%w", err)
+		return ManifestResult{}, errors.New("插件清单无法解析")
 	}
 	if up.SchemaVersion != 0 {
-		return ManifestResult{}, fmt.Errorf("不支持的 MyGo Music schemaVersion=%d", up.SchemaVersion)
+		return ManifestResult{}, errors.New("插件清单版本不受支持")
 	}
 	playback := strings.ToLower(strings.TrimSpace(up.Playback))
 	if playback == "" {
 		playback = "stream"
 	}
 	if playback != "stream" && playback != "remote" {
-		return ManifestResult{}, fmt.Errorf("不支持的 MyGo Music playback 模式 %q", up.Playback)
+		return ManifestResult{}, errors.New("插件声明了不支持的播放方式")
 	}
 
 	mainEntry := strings.TrimSpace(up.Main)
@@ -108,12 +108,12 @@ func ConvertManifest(raw []byte, exports []string) (ManifestResult, error) {
 	}
 	var warnings []string
 	if playback == "remote" {
-		warnings = append(warnings, "该插件使用 playback=remote 播放模式；发现、搜索、歌词与认证已接入，远程播放由插件自身进程/外部端协同处理。")
+		warnings = append(warnings, "该插件采用远程播放方式，播放由插件配合外部程序完成。")
 	}
 	if rawPresent(up.Permissions.Process) {
 		var procs []string
 		if err := json.Unmarshal(up.Permissions.Process, &procs); err != nil {
-			return ManifestResult{}, fmt.Errorf("解析 MyGo Music permissions.process 失败（需要可执行程序名数组）：%w", err)
+			return ManifestResult{}, errors.New("插件的程序权限格式无效（应为程序名列表）")
 		}
 		for _, p := range procs {
 			t := strings.TrimSpace(p)
@@ -121,12 +121,12 @@ func ConvertManifest(raw []byte, exports []string) (ManifestResult, error) {
 				continue
 			}
 			if isBlockedShellName(t) {
-				return ManifestResult{}, fmt.Errorf("MyGo Music 插件声明了受禁止的 Shell 进程权限 %q，拒绝导入", t)
+				return ManifestResult{}, fmt.Errorf("插件声明了不允许使用的外部程序 %q，无法导入", t)
 			}
 			m.Permissions.Process = append(m.Permissions.Process, t)
 		}
 		if len(m.Permissions.Process) > 0 {
-			warnings = append(warnings, "该插件声明了外部程序调用权限（"+strings.Join(m.Permissions.Process, "、")+"）；安装后默认禁止执行，可在预览确认时一键授权或在插件详情中逐项放行。")
+			warnings = append(warnings, "该插件需要调用外部程序（"+strings.Join(m.Permissions.Process, "、")+"）；安装后默认关闭，需要你确认后才会启用。")
 		}
 	}
 	reqHeadersRaw := up.RequestHeaders
@@ -203,7 +203,7 @@ func ConvertManifest(raw []byte, exports []string) (ManifestResult, error) {
 		}
 	}
 	if len(m.Capabilities) == 0 {
-		return ManifestResult{}, errors.New("插件未导出任何可识别的 MyGo Music 能力（home/browse/search/stream/lyrics/signIn）")
+		return ManifestResult{}, errors.New("插件没有导出任何可识别的功能")
 	}
 	for _, field := range up.Settings {
 		desc := strings.TrimSpace(field.Help)
@@ -245,7 +245,7 @@ func ConvertManifest(raw []byte, exports []string) (ManifestResult, error) {
 		m.Settings = append(m.Settings, f)
 	}
 	if len(warnings) == 0 {
-		warnings = append(warnings, "该插件以 MyGo Music 兼容模式运行。")
+		warnings = append(warnings, "该插件将以兼容模式运行。")
 	}
 	return ManifestResult{Manifest: m, Warnings: warnings}, nil
 }
@@ -327,14 +327,14 @@ func parseUpstreamHeaderRules(raw json.RawMessage, networkHosts []string) ([]dom
 	if strings.HasPrefix(trimmed, "[") {
 		var rules []domain.PluginHeaderRule
 		if err := json.Unmarshal(raw, &rules); err != nil {
-			return nil, fmt.Errorf("解析 MyGo Music requestHeaders 规则数组失败：%w", err)
+			return nil, errors.New("插件的网络请求规则格式无效")
 		}
 		return rules, nil
 	}
 	if strings.HasPrefix(trimmed, "{") {
 		var hdrs map[string]string
 		if err := json.Unmarshal(raw, &hdrs); err != nil {
-			return nil, fmt.Errorf("解析 MyGo Music requestHeaders 映射失败：%w", err)
+			return nil, errors.New("插件的网络请求规则格式无效")
 		}
 		if len(hdrs) == 0 {
 			return nil, nil

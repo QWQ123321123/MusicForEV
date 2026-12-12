@@ -1,6 +1,9 @@
 /build/
 /.mygo/
 /.mimosa/
+/.zcode/
+# Locally staged third-party plugin code: shipped by release packaging, never committed.
+/resources/plugins/
 mygo_windows_*.syso
 *.exe
 *.test

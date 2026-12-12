@@ -110,7 +110,7 @@ func transformJS(filename, source string, allowEmptyExports bool) (TransformResu
 	}
 	hasESMExports := len(bindings) > 0 || defaultExport || len(reExports) > 0
 	if hasCJS && hasESMExports {
-		return TransformResult{}, errors.New("MyGo Music 兼容模式不接受 CommonJS 与 ESM export 混写")
+		return TransformResult{}, errors.New("插件不能同时使用两种模块写法")
 	}
 	if !hasESMExports {
 		if hasCJS {
@@ -123,7 +123,7 @@ func transformJS(filename, source string, allowEmptyExports bool) (TransformResu
 		if allowEmptyExports {
 			return TransformResult{Source: s.src, Imports: imports}, nil
 		}
-		return TransformResult{}, errors.New("未找到受支持的 MyGo Music ESM 或 CommonJS 导出")
+		return TransformResult{}, errors.New("未找到插件的入口函数")
 	}
 	var out strings.Builder
 	out.Grow(len(s.src) + 48*len(bindings) + 64)

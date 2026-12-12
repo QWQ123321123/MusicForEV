@@ -296,9 +296,13 @@ func (s *Shell) renderCollectionTrackRows(c *mygoui.Context, tok theme.Tokens, p
 				Padding(0, 14, 0, 16).
 				Gap(10).
 				AlignItems(mygoui.Center)
+			hovered := row.Hovered()
+			if hovered {
+				s.noteTrackHover(tr)
+			}
 			if isCurrent {
 				row.Background(toColor(pal.accentSoft))
-			} else if row.Hovered() {
+			} else if hovered {
 				row.Background(toColor(pal.surfaceHover))
 			}
 			row.Children(func() {

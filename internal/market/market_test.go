@@ -244,7 +244,7 @@ func TestIndexFetchETagVerifySignatureDigestAndPermissions(t *testing.T) {
 		Permissions: domain.PluginPermissions{Network: []string{"api.example.org"}}, // hides extra.example.org & secrets
 		Download:    domain.MarketDownload{URL: srv.URL + "/pkg.zip", SHA256: v2Sum, Size: int64(len(v2Zip))},
 	}
-	if _, err := svc.PrepareInstall(ctx, underDeclared); err == nil || !strings.Contains(err.Error(), "超出市场索引声明") {
+	if _, err := svc.PrepareInstall(ctx, underDeclared); err == nil || !strings.Contains(err.Error(), "超出市场说明") {
 		t.Fatalf("expected under-declared permission error, got %v", err)
 	}
 

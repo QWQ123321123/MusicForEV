@@ -253,3 +253,67 @@ func TestControllerPlaybackLibraryAndCacheActions(t *testing.T) {
 		t.Fatalf("expected 5 forwarded playback actions, got %d (%+v)", len(forwarded), forwarded)
 	}
 }
+
+func TestPatchLibraryTrackCoverUpdatesBothSnapshots(t *testing.T) {
+	ctrl := New(Options{Settings: domain.DefaultSettings()})
+	defer ctrl.Close()
+	ctrl.SetLibraryTracks([]domain.Track{
+		{Key: "local:a", Title: "A"},
+		{Key: "local:b", Title: "B"},
+	})
+	ctrl.SetLibraryAllTracks([]domain.Track{
+		{Key: "local:a", Title: "A"},
+		{Key: "local:b", Title: "B"},
+	})
+
+	ctrl.PatchLibraryTrackCover("local:a", "resolved.jpg")
+
+	snap := ctrl.Snapshot()
+	for _, tracks := range [][]domain.Track{snap.LibraryTracks, snap.LibraryAllTracks} {
+		if len(tracks) != 2 {
+			t.Fatalf("unexpected track count: %+v", tracks)
+		}
+		if tracks[0].CoverRef != "resolved.jpg" || tracks[1].CoverRef != "" {
+			t.Fatalf("cover patch hit wrong rows: %+v", tracks)
+		}
+	}
+}
+
+func TestControllerSectionShownHookFiresWhenPageBecomesVisible(t *testing.T) {
+	ctrl := New(Options{Settings: domain.DefaultSettings()})
+	defer ctrl.Close()
+	var shown []domain.NavSection
+	ctrl.SetHooks(Hooks{OnSectionShown: func(section domain.NavSection) {
+		shown = append(shown, section)
+	}})
+
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavLibrary})
+	if len(shown) != 1 || shown[0] != domain.NavLibrary {
+		t.Fatalf("first navigation should re-warm the library, got %v", shown)
+	}
+
+	// Clicking the already-active section must not queue another prefetch pass.
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavLibrary})
+	if len(shown) != 1 {
+		t.Fatalf("same-section navigation should not re-warm, got %v", shown)
+	}
+
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavDiscover})
+	if len(shown) != 2 || shown[1] != domain.NavDiscover {
+		t.Fatalf("section change should re-warm the destination, got %v", shown)
+	}
+
+	// Closing a collection overlay shows the section underneath again.
+	ctrl.SetDiscover(domain.DiscoverState{Collection: &domain.CollectionPage{}})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionCloseCollection})
+	if len(shown) != 3 || shown[2] != domain.NavDiscover {
+		t.Fatalf("closing a collection should re-warm the visible section, got %v", shown)
+	}
+
+	// Navigating to the same section while the overlay is open also reveals it.
+	ctrl.SetDiscover(domain.DiscoverState{Collection: &domain.CollectionPage{}})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavDiscover})
+	if len(shown) != 4 || shown[3] != domain.NavDiscover {
+		t.Fatalf("navigation closing the overlay should re-warm, got %v", shown)
+	}
+}

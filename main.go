@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -48,10 +49,19 @@ func resolveAppPaths() (store.Paths, error) {
 		return store.Paths{}, err
 	}
 	exePath, _ := mygo.App.Path(mygo.PathExe)
+	downloadRoot, dlErr := mygo.App.Path(mygo.PathMusic)
+	if dlErr != nil || strings.TrimSpace(downloadRoot) == "" {
+		downloadRoot, _ = mygo.App.Path(mygo.PathDownloads)
+	}
+	defaultDownloadDir := ""
+	if strings.TrimSpace(downloadRoot) != "" {
+		defaultDownloadDir = filepath.Join(downloadRoot, domain.AppName)
+	}
 	return store.ResolvePaths(store.PathOptions{
-		UserDataDir:    userData,
-		SystemCacheDir: sysCache,
-		ExecutablePath: exePath,
+		UserDataDir:        userData,
+		SystemCacheDir:     sysCache,
+		ExecutablePath:     exePath,
+		DefaultDownloadDir: defaultDownloadDir,
 	})
 }
 
@@ -62,6 +72,7 @@ func main() {
 		wpHost      *wallpaperHost
 		audHost     *audioHost
 		plgHost     *pluginHost
+		dlHost      *downloadHost
 		mktHost     *marketHost
 		libHost     *libraryHost
 		thmHost     *themeHost
@@ -107,6 +118,9 @@ func main() {
 		}
 		if audHost != nil {
 			audHost.Close()
+		}
+		if dlHost != nil {
+			dlHost.Close()
 		}
 		if libHost != nil {
 			libHost.Close()
@@ -156,6 +170,16 @@ func main() {
 			log.Printf("ensure custom cache dir: %v", err)
 			paths = paths.WithCacheDir("")
 			warnings = append(warnings, "自定义缓存目录不可用，已回退默认缓存路径")
+		}
+		paths = paths.WithDownloadDir(settings.DownloadDir)
+		if err := paths.EnsureDirs(); err != nil {
+			log.Printf("ensure custom download dir: %v", err)
+			paths = paths.WithDownloadDir("")
+			settings.DownloadDir = ""
+			warnings = append(warnings, "自定义下载目录不可用，已回退默认下载路径")
+			if fallbackErr := paths.EnsureDirs(); fallbackErr != nil {
+				log.Printf("ensure default download dir: %v", fallbackErr)
+			}
 		}
 		wallpapers, wpErr := st.ListWallpapers(initCtx, paths)
 		if wpErr != nil {
@@ -231,6 +255,13 @@ func main() {
 		plgHost = newPluginHost(win, st, ctrl, audHost, cacheMgr, paths, settings)
 		audHost.remoteCoverFetcher = plgHost.mgr.FetchCover
 		audHost.coverProviders = plgHost.mgr.SearchProviders
+		dlHost = newDownloadHost(win, st, ctrl, audHost.registry, paths)
+		audHost.SetDownloadResolver(dlHost.LocalFile)
+		loadCtx, loadCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := dlHost.Load(loadCtx); err != nil {
+			log.Printf("load downloads: %v", err)
+		}
+		loadCancel()
 		demoFS, demoErr := fs.Sub(embeddedExamplePlugins, "plugins-example")
 		if demoErr != nil {
 			log.Printf("load embedded demo catalog fs: %v", demoErr)
@@ -299,6 +330,9 @@ func main() {
 			OnClearAudioCache: func() {
 				audHost.ClearAudioCache()
 			},
+			OnDownloadAction: func(action domain.Action) {
+				dlHost.HandleAction(action)
+			},
 			OnPluginAction: func(action domain.Action) {
 				plgHost.HandleAction(action)
 			},
@@ -307,6 +341,9 @@ func main() {
 			},
 			OnLibraryAction: func(action domain.Action) {
 				libHost.HandleAction(action)
+			},
+			OnSectionShown: func(section domain.NavSection) {
+				audHost.warmSectionCovers(section)
 			},
 			OnFullscreenChanged: func(full bool) {
 				win.SetFullScreen(full)

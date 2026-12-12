@@ -51,7 +51,7 @@ func (r GitHubRepoRef) FullName() string {
 func ParseGitHubRepoRef(raw string) (GitHubRepoRef, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return GitHubRepoRef{}, errors.New("请输入 GitHub 仓库地址（owner/repo）、仓库 URL 或协议链接")
+		return GitHubRepoRef{}, errors.New("请输入插件仓库地址或安装链接")
 	}
 
 	var slug, ref string
@@ -60,17 +60,17 @@ func ParseGitHubRepoRef(raw string) (GitHubRepoRef, error) {
 	case strings.HasPrefix(lower, "mygo-music://"), strings.HasPrefix(lower, "musicforev://"):
 		u, err := url.Parse(trimmed)
 		if err != nil {
-			return GitHubRepoRef{}, fmt.Errorf("无法解析插件协议链接：%w", err)
+			return GitHubRepoRef{}, errors.New("无法识别该安装链接")
 		}
 		action := strings.ToLower(strings.Trim(u.Host+u.Path, "/"))
 		if action != "install-plugin" {
-			return GitHubRepoRef{}, fmt.Errorf("不支持的插件协议动作 %q（仅支持 install-plugin）", action)
+			return GitHubRepoRef{}, errors.New("不支持该安装链接")
 		}
 		q := u.Query()
 		slug = strings.TrimSpace(q.Get("repo"))
 		ref = strings.TrimSpace(q.Get("ref"))
 		if slug == "" {
-			return GitHubRepoRef{}, errors.New("协议链接缺少 repo=owner/repo 参数")
+			return GitHubRepoRef{}, errors.New("安装链接缺少仓库信息")
 		}
 		if strings.Contains(slug, "://") {
 			return ParseGitHubRepoRef(slug)
@@ -78,15 +78,15 @@ func ParseGitHubRepoRef(raw string) (GitHubRepoRef, error) {
 	case strings.HasPrefix(lower, "https://"), strings.HasPrefix(lower, "http://"):
 		u, err := url.Parse(trimmed)
 		if err != nil {
-			return GitHubRepoRef{}, fmt.Errorf("无法解析 GitHub URL：%w", err)
+			return GitHubRepoRef{}, errors.New("无法识别该链接")
 		}
 		host := strings.ToLower(strings.TrimPrefix(u.Hostname(), "www."))
 		if host != "github.com" {
-			return GitHubRepoRef{}, fmt.Errorf("仅支持 GitHub 仓库地址（github.com），收到 %q", u.Hostname())
+			return GitHubRepoRef{}, errors.New("目前仅支持 GitHub 上的插件仓库")
 		}
 		parts := splitNonEmptyPath(u.Path)
 		if len(parts) < 2 {
-			return GitHubRepoRef{}, errors.New("GitHub 仓库链接缺少 owner/repo 路径")
+			return GitHubRepoRef{}, errors.New("仓库链接缺少 owner/repo 路径")
 		}
 		slug = parts[0] + "/" + strings.TrimSuffix(parts[1], ".git")
 		if len(parts) >= 4 && parts[2] == "tree" {
@@ -110,11 +110,11 @@ func ParseGitHubRepoRef(raw string) (GitHubRepoRef, error) {
 	owner := strings.TrimSpace(parts[0])
 	repo := strings.TrimSuffix(strings.TrimSpace(parts[1]), ".git")
 	if !githubOwnerRe.MatchString(owner) || !githubRepoRe.MatchString(repo) || repo == "." || repo == ".." {
-		return GitHubRepoRef{}, fmt.Errorf("GitHub 仓库名 %q 包含非法字符", slug)
+		return GitHubRepoRef{}, fmt.Errorf("仓库名 %q 包含不支持的字符", slug)
 	}
 	if ref != "" {
 		if strings.Contains(ref, "..") || !githubRefRe.MatchString(ref) {
-			return GitHubRepoRef{}, fmt.Errorf("分支或标签名 %q 非法", ref)
+			return GitHubRepoRef{}, fmt.Errorf("分支或标签名 %q 无效", ref)
 		}
 	}
 	return GitHubRepoRef{Owner: owner, Repo: repo, Ref: ref}, nil
@@ -154,20 +154,20 @@ func (s *Service) SearchCommunityRepos(ctx context.Context, query string) ([]dom
 
 	resp, err := s.indexClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("拉取 GitHub 社区插件失败：%w", err)
+		return nil, errors.New("获取社区插件失败")
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
-		return nil, errors.New("GitHub 公共 API 触发速率限制，请稍后再试或直接粘贴 owner/repo 仓库地址安装")
+		return nil, errors.New("获取社区插件过于频繁，请稍后再试，或直接粘贴仓库地址安装")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("GitHub 社区查询返回 HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("获取社区插件失败（错误码 %d）", resp.StatusCode)
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
 	if err != nil {
-		return nil, fmt.Errorf("读取 GitHub 社区响应失败：%w", err)
+		return nil, errors.New("读取社区插件数据失败")
 	}
 
 	var payload struct {
@@ -189,7 +189,7 @@ func (s *Service) SearchCommunityRepos(ctx context.Context, query string) ([]dom
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, fmt.Errorf("解析 GitHub 社区响应失败：%w", err)
+		return nil, errors.New("社区插件数据无法识别")
 	}
 
 	out := make([]domain.CommunityPluginRepo, 0, len(payload.Items))
@@ -268,24 +268,24 @@ func (s *Service) PrepareGitHubInstall(ctx context.Context, rawRef string) (doma
 
 	resp, err := s.packageClient.Do(req)
 	if err != nil {
-		return domain.PluginImportPreview{}, fmt.Errorf("下载 GitHub 插件包失败：%w", err)
+		return domain.PluginImportPreview{}, errors.New("下载插件包失败")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return domain.PluginImportPreview{}, fmt.Errorf("未找到 GitHub 仓库 %s（或该仓库为私有仓库）", ref.FullName())
+		return domain.PluginImportPreview{}, fmt.Errorf("未找到仓库 %s（或该仓库为私有仓库）", ref.FullName())
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return domain.PluginImportPreview{}, fmt.Errorf("下载 GitHub 插件包返回 HTTP %d", resp.StatusCode)
+		return domain.PluginImportPreview{}, fmt.Errorf("下载插件包失败（错误码 %d）", resp.StatusCode)
 	}
 
 	hasher := sha256.New()
 	limited := io.LimitReader(resp.Body, maxGitHubArchiveSize+1)
 	n, copyErr := io.Copy(io.MultiWriter(tmpFile, hasher), limited)
 	if copyErr != nil {
-		return domain.PluginImportPreview{}, fmt.Errorf("写入 GitHub 插件包失败：%w", copyErr)
+		return domain.PluginImportPreview{}, errors.New("保存插件包失败")
 	}
 	if n > maxGitHubArchiveSize {
-		return domain.PluginImportPreview{}, fmt.Errorf("GitHub 插件包超过 %d MiB 安全上限", maxGitHubArchiveSize/(1024*1024))
+		return domain.PluginImportPreview{}, fmt.Errorf("插件包超过 %d MiB 上限", maxGitHubArchiveSize/(1024*1024))
 	}
 	if err := tmpFile.Close(); err != nil {
 		return domain.PluginImportPreview{}, err
@@ -293,7 +293,7 @@ func (s *Service) PrepareGitHubInstall(ctx context.Context, rawRef string) (doma
 
 	preview, err := plugin.PreviewImport(tmpPath, s.pluginsDir)
 	if err != nil {
-		return domain.PluginImportPreview{}, fmt.Errorf("GitHub 仓库 %s 校验未通过：%w", ref.FullName(), err)
+		return domain.PluginImportPreview{}, fmt.Errorf("插件包校验未通过：%w", err)
 	}
 	preview.TempFile = true
 	preview.FromMarket = true

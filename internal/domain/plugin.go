@@ -228,14 +228,14 @@ func (a PluginAuthSession) Clone() PluginAuthSession {
 // PluginInfo summarizes an installed plugin for display and dynamic configuration in internal/ui.
 // Sensitive secret values are intentionally never copied into PluginInfo; only SecretSet presence flags are exposed.
 type PluginInfo struct {
-	Manifest   PluginManifest
-	Enabled    bool
-	Loaded     bool
-	Dir        string
-	LastError  string
-	Settings   map[string]string
-	SecretSet  map[string]bool
-	Auth       PluginAuthSession
+	Manifest         PluginManifest
+	Enabled          bool
+	Loaded           bool
+	Dir              string
+	LastError        string
+	Settings         map[string]string
+	SecretSet        map[string]bool
+	Auth             PluginAuthSession
 	GainDB           float64
 	LocalHosts       []string
 	ProcessTargets   []string
@@ -536,6 +536,11 @@ type DiscoverState struct {
 	Error      string
 	Page       BrowsePage
 	Collection *CollectionPage
+	// CollectionReq tracks an in-flight or failed collection request so the
+	// detail page can render outside the Discover section and retry failures.
+	CollectionReq   *CatalogCollection
+	CollectionBusy  bool
+	CollectionError string
 }
 
 // Clone detaches nested page and active collection pointers.
@@ -543,6 +548,10 @@ func (d DiscoverState) Clone() DiscoverState {
 	out := d
 	out.Page = d.Page.Clone()
 	out.Collection = d.Collection.Clone()
+	if d.CollectionReq != nil {
+		req := *d.CollectionReq
+		out.CollectionReq = &req
+	}
 	return out
 }
 

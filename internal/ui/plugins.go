@@ -127,12 +127,12 @@ func (s *Shell) renderPluginsPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 		if len(snap.Plugins) == 0 {
 			card := s.newSurfaceCard(c.Key("plugins-empty-card"), tok, pal, mp)
 			card.Children(func() {
-				mygoui.Text(c, "PLUGINS · V1 SANDBOX").FontSize(tok.Metrics.FontXS).FontWeight(600).TextColor(toColor(pal.accent))
-				mygoui.Text(c, "尚未安装第三方音源或歌词插件。点击上方“导入文件夹”或“导入 ZIP”，或直接将 .zip 压缩包 / 插件文件夹拖入窗口，安装前会自动校验 plugin.json（含 MyGo Music 兼容转换）并展示权限清单。仓库内附带零抓取的 Mock Catalog 与 Subsonic / Navidrome 插件，可在“插件市场”内置示例源中直接安装体验。").
+				mygoui.Text(c, "PLUGINS").FontSize(tok.Metrics.FontXS).FontWeight(600).TextColor(toColor(pal.accent))
+				mygoui.Text(c, "尚未安装音源或歌词插件。可以导入插件文件夹或 ZIP 压缩包，安装前会显示插件需要的权限。也可以在“插件市场”浏览社区插件。").
 					FontSize(tok.Metrics.FontBody).
 					TextColor(toColor(pal.textSecondary)).
 					LineHeight(1.7)
-				mygoui.Text(c, "安全边界：每个插件运行在独立 goja JS 沙盒中并受超时中断保护；外部子进程默认永久关闭；网络请求强制命中白名单并拦截内网 SSRF；敏感凭据仅存系统密钥环。").
+				mygoui.Text(c, "插件在受限环境中运行，安装前会显示它需要的权限。").
 					FontSize(tok.Metrics.FontXS).
 					TextColor(toColor(pal.textMuted)).
 					LineHeight(1.6)
@@ -201,9 +201,6 @@ func (s *Shell) renderPluginsPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 						if upd, hasUpd := findMarketUpdate(snap, pid); hasUpd {
 							metaText += " · 可更新 v" + upd.Version
 						}
-						if p.Manifest.Runtime == domain.PluginRuntimeMyGoMusic {
-							metaText += " · MyGo 兼容"
-						}
 						mygoui.Text(c, metaText).FontSize(tok.Metrics.FontXS).TextColor(toColor(statusCol))
 					})
 				}
@@ -237,7 +234,7 @@ func (s *Shell) renderImportPreviewCard(c *mygoui.Context, tok theme.Tokens, pal
 				FontSize(tok.Metrics.FontXS).
 				TextColor(toColor(pal.textMuted))
 		})
-		mygoui.Textf(c, "%s（%s · v%s）", mf.Name, mf.ID, mf.Version).
+		mygoui.Textf(c, "%s（v%s）", mf.Name, mf.Version).
 			FontSize(tok.Metrics.FontHeading).
 			FontWeight(600).
 			TextColor(toColor(pal.textPrimary))
@@ -245,40 +242,36 @@ func (s *Shell) renderImportPreviewCard(c *mygoui.Context, tok theme.Tokens, pal
 			mygoui.Text(c, mf.Description).FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary)).LineHeight(1.55)
 		}
 
-		netText := "无公网域名权限"
+		netText := "不访问网络"
 		if mf.Permissions.AllowAllPublic {
-			netText = "允许访问任意公网域名（network: *，仍默认隔离本机与局域网）"
+			netText = "可访问任意网站（本机与局域网仍需授权）"
 		} else if len(mf.Permissions.Network) > 0 {
 			netText = strings.Join(mf.Permissions.Network, "，")
 		}
-		localText := "禁止"
+		localText := "不允许"
 		if mf.Permissions.LocalNetwork {
-			localText = "已声明（仍需安装后逐一授权地址）"
+			localText = "允许（安装后需逐一授权地址）"
 		}
-		secretText := "禁止"
+		secretText := "不允许"
 		if mf.Permissions.Secrets {
-			secretText = "允许访问自身独立密钥环空间"
+			secretText = "可保存登录信息"
 		}
-		procText := "未声明（禁止）"
+		procText := "不允许"
 		if len(mf.Permissions.Process) > 0 {
-			procText = "声明白名单：" + strings.Join(mf.Permissions.Process, "，") + "（安装后默认禁用，需手动授权）"
+			procText = "可运行以下程序：" + strings.Join(mf.Permissions.Process, "，") + "（默认关闭，需要手动授权）"
 		}
-		s.renderPathRow(c, tok, pal, "prev-caps", "声明能力", joinCapabilities(mf.Capabilities))
-		if mf.Runtime == domain.PluginRuntimeMyGoMusic {
-			s.renderPathRow(c, tok, pal, "prev-runtime", "运行兼容层", "MyGo Music 兼容模式（支持受控子进程白名单、异步定时器与扫码登录）")
-		}
-		s.renderPathRow(c, tok, pal, "prev-net", "域名白名单", netText)
-		s.renderPathRow(c, tok, pal, "prev-local", "自定义主机授权", localText)
-		s.renderPathRow(c, tok, pal, "prev-secret", "机密存储", secretText)
-		s.renderPathRow(c, tok, pal, "prev-proc", "外部子进程", procText)
+		s.renderPathRow(c, tok, pal, "prev-caps", "提供的功能", joinCapabilities(mf.Capabilities))
+		s.renderPathRow(c, tok, pal, "prev-net", "可访问网站", netText)
+		s.renderPathRow(c, tok, pal, "prev-local", "本机/局域网访问", localText)
+		s.renderPathRow(c, tok, pal, "prev-secret", "登录信息", secretText)
+		s.renderPathRow(c, tok, pal, "prev-proc", "外部程序", procText)
 		if prev.FromMarket {
-			sigText := "未签名（已通过 SHA-256 与索引权限一致性校验）"
+			sigText := "未验证（安装时仍会检查文件完整性）"
 			if prev.Signed {
-				sigText = "已验证发布者（Ed25519 签名匹配）"
+				sigText = "发布者已验证"
 			}
 			s.renderPathRow(c, tok, pal, "prev-mk-src", "市场来源", prev.MarketSourceName)
-			s.renderPathRow(c, tok, pal, "prev-mk-sha", "SHA-256", shortDigest(prev.SHA256))
-			s.renderPathRow(c, tok, pal, "prev-mk-sig", "发布者签名", sigText)
+			s.renderPathRow(c, tok, pal, "prev-mk-sig", "发布者验证", sigText)
 		}
 		if len(prev.PermissionEscalations) > 0 {
 			mygoui.Column(c.Key("prev-escalations")).
@@ -310,7 +303,7 @@ func (s *Shell) renderImportPreviewCard(c *mygoui.Context, tok theme.Tokens, pal
 				Background(toColor(pal.accentSoft)).
 				Border(1, toColor(pal.accentBorder)).
 				Children(func() {
-					mygoui.Text(c, "安装后需授权网络主机").
+					mygoui.Text(c, "安装后需授权网络访问").
 						FontSize(tok.Metrics.FontXS).
 						FontWeight(600).
 						TextColor(toColor(pal.accent))
@@ -368,16 +361,14 @@ func (s *Shell) renderPluginDetailCard(c *mygoui.Context, tok theme.Tokens, pal 
 		mygoui.Row(c.Key("pd-head-" + pid)).FillWidth().Gap(10).AlignItems(mygoui.Center).Wrap().Children(func() {
 			mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
 				mygoui.Text(c, mf.Name).FontSize(tok.Metrics.FontHeading).FontWeight(600).TextColor(toColor(pal.textPrimary))
-				sub := pid
+				parts := make([]string, 0, 2)
 				if mf.Version != "" {
-					sub += " · v" + mf.Version
+					parts = append(parts, "v"+mf.Version)
 				}
 				if mf.Author != "" {
-					sub += " · " + mf.Author
+					parts = append(parts, mf.Author)
 				}
-				if mf.Runtime == domain.PluginRuntimeMyGoMusic {
-					sub += " · MyGo Music 有限兼容"
-				}
+				sub := strings.Join(parts, " · ")
 				mygoui.Text(c, sub).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 			})
 			toggleLabel := "启用"
@@ -391,7 +382,7 @@ func (s *Shell) renderPluginDetailCard(c *mygoui.Context, tok theme.Tokens, pal 
 			if hasUpdate {
 				updLabel := "更新至 v" + updEntry.Version
 				if snap.Market.DownloadingID == pid {
-					updLabel = "下载校验中…"
+					updLabel = "正在下载…"
 				}
 				downloading := snap.Market.DownloadingID != ""
 				s.renderChoiceChip(c, tok, pal, mp, "", "btn-plugin-update-"+pid, updLabel, true, func() {
@@ -416,21 +407,21 @@ func (s *Shell) renderPluginDetailCard(c *mygoui.Context, tok theme.Tokens, pal 
 		}
 
 		if len(mf.Capabilities) > 0 {
-			s.renderPathRow(c, tok, pal, "pd-caps-"+pid, "能力声明", joinCapabilities(mf.Capabilities))
+			s.renderPathRow(c, tok, pal, "pd-caps-"+pid, "提供的功能", joinCapabilities(mf.Capabilities))
 		}
-		netSummary := "仅无外网访问"
+		netSummary := "不访问网络"
 		if mf.Permissions.AllowAllPublic {
-			netSummary = "任意公网域名（network: *，本机与局域网仍需下方授权）"
+			netSummary = "可访问任意网站（本机与局域网仍需授权）"
 		} else if len(mf.Permissions.Network) > 0 {
 			netSummary = strings.Join(mf.Permissions.Network, "，")
 		}
-		s.renderPathRow(c, tok, pal, "pd-net-"+pid, "网络白名单", netSummary)
+		s.renderPathRow(c, tok, pal, "pd-net-"+pid, "可访问网站", netSummary)
 		if info.Origin != nil {
-			sigLabel := "未签名"
+			sigLabel := "未验证"
 			if info.Origin.Signed {
-				sigLabel = "已验证发布者"
+				sigLabel = "已验证"
 			}
-			origText := fmt.Sprintf("%s · %s · %s", info.Origin.SourceName, sigLabel, shortDigest(info.Origin.SHA256))
+			origText := fmt.Sprintf("%s · %s", info.Origin.SourceName, sigLabel)
 			s.renderPathRow(c, tok, pal, "pd-origin-"+pid, "安装来源", origText)
 		}
 
@@ -439,7 +430,7 @@ func (s *Shell) renderPluginDetailCard(c *mygoui.Context, tok theme.Tokens, pal 
 		mygoui.Row(c.Key("pd-gain-" + pid)).FillWidth().AlignItems(mygoui.Center).Gap(8).Children(func() {
 			mygoui.Column(c).Grow(1).Gap(2).Children(func() {
 				mygoui.Text(c, "音源响度微调").FontSize(tok.Metrics.FontSM).FontWeight(500).TextColor(toColor(pal.textPrimary))
-				mygoui.Text(c, "与曲目 ReplayGain 和单曲偏移叠加，用于平衡不同在线插件音量差异。").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+				mygoui.Text(c, "用于平衡不同在线音源的音量差异，会与单曲音量调整叠加。").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 			})
 			curGain := info.GainDB
 			s.renderChoiceChip(c, tok, pal, mp, "", "pg-dec-"+pid, "−", false, func() {
@@ -546,16 +537,16 @@ func (s *Shell) renderPluginSettingsForm(c *mygoui.Context, tok theme.Tokens, pa
 					labelText += " *"
 				}
 				if field.Type == domain.SettingSecret && info.SecretSet[fieldKey] {
-					labelText += "（密钥环已保存）"
+					labelText += "（已保存）"
 				}
 				mygoui.Text(c, labelText).FontSize(tok.Metrics.FontXS).FontWeight(500).TextColor(toColor(pal.textPrimary))
 				switch field.Type {
 				case domain.SettingSecret:
 					ph := field.Placeholder
 					if info.SecretSet[fieldKey] {
-						ph = "留空保持现有密钥环凭据不变"
+						ph = "留空则保持已保存的内容"
 					} else if ph == "" {
-						ph = "输入敏感凭据（存入系统密钥环）"
+						ph = "输入账号或密钥（会安全保存）"
 					}
 					mygoui.Row(c.Key("pf-sec-row-" + pid + "-" + fieldKey)).FillWidth().Gap(8).AlignItems(mygoui.Center).Children(func() {
 						mygoui.TextInput(c.Key("pf-sec-"+pid+"-"+fieldKey), &s.pluginDraftSecs[idx]).
@@ -565,7 +556,7 @@ func (s *Shell) renderPluginSettingsForm(c *mygoui.Context, tok theme.Tokens, pa
 							Placeholder(ph).
 							Label(field.Label)
 						if info.SecretSet[fieldKey] {
-							s.renderGhostButton(c, tok, pal, mp, "pf-sec-clr-"+pid+"-"+fieldKey, "清除凭据", "清除凭据 "+field.Label, func() {
+							s.renderGhostButton(c, tok, pal, mp, "pf-sec-clr-"+pid+"-"+fieldKey, "清除", "清除已保存的 "+field.Label, func() {
 								s.pluginDraftSecs[idx] = ""
 								s.dispatch(domain.Action{Kind: domain.ActionClearPluginSecret, PluginID: pid, StringValue: fieldKey})
 							})
@@ -652,7 +643,7 @@ func (s *Shell) renderProcessGrants(c *mygoui.Context, tok theme.Tokens, pal uiP
 
 	mygoui.Column(c.Key("pd-proc-" + pid)).FillWidth().Gap(8).Children(func() {
 		mygoui.Row(c.Key("pd-proc-head-" + pid)).FillWidth().AlignItems(mygoui.Center).Gap(8).Wrap().Children(func() {
-			mygoui.Text(c, "外部程序授权（受控子进程）").
+			mygoui.Text(c, "外部程序授权").
 				FontSize(tok.Metrics.FontSM).
 				FontWeight(600).
 				TextColor(toColor(pal.textPrimary))
@@ -680,7 +671,7 @@ func (s *Shell) renderProcessGrants(c *mygoui.Context, tok theme.Tokens, pal uiP
 				})
 			}
 		})
-		mygoui.Text(c, "仅允许通过参数数组调用 manifest 白名单内的程序（始终禁止 cmd/pwsh/sh 等系统 Shell）。默认关闭，需你明确确认后放行。").
+		mygoui.Text(c, "插件只能运行它声明的程序，不能调用系统命令行。默认关闭，需要你确认后才会启用。").
 			FontSize(tok.Metrics.FontXS).
 			TextColor(toColor(pal.textMuted)).
 			LineHeight(1.5)
@@ -698,7 +689,7 @@ func (s *Shell) renderProcessGrants(c *mygoui.Context, tok theme.Tokens, pal uiP
 				if avail {
 					statusText += " · 本机已检测到"
 				} else {
-					statusText += " · 本机 PATH 未检测到（请先安装）"
+					statusText += " · 未检测到（请先安装）"
 				}
 			}
 			mygoui.Row(c.Key(fmt.Sprintf("pd-proc-item-%s-%d", pid, idx))).
@@ -750,8 +741,8 @@ func (s *Shell) renderLocalNetworkGrants(c *mygoui.Context, tok theme.Tokens, pa
 		grantHost = nil
 	}
 	mygoui.Column(c.Key("pd-local-" + pid)).FillWidth().Gap(8).Children(func() {
-		mygoui.Text(c, "自定义主机授权（本机 / 局域网 / 自建服务器）").FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
-		mygoui.Text(c, "默认阻止访问回环地址与内网 IP；仅放行下方已显式授权的主机或 host:port。自建 Subsonic / Navidrome 等服务器也需在此逐项放行。").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+		mygoui.Text(c, "本机 / 局域网访问授权").FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
+		mygoui.Text(c, "默认不访问本机与局域网地址；只有下方已明确授权的主机才会放行。自建音乐服务器也需要在这里逐项添加。").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 		if len(suggested) > 0 {
 			mygoui.Column(c.Key("pd-local-suggest-"+pid)).
 				FillWidth().
@@ -761,7 +752,7 @@ func (s *Shell) renderLocalNetworkGrants(c *mygoui.Context, tok theme.Tokens, pa
 				Background(toColor(pal.accentSoft)).
 				Border(1, toColor(pal.accentBorder)).
 				Children(func() {
-					mygoui.Text(c, "检测到插件配置中的未授权主机，点击即可一键授权：").
+					mygoui.Text(c, "检测到插件配置中的未授权地址，点击即可一键授权：").
 						FontSize(tok.Metrics.FontXS).
 						FontWeight(500).
 						TextColor(toColor(pal.textPrimary))
@@ -796,7 +787,7 @@ func (s *Shell) renderLocalNetworkGrants(c *mygoui.Context, tok theme.Tokens, pa
 								Radius(tok.Metrics.RadiusPill).
 								Cursor(mygoui.CursorPointer).
 								Role(mygoui.RoleButton).
-								Label("撤销主机授权 " + host).
+								Label("撤销访问授权 " + host).
 								Focusable()
 							rm.OnClick(func() {
 								s.dispatch(domain.Action{Kind: domain.ActionRevokeLocalNetwork, PluginID: pid, StringValue: host})
@@ -813,9 +804,9 @@ func (s *Shell) renderLocalNetworkGrants(c *mygoui.Context, tok theme.Tokens, pa
 				Grow(1).
 				MinWidth(0).
 				Placeholder("例如 127.0.0.1:8787、192.168.1.20:4533 或 music.example.com").
-				Label("新增授权主机").
+				Label("新增授权地址").
 				OnSubmit(grantSubmit)
-			s.renderChoiceChip(c, tok, pal, mp, "", "btn-grant-local-"+pid, "授权主机", false, grantHost)
+			s.renderChoiceChip(c, tok, pal, mp, "", "btn-grant-local-"+pid, "授权访问", false, grantHost)
 		})
 	})
 }
@@ -828,7 +819,7 @@ func (s *Shell) renderPluginAuthSection(c *mygoui.Context, tok theme.Tokens, pal
 			mygoui.Text(c, "账号登录（扫码 / 设备码）").FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
 			mygoui.Spacer(c)
 			if auth.Status == domain.AuthPending {
-				s.renderGhostButton(c, tok, pal, mp, "btn-auth-cancel-"+pid, "取消轮询", "取消登录轮询", func() {
+				s.renderGhostButton(c, tok, pal, mp, "btn-auth-cancel-"+pid, "取消等待", "取消等待登录结果", func() {
 					s.dispatch(domain.Action{Kind: domain.ActionCancelPluginAuth, PluginID: pid})
 				})
 			} else if info.Loaded {
@@ -949,8 +940,8 @@ func (s *Shell) renderLyricsPriorityRow(c *mygoui.Context, tok theme.Tokens, pal
 
 	mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
 	mygoui.Column(c.Key("row-lyrics-priority")).FillWidth().Gap(8).Children(func() {
-		mygoui.Text(c, "跨插件歌词回退优先级").FontSize(tok.Metrics.FontBody).FontWeight(500).TextColor(toColor(pal.textPrimary))
-		mygoui.Text(c, "始终优先匹配本地同名 .lrc 与当前曲目同源插件；未命中时按以下顺序回退并缓存。").FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textMuted))
+		mygoui.Text(c, "歌词来源顺序").FontSize(tok.Metrics.FontBody).FontWeight(500).TextColor(toColor(pal.textPrimary))
+		mygoui.Text(c, "优先使用本地同名歌词与当前音源，找不到时按下面的顺序尝试。").FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textMuted))
 		for i, p := range ordered {
 			idx := i
 			pid := p.Manifest.ID
@@ -982,7 +973,20 @@ func (s *Shell) renderLyricsPriorityRow(c *mygoui.Context, tok theme.Tokens, pal
 func joinCapabilities(caps []domain.PluginCapability) string {
 	labels := make([]string, len(caps))
 	for i, c := range caps {
-		labels[i] = string(c)
+		switch c {
+		case domain.CapBrowse:
+			labels[i] = "发现"
+		case domain.CapSearch:
+			labels[i] = "搜索"
+		case domain.CapStream:
+			labels[i] = "播放"
+		case domain.CapLyrics:
+			labels[i] = "歌词"
+		case domain.CapAuth:
+			labels[i] = "登录"
+		default:
+			labels[i] = string(c)
+		}
 	}
 	return strings.Join(labels, " · ")
 }

@@ -22,10 +22,10 @@ var (
 // ValidatePluginID ensures id uses safe slug characters and avoids reserved built-in source IDs.
 func ValidatePluginID(id string) error {
 	if !pluginIDRe.MatchString(id) {
-		return fmt.Errorf("插件 id %q 非法，仅允许小写字母、数字、- 和 _（1–64 字符且以字母或数字开头）", id)
+		return fmt.Errorf("插件标识 %q 无效，仅允许小写字母、数字、- 和 _（1–64 字符且以字母或数字开头）", id)
 	}
 	if id == source.LocalSourceID || id == "all" {
-		return fmt.Errorf("插件 id %q 为系统保留标识", id)
+		return fmt.Errorf("插件标识 %q 为系统保留名称", id)
 	}
 	return nil
 }
@@ -33,11 +33,11 @@ func ValidatePluginID(id string) error {
 // ParseAndValidateManifest decodes raw plugin.json bytes and strictly enforces the MusicForEV v1 contract.
 func ParseAndValidateManifest(raw []byte) (domain.PluginManifest, error) {
 	if len(raw) == 0 {
-		return domain.PluginManifest{}, errors.New("plugin.json 为空")
+		return domain.PluginManifest{}, errors.New("插件清单为空")
 	}
 	var m domain.PluginManifest
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return domain.PluginManifest{}, fmt.Errorf("解析 plugin.json 失败：%w", err)
+		return domain.PluginManifest{}, fmt.Errorf("插件清单无法解析：%w", err)
 	}
 	if err := ValidateManifest(&m); err != nil {
 		return domain.PluginManifest{}, err
@@ -48,10 +48,10 @@ func ParseAndValidateManifest(raw []byte) (domain.PluginManifest, error) {
 // ValidateManifest normalizes and checks all required fields, relative entry paths, permissions, and settings schemas.
 func ValidateManifest(m *domain.PluginManifest) error {
 	if m == nil {
-		return errors.New("manifest 不能为空")
+		return errors.New("插件清单不能为空")
 	}
 	if m.SchemaVersion != domain.PluginSchemaVersion {
-		return fmt.Errorf("不支持的 schemaVersion=%d（当前仅支持 %d）", m.SchemaVersion, domain.PluginSchemaVersion)
+		return errors.New("插件清单版本不受支持")
 	}
 	m.ID = strings.TrimSpace(m.ID)
 	if err := ValidatePluginID(m.ID); err != nil {
@@ -59,11 +59,11 @@ func ValidateManifest(m *domain.PluginManifest) error {
 	}
 	m.Name = strings.TrimSpace(m.Name)
 	if m.Name == "" || utf8.RuneCountInString(m.Name) > 80 {
-		return errors.New("插件 name 不能为空且不能超过 80 个字符")
+		return errors.New("插件名称不能为空且不能超过 80 个字符")
 	}
 	m.Version = strings.TrimSpace(m.Version)
 	if m.Version == "" || len(m.Version) > 32 || strings.ContainsAny(m.Version, "/\\\r\n\t") {
-		return fmt.Errorf("插件 version %q 非法", m.Version)
+		return fmt.Errorf("插件版本号 %q 无效", m.Version)
 	}
 	m.MinAppVersion = strings.TrimSpace(m.MinAppVersion)
 	m.Description = strings.TrimSpace(m.Description)
@@ -71,31 +71,31 @@ func ValidateManifest(m *domain.PluginManifest) error {
 	switch m.Runtime {
 	case "", domain.PluginRuntimeMyGoMusic:
 	default:
-		return fmt.Errorf("不支持的插件 runtime %q", m.Runtime)
+		return errors.New("插件运行方式不受支持")
 	}
 	if m.Runtime == domain.PluginRuntimeMyGoMusic && !m.Permissions.Secrets {
 		// The compatibility layer exposes host.setting() to read secrets; keep the manifest honest.
 		for _, field := range m.Settings {
 			if field.Type == domain.SettingSecret {
-				return errors.New("MyGo Music 兼容插件包含 secret 设置时必须声明 permissions.secrets")
+				return errors.New("插件包含需要保存登录信息的设置时，必须声明相应权限")
 			}
 		}
 	}
 
 	mainRel, err := normalizeManifestRelPath(m.Main)
 	if err != nil {
-		return fmt.Errorf("插件 main 路径非法：%w", err)
+		return fmt.Errorf("插件入口文件路径无效：%w", err)
 	}
 	lowerMain := strings.ToLower(mainRel)
 	if !strings.HasSuffix(lowerMain, ".js") && !strings.HasSuffix(lowerMain, ".cjs") && !strings.HasSuffix(lowerMain, ".mjs") {
-		return fmt.Errorf("插件 main %q 必须是 .js 文件", m.Main)
+		return fmt.Errorf("插件入口文件 %q 必须是 .js 文件", m.Main)
 	}
 	m.Main = mainRel
 
 	if strings.TrimSpace(m.Icon) != "" {
 		iconRel, err := normalizeManifestRelPath(m.Icon)
 		if err != nil {
-			return fmt.Errorf("插件 icon 路径非法：%w", err)
+			return fmt.Errorf("插件图标路径无效：%w", err)
 		}
 		m.Icon = iconRel
 	} else {
@@ -103,13 +103,13 @@ func ValidateManifest(m *domain.PluginManifest) error {
 	}
 
 	if len(m.Capabilities) == 0 {
-		return errors.New("插件 capabilities 至少需声明一项能力")
+		return errors.New("插件没有声明任何功能")
 	}
 	seenCaps := make(map[domain.PluginCapability]bool, len(m.Capabilities))
 	cleanCaps := make([]domain.PluginCapability, 0, len(m.Capabilities))
 	for _, cap := range m.Capabilities {
 		if !cap.Valid() {
-			return fmt.Errorf("未识别的插件能力 %q", cap)
+			return fmt.Errorf("插件包含无法识别的功能 %q", cap)
 		}
 		if seenCaps[cap] {
 			continue
@@ -169,18 +169,18 @@ func ValidateManifest(m *domain.PluginManifest) error {
 			f := &m.Settings[i]
 			f.Key = strings.TrimSpace(f.Key)
 			if !settingKeyRe.MatchString(f.Key) {
-				return fmt.Errorf("设置项 key %q 非法", f.Key)
+				return fmt.Errorf("设置项标识 %q 无效", f.Key)
 			}
 			if seenKeys[f.Key] {
-				return fmt.Errorf("设置项 key %q 重复", f.Key)
+				return fmt.Errorf("设置项标识 %q 重复", f.Key)
 			}
 			seenKeys[f.Key] = true
 			f.Label = strings.TrimSpace(f.Label)
 			if f.Label == "" {
-				return fmt.Errorf("设置项 %q 缺少 label", f.Key)
+				return fmt.Errorf("设置项 %q 缺少名称", f.Key)
 			}
 			if !f.Type.Valid() {
-				return fmt.Errorf("设置项 %q 类型 %q 不受支持", f.Key, f.Type)
+				return fmt.Errorf("设置项 %q 的类型不受支持", f.Key)
 			}
 			if f.Type == domain.SettingSelect {
 				cleanOpts := make([]string, 0, len(f.Options))
@@ -221,10 +221,10 @@ func normalizeManifestRelPath(raw string) (string, error) {
 func normalizeNetworkPattern(raw string) (string, error) {
 	pat := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
 	if pat == "" {
-		return "", errors.New("permissions.network 不允许空域名条目")
+		return "", errors.New("网络权限不能包含空域名")
 	}
 	if strings.ContainsAny(pat, " \t\r\n/@:?#\\") {
-		return "", fmt.Errorf("permissions.network 条目 %q 只能填写主机名或 *.域名", raw)
+		return "", fmt.Errorf("网络权限 %q 只能填写主机名或 *.域名", raw)
 	}
 	wildcard := false
 	check := pat
@@ -233,15 +233,15 @@ func normalizeNetworkPattern(raw string) (string, error) {
 		check = strings.TrimPrefix(pat, "*.")
 	}
 	if strings.ContainsRune(check, '*') {
-		return "", fmt.Errorf("permissions.network 条目 %q 仅支持前缀 *. 通配符", raw)
+		return "", fmt.Errorf("网络权限 %q 仅支持前缀 *. 通配符", raw)
 	}
 	labels := strings.Split(check, ".")
 	if wildcard && len(labels) < 2 {
-		return "", fmt.Errorf("permissions.network 通配符 %q 范围过宽", raw)
+		return "", fmt.Errorf("网络权限通配符 %q 范围过宽", raw)
 	}
 	for _, lbl := range labels {
 		if !hostLabelRe.MatchString(lbl) {
-			return "", fmt.Errorf("permissions.network 主机名 %q 格式非法", raw)
+			return "", fmt.Errorf("网络权限主机名 %q 格式无效", raw)
 		}
 	}
 	return pat, nil
@@ -272,43 +272,43 @@ func isBlockedShellCommand(cmd string) bool {
 func normalizeProcessPattern(raw string) (string, error) {
 	pat := strings.TrimSpace(raw)
 	if pat == "" {
-		return "", errors.New("permissions.process 不允许空命令条目")
+		return "", errors.New("程序权限不能包含空程序名")
 	}
 	if len(pat) > 256 || strings.ContainsAny(pat, "\x00\r\n\t;|&><`$") {
-		return "", fmt.Errorf("permissions.process 条目 %q 包含非法字符", raw)
+		return "", fmt.Errorf("程序权限 %q 包含无效字符", raw)
 	}
 	if strings.Contains(pat, " ") {
-		return "", fmt.Errorf("permissions.process 条目 %q 不能包含空格或拼接参数", raw)
+		return "", fmt.Errorf("程序权限 %q 不能包含空格或拼接参数", raw)
 	}
 	slashed := strings.ReplaceAll(pat, `\`, `/`)
 	for _, seg := range strings.Split(slashed, "/") {
 		if seg == ".." {
-			return "", fmt.Errorf("permissions.process 条目 %q 禁止路径穿越", raw)
+			return "", fmt.Errorf("程序权限 %q 包含不安全的路径", raw)
 		}
 	}
 	if isBlockedShellCommand(slashed) {
-		return "", fmt.Errorf("permissions.process 禁止声明系统 Shell 或脚本宿主 %q", raw)
+		return "", fmt.Errorf("不允许在插件清单中声明系统命令行或脚本宿主 %q", raw)
 	}
 	if strings.HasPrefix(slashed, "/") {
 		cleaned := path.Clean(slashed)
 		if cleaned == "/" || isBlockedShellCommand(cleaned) {
-			return "", fmt.Errorf("permissions.process 条目 %q 非法", raw)
+			return "", fmt.Errorf("程序权限 %q 无效", raw)
 		}
 		return cleaned, nil
 	}
 	if strings.ContainsRune(slashed, ':') {
-		return "", fmt.Errorf("permissions.process 条目 %q 不支持盘符绝对路径，请填写可执行程序名（如 ffmpeg）或插件内相对路径", raw)
+		return "", fmt.Errorf("程序权限 %q 不支持盘符绝对路径，请填写程序名（如 ffmpeg）或插件内的相对路径", raw)
 	}
 	cleaned := path.Clean(slashed)
 	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || isBlockedShellCommand(cleaned) {
-		return "", fmt.Errorf("permissions.process 条目 %q 非法", raw)
+		return "", fmt.Errorf("程序权限 %q 无效", raw)
 	}
 	return cleaned, nil
 }
 
 func normalizeHeaderRule(rule domain.PluginHeaderRule) (domain.PluginHeaderRule, error) {
 	if len(rule.Headers) == 0 {
-		return domain.PluginHeaderRule{}, errors.New("requestHeaders 规则缺少 headers 字段")
+		return domain.PluginHeaderRule{}, errors.New("网络请求规则缺少请求头")
 	}
 	out := domain.PluginHeaderRule{
 		Headers: make(map[string]string, len(rule.Headers)),
@@ -319,12 +319,12 @@ func normalizeHeaderRule(rule domain.PluginHeaderRule) (domain.PluginHeaderRule,
 			continue
 		}
 		if strings.ContainsAny(h, "\r\n\x00") {
-			return domain.PluginHeaderRule{}, fmt.Errorf("requestHeaders 主机条目 %q 非法", h)
+			return domain.PluginHeaderRule{}, fmt.Errorf("网络请求规则的主机 %q 无效", h)
 		}
 		out.Hosts = append(out.Hosts, h)
 	}
 	if len(out.Hosts) == 0 {
-		return domain.PluginHeaderRule{}, errors.New("requestHeaders 规则必须指定至少一个 hosts 目标")
+		return domain.PluginHeaderRule{}, errors.New("网络请求规则至少要指定一个目标主机")
 	}
 	for _, k := range rule.Kinds {
 		k = strings.ToLower(strings.TrimSpace(k))
@@ -332,17 +332,17 @@ func normalizeHeaderRule(rule domain.PluginHeaderRule) (domain.PluginHeaderRule,
 			continue
 		}
 		if k != "audio" && k != "image" {
-			return domain.PluginHeaderRule{}, fmt.Errorf("requestHeaders 不支持的资源类型 %q", k)
+			return domain.PluginHeaderRule{}, fmt.Errorf("网络请求规则不支持资源类型 %q", k)
 		}
 		out.Kinds = append(out.Kinds, k)
 	}
 	for k, v := range rule.Headers {
 		key := strings.TrimSpace(k)
 		if key == "" || strings.ContainsAny(key, "\r\n\x00:") || strings.ContainsAny(v, "\r\n\x00") {
-			return domain.PluginHeaderRule{}, fmt.Errorf("requestHeaders 请求头 %q 非法", k)
+			return domain.PluginHeaderRule{}, fmt.Errorf("网络请求头 %q 无效", k)
 		}
 		if blockedReqHdrs[strings.ToLower(key)] {
-			return domain.PluginHeaderRule{}, fmt.Errorf("requestHeaders 不允许设置受保护请求头 %q", key)
+			return domain.PluginHeaderRule{}, fmt.Errorf("不允许设置受保护的请求头 %q", key)
 		}
 		out.Headers[key] = v
 	}

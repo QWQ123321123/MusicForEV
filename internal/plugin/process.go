@@ -173,7 +173,7 @@ func (pm *ProcessManager) Spawn(command string, args []string) (*managedProcess,
 		return nil, errors.New("process command contains invalid characters")
 	}
 	if isBlockedShellCommand(cmdStr) {
-		return nil, fmt.Errorf("process execution not allowed: 禁止插件调用系统 Shell 或脚本宿主 %q", cmdStr)
+		return nil, fmt.Errorf("不允许插件调用系统命令行或脚本宿主 %q", cmdStr)
 	}
 	for _, a := range args {
 		if strings.ContainsRune(a, 0) {
@@ -188,7 +188,7 @@ func (pm *ProcessManager) Spawn(command string, args []string) (*managedProcess,
 	}
 	if !pm.matchesDeclaredLocked(cmdStr) {
 		pm.mu.Unlock()
-		return nil, fmt.Errorf("process execution not allowed: 程序 %q 未在插件 manifest permissions.process 白名单中声明", cmdStr)
+		return nil, fmt.Errorf("程序 %q 未在插件声明的程序列表中", cmdStr)
 	}
 	if !pm.matchesGrantLocked(cmdStr) {
 		pm.mu.Unlock()

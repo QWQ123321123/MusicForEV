@@ -21,11 +21,11 @@ const maxHTTPRedirects = 5
 
 var (
 	// ErrDomainNotAllowed indicates a plugin attempted to reach a host absent from permissions.network.
-	ErrDomainNotAllowed = errors.New("目标域名未在插件 permissions.network 白名单中")
+	ErrDomainNotAllowed = errors.New("该插件没有访问此网站的权限")
 	// ErrLocalNetworkDenied indicates a plugin attempted to reach loopback, link-local, or private network space without permission/grant.
-	ErrLocalNetworkDenied = errors.New("已拦截本机/局域网访问（需插件声明 localNetwork 并由用户在界面显式授权）")
+	ErrLocalNetworkDenied = errors.New("已拦截本机 / 局域网访问（需要在插件详情中授权）")
 	// ErrInvalidURL indicates a malformed, non-HTTP(S), or credential-bearing request URL.
-	ErrInvalidURL = errors.New("无效的 HTTP/HTTPS 请求地址")
+	ErrInvalidURL = errors.New("无效的网络请求地址")
 
 	cgnatPrefix     = netip.MustParsePrefix("100.64.0.0/10")
 	benchmarkPrefix = netip.MustParsePrefix("198.18.0.0/15")
@@ -72,10 +72,10 @@ func NormalizeLocalGrant(raw string) (string, error) {
 	if strings.Contains(trimmed, "://") {
 		u, err := url.Parse(trimmed)
 		if err != nil || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
-			return "", fmt.Errorf("无效的本机/局域网地址 %q，请填写 host 或 host:port", raw)
+			return "", fmt.Errorf("无效的本机/局域网地址 %q，请填写主机名或主机名:端口", raw)
 		}
 		if u.Scheme != "http" && u.Scheme != "https" {
-			return "", fmt.Errorf("仅支持 http/https 主机授权，收到 %q", u.Scheme)
+			return "", fmt.Errorf("仅支持 http:// 或 https:// 地址，收到 %q", u.Scheme)
 		}
 		trimmed = u.Host
 	}
@@ -219,7 +219,7 @@ func (g *NetGuard) NewHTTPClient(timeout time.Duration) *http.Client {
 		Timeout:   timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxHTTPRedirects {
-				return fmt.Errorf("HTTP 重定向次数超过上限（%d 次）", maxHTTPRedirects)
+				return fmt.Errorf("网络重定向次数过多（超过 %d 次），已停止请求", maxHTTPRedirects)
 			}
 			if _, err := g.ValidateURL(req.URL.String()); err != nil {
 				return err
@@ -369,10 +369,10 @@ func ValidatePublicHTTPSURL(rawURL string) (*url.URL, error) {
 		return nil, ErrInvalidURL
 	}
 	if !strings.EqualFold(u.Scheme, "https") {
-		return nil, fmt.Errorf("%w: 仅允许 https 协议", ErrInvalidURL)
+		return nil, fmt.Errorf("%w: 仅支持安全链接", ErrInvalidURL)
 	}
 	if u.User != nil {
-		return nil, fmt.Errorf("%w: 禁止在 URL 中嵌入用户名或密码", ErrInvalidURL)
+		return nil, fmt.Errorf("%w: 链接不能包含用户名或密码", ErrInvalidURL)
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	if host == "" {
@@ -445,7 +445,7 @@ func newPublicHTTPSClientWithLookup(timeout time.Duration, lookup func(context.C
 		Timeout:   timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxHTTPRedirects {
-				return fmt.Errorf("HTTP 重定向次数超过上限（%d 次）", maxHTTPRedirects)
+				return fmt.Errorf("网络重定向次数过多（超过 %d 次），已停止请求", maxHTTPRedirects)
 			}
 			if _, err := ValidatePublicHTTPSURL(req.URL.String()); err != nil {
 				return err
@@ -498,13 +498,13 @@ func CheckPermissionsWithinDeclared(declared, actual domain.PluginPermissions) e
 		}
 	}
 	if actual.AllowAllPublic && !declared.AllowAllPublic {
-		excess = append(excess, "allowAllPublic（任意公网域名访问）")
+		excess = append(excess, "访问任意网站")
 	}
 	if actual.LocalNetwork && !declared.LocalNetwork {
-		excess = append(excess, "localNetwork（本机/局域网访问）")
+		excess = append(excess, "访问本机 / 局域网")
 	}
 	if actual.Secrets && !declared.Secrets {
-		excess = append(excess, "secrets（系统密钥环凭据）")
+		excess = append(excess, "保存登录信息")
 	}
 	for _, proc := range actual.Process {
 		if !slices.Contains(declared.Process, proc) {
@@ -512,10 +512,10 @@ func CheckPermissionsWithinDeclared(declared, actual domain.PluginPermissions) e
 		}
 	}
 	if len(actual.RequestHeaders) > len(declared.RequestHeaders) {
-		excess = append(excess, "requestHeaders（自定义请求头注入）")
+		excess = append(excess, "自定义网络请求")
 	}
 	if len(excess) > 0 {
-		return fmt.Errorf("插件包真实权限超出市场索引声明，已拒绝安装：%s", strings.Join(excess, "、"))
+		return fmt.Errorf("插件包要求的权限超出市场说明，已拒绝安装：%s", strings.Join(excess, "、"))
 	}
 	return nil
 }
@@ -525,25 +525,25 @@ func ComparePermissionEscalations(oldPerm, nextPerm domain.PluginPermissions) []
 	var out []string
 	for _, pat := range nextPerm.Network {
 		if !patternCoveredBy(pat, oldPerm.Network) {
-			out = append(out, "新增网络白名单域名："+pat)
+			out = append(out, "新增可访问网站："+pat)
 		}
 	}
 	if nextPerm.AllowAllPublic && !oldPerm.AllowAllPublic {
-		out = append(out, "新增任意公网域名访问权限（network: *）")
+		out = append(out, "新增任意网站访问权限")
 	}
 	if nextPerm.LocalNetwork && !oldPerm.LocalNetwork {
-		out = append(out, "新增本机 / 局域网访问声明（localNetwork）")
+		out = append(out, "新增本机 / 局域网访问权限")
 	}
 	if nextPerm.Secrets && !oldPerm.Secrets {
-		out = append(out, "新增系统密钥环机密存储权限（secrets）")
+		out = append(out, "新增登录信息保存权限")
 	}
 	for _, proc := range nextPerm.Process {
 		if !slices.Contains(oldPerm.Process, proc) {
-			out = append(out, "新增外部程序执行声明（process）："+proc)
+			out = append(out, "新增可运行的外部程序："+proc)
 		}
 	}
 	if len(nextPerm.RequestHeaders) > len(oldPerm.RequestHeaders) {
-		out = append(out, "新增音频/封面自动附加请求头规则（requestHeaders）")
+		out = append(out, "新增自定义网络请求规则")
 	}
 	return out
 }

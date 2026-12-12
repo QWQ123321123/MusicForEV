@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -68,7 +69,7 @@ func (h *updateHost) Check() {
 			switch {
 			case errors.Is(err, mygo.ErrUpdatesDisabled):
 				if mygo.IsDev() {
-					state.Error = "开发版不检查更新；正式发布版会通过 GitHub Release 自动检查。"
+					state.Error = "开发版不检查更新。"
 				} else {
 					state.Error = "当前安装目录不可写，无法自动安装更新，请下载安装包手动更新。"
 				}
@@ -181,8 +182,16 @@ func friendlyUpdateError(err error) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return "连接更新服务器超时，请检查网络后重试。"
+	case errors.Is(err, updater.ErrManifestTooLarge):
+		return "更新信息异常，请稍后重试。"
 	}
 	msg := err.Error()
+	if strings.Contains(msg, "redirect") {
+		return "更新服务器地址异常，请稍后重试。"
+	}
+	if strings.Contains(msg, "updater:") || strings.Contains(msg, "manifest") {
+		return "更新失败，请稍后重试。"
+	}
 	runes := []rune(msg)
 	if len(runes) > 280 {
 		msg = string(runes[:280]) + "…"

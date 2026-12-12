@@ -102,6 +102,29 @@ type runtimeResult struct {
 	err error
 }
 
+// resolvedStreamTTL keeps freshly resolved candidates (typically signed CDN links) in
+// memory long enough to cover the gap between prewarming the next track and the user
+// actually switching to it. Signed links outlive this window by a wide margin.
+const (
+	resolvedStreamTTL        = 2 * time.Minute
+	maxResolvedStreamEntries = 256
+)
+
+type streamResolveKey struct {
+	itemID  string
+	quality string
+}
+
+type resolvedStreamEntry struct {
+	candidates []domain.StreamCandidate
+	expires    time.Time
+}
+
+type streamResolveCall struct {
+	done chan struct{}
+	err  error
+}
+
 // Instance executes one plugin's JavaScript hooks sequentially on a dedicated goja.Runtime goroutine
 // with cooperative/interruptible deadlines, redacted logging, and controlled allowlisted subprocesses.
 type Instance struct {
@@ -129,6 +152,13 @@ type Instance struct {
 
 	settingsMu sync.RWMutex
 	settings   map[string]string
+
+	// resolveMu guards the short-lived resolved-stream cache. Signed track URLs are
+	// expensive to obtain, so prewarming and playback share one lookup instead of
+	// resolving the same track twice in a row.
+	resolveMu        sync.Mutex
+	resolvedStreams  map[streamResolveKey]resolvedStreamEntry
+	resolvingStreams map[streamResolveKey]*streamResolveCall
 
 	rtMu    sync.Mutex
 	rt      *goja.Runtime
@@ -1176,22 +1206,20 @@ func (i *Instance) OpenStream(ctx context.Context, track domain.Track) (*source.
 	if i.cacheMgr == nil {
 		return nil, errors.New("音频缓存管理器未初始化")
 	}
-	quality := i.settingsSnapshot()["quality"]
+	quality := strings.TrimSpace(string(source.QualityFromContext(ctx)))
 	if quality == "" {
-		quality = "high"
+		quality = strings.TrimSpace(i.settingsSnapshot()["quality"])
 	}
-	var (
-		candidates []domain.StreamCandidate
-		err        error
-	)
-	if i.isMyGo() {
-		candidates, err = i.streamMyGo(ctx, track, quality)
-	} else {
-		var raw any
-		raw, err = i.callHook(ctx, "resolveStream", track.ItemID, quality)
-		if err == nil {
-			candidates, err = decodeStreamCandidates(raw)
-		}
+	if quality == "" {
+		quality = string(domain.DefaultStreamQuality)
+	}
+	candidates, fromCache, err := i.resolveStreamCached(ctx, track, quality)
+	effectiveQuality := quality
+	if err != nil && quality == string(domain.StreamQualityLossless) {
+		// Some sources cannot serve lossless for every track; degrade rather than
+		// failing playback or the whole batch download.
+		effectiveQuality = string(domain.StreamQualityHigh)
+		candidates, fromCache, err = i.resolveStreamCached(ctx, track, effectiveQuality)
 	}
 	if err != nil {
 		return nil, err
@@ -1200,102 +1228,250 @@ func (i *Instance) OpenStream(ctx context.Context, track domain.Track) (*source.
 		return nil, fmt.Errorf("插件 %s 未返回可用音频流", i.manifest.Name)
 	}
 
-	var skippedCodecs []string
-	var lastErr error
-	for _, cand := range candidates {
-		if strings.TrimSpace(cand.URL) == "" {
-			continue
-		}
-		if ok, reason := source.CodecSupported(cand.Format, cand.Codec, i.aacSupported); !ok {
-			skippedCodecs = appendUnique(skippedCodecs, reason)
-			continue
-		}
-		if localPath, ok := i.resolvePluginStreamFile(cand.URL); ok {
-			f, ferr := os.Open(localPath)
-			if ferr != nil {
-				lastErr = ferr
+	// Try one resolved batch. The boolean reports whether any candidate actually
+	// reached the network, so cached-but-expired URLs can be re-resolved once.
+	tryOpen := func(list []domain.StreamCandidate) (*source.StreamHandle, error, bool) {
+		var skippedCodecs []string
+		var lastErr error
+		for _, cand := range list {
+			if strings.TrimSpace(cand.URL) == "" {
 				continue
 			}
-			info, serr := f.Stat()
-			var size int64
-			if serr == nil {
-				size = info.Size()
+			if ok, reason := source.CodecSupported(cand.Format, cand.Codec, i.aacSupported); !ok {
+				skippedCodecs = appendUnique(skippedCodecs, reason)
+				continue
 			}
-			hint := strings.ToLower(strings.TrimPrefix(cand.Format, "."))
-			if hint == "" {
-				hint = strings.ToLower(strings.TrimPrefix(filepath.Ext(localPath), "."))
+			if localPath, ok := i.resolvePluginStreamFile(cand.URL); ok {
+				f, ferr := os.Open(localPath)
+				if ferr != nil {
+					lastErr = ferr
+					continue
+				}
+				info, serr := f.Stat()
+				var size int64
+				if serr == nil {
+					size = info.Size()
+				}
+				hint := strings.ToLower(strings.TrimPrefix(cand.Format, "."))
+				if hint == "" {
+					hint = strings.ToLower(strings.TrimPrefix(filepath.Ext(localPath), "."))
+				}
+				return &source.StreamHandle{
+					Reader:        f,
+					Closer:        f,
+					BufferedRatio: func() float64 { return 1 },
+					FormatHint:    hint,
+					ContentSize:   size,
+				}, nil, false
+			}
+
+			httpClient := i.streamClient
+			isLocalProxy := false
+			if parsed, perr := url.Parse(cand.URL); perr == nil && strings.EqualFold(parsed.Scheme, "http") && i.procs != nil && i.procs.IsPluginLoopbackHost(parsed.Host) {
+				isLocalProxy = true
+				httpClient = i.loopbackClient
+			}
+			if !isLocalProxy {
+				mg := i.mediaGuard
+				if mg == nil {
+					mg = i.guard
+				}
+				if _, verr := mg.ValidateURL(cand.URL); verr != nil {
+					lastErr = verr
+					continue
+				}
+			}
+			hdr := i.ResolveHeadersForURL(ctx, cand.URL, "audio")
+			applySafeHeaders(hdr, cand.Headers)
+			stream, oerr := i.cacheMgr.Open(ctx, cache.FetchRequest{
+				CacheKey:   streamCacheKey(i.manifest.ID, track.ItemID, cand),
+				URL:        cand.URL,
+				Headers:    hdr,
+				HTTPClient: httpClient,
+				MaxBytes:   cand.SizeBytes,
+			})
+			if oerr != nil {
+				lastErr = errors.New(RedactText(oerr.Error()))
+				continue
+			}
+			var notice string
+			if len(skippedCodecs) > 0 {
+				label := cand.Format
+				if label == "" {
+					label = cand.Quality
+				}
+				if label == "" {
+					label = "备用流"
+				}
+				notice = fmt.Sprintf("已跳过暂不支持的编码（%s），自动回退至 %s", strings.Join(skippedCodecs, " / "), label)
+				if i.onNotice != nil {
+					i.onNotice(notice)
+				}
 			}
 			return &source.StreamHandle{
-				Reader:        f,
-				Closer:        f,
-				BufferedRatio: func() float64 { return 1 },
-				FormatHint:    hint,
-				ContentSize:   size,
-			}, nil
+				Reader:        stream,
+				Closer:        stream,
+				BufferedRatio: stream.BufferedRatio,
+				FormatHint:    strings.ToLower(strings.TrimPrefix(cand.Format, ".")),
+				ContentSize:   stream.TotalSize(),
+				Notice:        notice,
+			}, nil, false
 		}
-
-		httpClient := i.streamClient
-		isLocalProxy := false
-		if parsed, perr := url.Parse(cand.URL); perr == nil && strings.EqualFold(parsed.Scheme, "http") && i.procs != nil && i.procs.IsPluginLoopbackHost(parsed.Host) {
-			isLocalProxy = true
-			httpClient = i.loopbackClient
+		if lastErr != nil && len(skippedCodecs) > 0 {
+			return nil, fmt.Errorf("已跳过不支持编码（%s），且备用音频流打开失败：%w", strings.Join(skippedCodecs, " / "), lastErr), true
 		}
-		if !isLocalProxy {
-			mg := i.mediaGuard
-			if mg == nil {
-				mg = i.guard
-			}
-			if _, verr := mg.ValidateURL(cand.URL); verr != nil {
-				lastErr = verr
-				continue
-			}
+		if lastErr != nil {
+			return nil, lastErr, true
 		}
-		hdr := i.ResolveHeadersForURL(ctx, cand.URL, "audio")
-		applySafeHeaders(hdr, cand.Headers)
-		stream, oerr := i.cacheMgr.Open(ctx, cache.FetchRequest{
-			CacheKey:   streamCacheKey(i.manifest.ID, track.ItemID, cand),
-			URL:        cand.URL,
-			Headers:    hdr,
-			HTTPClient: httpClient,
-			MaxBytes:   cand.SizeBytes,
-		})
-		if oerr != nil {
-			lastErr = errors.New(RedactText(oerr.Error()))
-			continue
-		}
-		var notice string
 		if len(skippedCodecs) > 0 {
-			label := cand.Format
-			if label == "" {
-				label = cand.Quality
-			}
-			if label == "" {
-				label = "备用流"
-			}
-			notice = fmt.Sprintf("已跳过暂不支持的编码（%s），自动回退至 %s", strings.Join(skippedCodecs, " / "), label)
-			if i.onNotice != nil {
-				i.onNotice(notice)
+			return nil, fmt.Errorf("该曲目仅提供暂不支持的音频编码（%s）", strings.Join(skippedCodecs, " / ")), false
+		}
+		return nil, fmt.Errorf("插件 %s 未返回有效音频流地址", i.manifest.Name), false
+	}
+
+	handle, openErr, networkTried := tryOpen(candidates)
+	if openErr == nil {
+		return handle, nil
+	}
+	if fromCache && networkTried && ctx.Err() == nil {
+		// The cached candidate URL may have expired. Resolve once more so a stale
+		// signed link does not surface as a playback failure.
+		i.invalidateResolvedStream(track, effectiveQuality)
+		if fresh, _, ferr := i.resolveStreamCached(ctx, track, effectiveQuality); ferr == nil && len(fresh) > 0 {
+			if retried, rerr, _ := tryOpen(fresh); rerr == nil {
+				return retried, nil
 			}
 		}
-		return &source.StreamHandle{
-			Reader:        stream,
-			Closer:        stream,
-			BufferedRatio: stream.BufferedRatio,
-			FormatHint:    strings.ToLower(strings.TrimPrefix(cand.Format, ".")),
-			ContentSize:   stream.TotalSize(),
-			Notice:        notice,
-		}, nil
 	}
-	if lastErr != nil && len(skippedCodecs) > 0 {
-		return nil, fmt.Errorf("已跳过不支持编码（%s），且备用音频流打开失败：%w", strings.Join(skippedCodecs, " / "), lastErr)
+	return nil, openErr
+}
+
+// resolveStreamCached resolves stream candidates for one track/quality, reusing a recent
+// result so prewarming, playback, and retries share a single remote lookup. Concurrent
+// callers for the same key wait for the in-flight resolve instead of duplicating it.
+// The second return value reports whether the candidates came from the cache.
+func (i *Instance) resolveStreamCached(ctx context.Context, track domain.Track, quality string) ([]domain.StreamCandidate, bool, error) {
+	itemID := strings.TrimSpace(track.ItemID)
+	if itemID == "" {
+		candidates, err := i.resolveStreamUncached(ctx, track, quality)
+		return candidates, false, err
 	}
-	if lastErr != nil {
-		return nil, lastErr
+	key := streamResolveKey{itemID: itemID, quality: strings.ToLower(strings.TrimSpace(quality))}
+	for {
+		i.resolveMu.Lock()
+		if entry, ok := i.resolvedStreams[key]; ok {
+			if time.Now().Before(entry.expires) {
+				candidates := cloneStreamCandidates(entry.candidates)
+				i.resolveMu.Unlock()
+				return candidates, true, nil
+			}
+			delete(i.resolvedStreams, key)
+		}
+		if call, ok := i.resolvingStreams[key]; ok {
+			done := call.done
+			i.resolveMu.Unlock()
+			select {
+			case <-done:
+				i.resolveMu.Lock()
+				entry, cached := i.resolvedStreams[key]
+				callErr := call.err
+				if cached && time.Now().Before(entry.expires) {
+					candidates := cloneStreamCandidates(entry.candidates)
+					i.resolveMu.Unlock()
+					return candidates, true, nil
+				}
+				i.resolveMu.Unlock()
+				if callErr != nil && !isRetryableResolveErr(callErr) {
+					return nil, false, callErr
+				}
+				continue // the leader was canceled; retry as the new leader
+			case <-ctx.Done():
+				return nil, false, mapCtxErr(ctx.Err())
+			}
+		}
+		call := &streamResolveCall{done: make(chan struct{})}
+		if i.resolvingStreams == nil {
+			i.resolvingStreams = map[streamResolveKey]*streamResolveCall{}
+		}
+		i.resolvingStreams[key] = call
+		i.resolveMu.Unlock()
+
+		candidates, err := i.resolveStreamUncached(ctx, track, quality)
+
+		i.resolveMu.Lock()
+		delete(i.resolvingStreams, key)
+		call.err = err
+		if err == nil && len(candidates) > 0 {
+			if i.resolvedStreams == nil {
+				i.resolvedStreams = map[streamResolveKey]resolvedStreamEntry{}
+			}
+			i.pruneResolvedStreamsLocked(time.Now())
+			i.resolvedStreams[key] = resolvedStreamEntry{
+				candidates: cloneStreamCandidates(candidates),
+				expires:    time.Now().Add(resolvedStreamTTL),
+			}
+		}
+		close(call.done)
+		i.resolveMu.Unlock()
+		return candidates, false, err
 	}
-	if len(skippedCodecs) > 0 {
-		return nil, fmt.Errorf("该曲目仅提供暂不支持的音频编码（%s）", strings.Join(skippedCodecs, " / "))
+}
+
+func (i *Instance) resolveStreamUncached(ctx context.Context, track domain.Track, quality string) ([]domain.StreamCandidate, error) {
+	if i.isMyGo() {
+		return i.streamMyGo(ctx, track, quality)
 	}
-	return nil, fmt.Errorf("插件 %s 未返回有效音频流地址", i.manifest.Name)
+	raw, err := i.callHook(ctx, "resolveStream", track.ItemID, quality)
+	if err != nil {
+		return nil, err
+	}
+	return decodeStreamCandidates(raw)
+}
+
+func (i *Instance) invalidateResolvedStream(track domain.Track, quality string) {
+	itemID := strings.TrimSpace(track.ItemID)
+	if itemID == "" {
+		return
+	}
+	i.resolveMu.Lock()
+	delete(i.resolvedStreams, streamResolveKey{itemID: itemID, quality: strings.ToLower(strings.TrimSpace(quality))})
+	i.resolveMu.Unlock()
+}
+
+// pruneResolvedStreamsLocked bounds the resolve cache in long sessions. Expired entries
+// go first; if the map is still full every entry is transient and safe to drop.
+func (i *Instance) pruneResolvedStreamsLocked(now time.Time) {
+	if len(i.resolvedStreams) < maxResolvedStreamEntries {
+		return
+	}
+	for key, entry := range i.resolvedStreams {
+		if !now.Before(entry.expires) {
+			delete(i.resolvedStreams, key)
+		}
+	}
+	if len(i.resolvedStreams) >= maxResolvedStreamEntries {
+		i.resolvedStreams = map[streamResolveKey]resolvedStreamEntry{}
+	}
+}
+
+func cloneStreamCandidates(in []domain.StreamCandidate) []domain.StreamCandidate {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]domain.StreamCandidate, len(in))
+	for idx, cand := range in {
+		out[idx] = cand
+		if len(cand.Headers) > 0 {
+			headers := make(map[string]string, len(cand.Headers))
+			maps.Copy(headers, cand.Headers)
+			out[idx].Headers = headers
+		}
+	}
+	return out
+}
+
+func isRetryableResolveErr(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func (i *Instance) resolvePluginStreamFile(raw string) (string, bool) {

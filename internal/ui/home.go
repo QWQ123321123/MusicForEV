@@ -413,7 +413,7 @@ func (s *Shell) renderAlbumCard(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 		if tok.IsDark() {
 			shadowColor = theme.Color{R: 0, G: 0, B: 0, A: 0.34}
 		}
-		art := mygoui.Box(c.Key(key + "-art")).
+		art := mygoui.Box(c.Key(key+"-art")).
 			FillWidth().
 			AspectRatio(1).
 			Radius(tok.Metrics.RadiusMD).
@@ -553,7 +553,7 @@ func (s *Shell) renderArtistsPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 							s.selectedArtistKey = ar.key
 						})
 						card.Children(func() {
-							avatar := mygoui.Box(c.Key(key + "-avatar")).
+							avatar := mygoui.Box(c.Key(key+"-avatar")).
 								FillWidth().AspectRatio(1).Radius(tok.Metrics.RadiusPill).Clip().
 								Background(toColor(pal.artworkBg)).
 								Border(1, toColor(pal.controlBorder)).
@@ -638,7 +638,7 @@ func (s *Shell) renderFavoritesPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 	mygoui.Column(c.Key("favorites-root")).FillWidth().Gap(18).Children(func() {
 		mygoui.Row(c.Key("favorites-head")).FillWidth().AlignItems(mygoui.End).Gap(16).Children(func() {
 			mygoui.Column(c).Grow(1).MinWidth(0).Children(func() {
-				summary := "在曲库、发现或搜索页点亮 ♡，喜欢的歌都会沉淀在这里。"
+				summary := "在曲库、发现或搜索页点亮 ♡，喜欢的歌都会收藏在这里。"
 				if len(favs) > 0 {
 					summary = fmt.Sprintf("共 %d 首红心收藏 · 总时长 %s。", len(favs), formatStatsDuration(totalMS))
 				}
@@ -657,7 +657,7 @@ func (s *Shell) renderFavoritesPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 		if len(favs) == 0 {
 			s.renderEmptyStateCard(c, tok, pal, mp, pageMeta{
 				eyebrow: "FAVORITES",
-				detail:  "还没有红心曲目。点击任意本地或在线曲目旁的 ♡ 即可自动收藏并归档至个人曲库，不会因插件更新或卸载丢失。",
+				detail:  "还没有红心曲目。点击任意本地或在线曲目旁的 ♡ 即可自动收藏并加入曲库，不会因插件更新或卸载丢失。",
 			})
 			return
 		}

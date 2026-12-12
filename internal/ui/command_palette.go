@@ -117,7 +117,7 @@ func (s *Shell) buildCommandPaletteItems(snap domain.Snapshot) []paletteCommand 
 		thName := th.Name
 		sub := "内置主题预设 · " + th.Variant
 		if th.Custom {
-			sub = "用户 JSON 主题 · " + th.ID
+			sub = "自定义主题"
 		}
 		items = append(items, paletteCommand{
 			id:       "cmd-theme-" + thID,
@@ -134,11 +134,11 @@ func (s *Shell) buildCommandPaletteItems(snap domain.Snapshot) []paletteCommand 
 			keywords: "theme system 跟随系统", run: closeAnd(domain.Action{Kind: domain.ActionSetThemeMode, ThemeMode: domain.ThemeModeSystem}),
 		},
 		paletteCommand{
-			id: "cmd-fluid-main", group: "主题", title: "切换主窗口微弱流体背景", subtitle: "让雾感着色器轻柔延展到主工作区",
+			id: "cmd-fluid-main", group: "主题", title: "切换主窗口微弱流体背景", subtitle: "让动态背景轻柔延展到主工作区",
 			keywords: "fluid shader 流体 背景 着色器", run: closeAnd(domain.Action{Kind: domain.ActionSetFluidInMain, BoolValue: !snap.Settings.FluidInMainWindow}),
 		},
 		paletteCommand{
-			id: "cmd-themes-reload", group: "主题", title: "重新加载用户主题目录", subtitle: "立即刷新 themes/*.json",
+			id: "cmd-themes-reload", group: "主题", title: "重新加载自定义主题", subtitle: "立即刷新自定义主题文件",
 			keywords: "reload themes 热重载 主题", run: closeAnd(domain.Action{Kind: domain.ActionReloadThemes}),
 		},
 		paletteCommand{
@@ -196,11 +196,11 @@ func (s *Shell) buildCommandPaletteItems(snap domain.Snapshot) []paletteCommand 
 			keywords: "rescan scan local 扫描 本地", run: closeAnd(domain.Action{Kind: domain.ActionRescanLocal}),
 		},
 		paletteCommand{
-			id: "cmd-export-backup", group: "曲库", title: "导出脱敏 JSON 整库备份", subtitle: "不含插件凭据与密钥",
+			id: "cmd-export-backup", group: "曲库", title: "导出曲库备份", subtitle: "不包含插件账号与密码",
 			keywords: "export backup 导出 备份", run: closeAnd(domain.Action{Kind: domain.ActionExportBackup}),
 		},
 		paletteCommand{
-			id: "cmd-import-backup", group: "曲库", title: "导入 JSON 整库备份", subtitle: "幂等合并曲库、标签与歌单",
+			id: "cmd-import-backup", group: "曲库", title: "导入曲库备份", subtitle: "合并导入曲库、标签与歌单",
 			keywords: "import backup 导入 恢复", run: closeAnd(domain.Action{Kind: domain.ActionImportBackup}),
 		},
 	)

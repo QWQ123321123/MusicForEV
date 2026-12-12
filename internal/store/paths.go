@@ -12,16 +12,17 @@ import (
 
 // PathOptions supplies platform-resolved root directories so storage paths are never hardcoded.
 type PathOptions struct {
-	UserDataDir    string
-	SystemCacheDir string
-	ExecutablePath string
-	CustomCacheDir string
+	UserDataDir        string
+	SystemCacheDir     string
+	ExecutablePath     string
+	CustomCacheDir     string
+	DefaultDownloadDir string
 }
 
 // Paths holds canonical cleaned filesystem paths used across MusicForEV.
 type Paths struct {
-	Portable        bool
-	DataDir         string
+	Portable           bool
+	DataDir            string
 	DBPath             string
 	PluginsDir         string
 	ThemesDir          string
@@ -33,6 +34,8 @@ type Paths struct {
 	CoversCacheDir     string
 	WallpaperThumbsDir string
 	MarketCacheDir     string
+	DefaultDownloadDir string
+	DownloadDir        string
 }
 
 // ResolvePaths computes either standard OS directories or portable ./data beside the executable.
@@ -64,7 +67,13 @@ func ResolvePaths(opts PathOptions) (Paths, error) {
 	p.ThemesDir = filepath.Join(p.DataDir, "themes")
 	p.WallpapersDir = filepath.Join(p.DataDir, "wallpapers")
 	p.LogsDir = filepath.Join(p.DataDir, "logs")
-	return p.WithCacheDir(opts.CustomCacheDir), nil
+	p.DefaultDownloadDir = strings.TrimSpace(opts.DefaultDownloadDir)
+	if p.Portable || p.DefaultDownloadDir == "" {
+		p.DefaultDownloadDir = filepath.Join(p.DataDir, "downloads")
+	} else {
+		p.DefaultDownloadDir = filepath.Clean(p.DefaultDownloadDir)
+	}
+	return p.WithCacheDir(opts.CustomCacheDir).WithDownloadDir(""), nil
 }
 
 // WithCacheDir returns a copy using custom when it is a non-empty absolute path, or DefaultCacheDir otherwise.
@@ -85,7 +94,22 @@ func (p Paths) WithCacheDir(custom string) Paths {
 	return out
 }
 
-// EnsureDirs creates every managed application and cache directory if absent.
+// WithDownloadDir returns a copy using custom when it is a non-empty absolute path,
+// or DefaultDownloadDir otherwise.
+func (p Paths) WithDownloadDir(custom string) Paths {
+	out := p
+	root := p.DefaultDownloadDir
+	if cleaned := strings.TrimSpace(custom); cleaned != "" {
+		cleaned = filepath.Clean(cleaned)
+		if filepath.IsAbs(cleaned) {
+			root = cleaned
+		}
+	}
+	out.DownloadDir = root
+	return out
+}
+
+// EnsureDirs creates every canonical application directory.
 func (p Paths) EnsureDirs() error {
 	dirs := []string{
 		p.DataDir,
@@ -98,6 +122,7 @@ func (p Paths) EnsureDirs() error {
 		p.CoversCacheDir,
 		p.WallpaperThumbsDir,
 		p.MarketCacheDir,
+		p.DownloadDir,
 	}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -110,12 +135,13 @@ func (p Paths) EnsureDirs() error {
 // StorageInfo converts resolved paths to a read-only domain projection for the UI layer.
 func (p Paths) StorageInfo() domain.StorageInfo {
 	return domain.StorageInfo{
-		Portable:   p.Portable,
-		DataDir:    p.DataDir,
-		DBPath:     p.DBPath,
+		Portable:      p.Portable,
+		DataDir:       p.DataDir,
+		DBPath:        p.DBPath,
 		PluginsDir:    p.PluginsDir,
 		ThemesDir:     p.ThemesDir,
 		WallpapersDir: p.WallpapersDir,
 		CacheDir:      p.CacheDir,
+		DownloadDir:   p.DownloadDir,
 	}
 }

@@ -10,32 +10,57 @@ import (
 )
 
 func (s *Shell) renderDiscoverPage(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
-	browsePlugins := filterPluginsByCap(snap.Plugins, domain.CapBrowse)
-	if len(browsePlugins) == 0 {
-		card := s.newSurfaceCard(c.Key("discover-empty-card"), tok, pal, mp)
-		card.Children(func() {
-			mygoui.Text(c, "DISCOVER").
-				FontSize(tok.Metrics.FontXS).
-				FontWeight(600).
-				TextColor(toColor(pal.accent))
-			mygoui.Text(c, "尚未启用具备“发现（browse）”能力的在线音源插件。可在“插件市场”内置示例源安装 Subsonic / Navidrome 或 Mock Catalog，也可导入其他兼容 MusicForEV v1 协议的插件。").
-				FontSize(tok.Metrics.FontBody).
-				TextColor(toColor(pal.textSecondary)).
-				LineHeight(1.7)
-			mygoui.Row(c.Key("discover-empty-actions")).Padding(6, 0, 0, 0).Children(func() {
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-goto-plugins", "前往插件市场", true, func() {
-					// Land on the market tab the copy above points at, not the
-					// default "已安装" tab.
-					s.dispatch(domain.Action{Kind: domain.ActionSetPluginsTab, PluginsTab: domain.PluginsTabMarket})
-					s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavPlugins})
-				})
-			})
+	submitDiscoverSearch := func() {
+		q := strings.TrimSpace(s.searchQuery)
+		s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavSearch})
+		// Always run the search, even for an empty query: the host clears the
+		// previous result set, so an empty field never sits above stale hits.
+		s.dispatch(domain.Action{
+			Kind:        domain.ActionRunSearch,
+			StringValue: q,
+			PluginID:    snap.Search.SourceID,
+			CatalogKind: snap.Search.Kind,
 		})
-		return
 	}
 
+	browsePlugins := filterPluginsByCap(snap.Plugins, domain.CapBrowse)
 	disc := snap.Discover
 	mygoui.Column(c.Key("discover-root")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
+		mygoui.Row(c.Key("discover-search-row")).FillWidth().Gap(8).AlignItems(mygoui.Center).Children(func() {
+			mygoui.SearchField(c.Key("discover-search-input"), &s.searchQuery).
+				Grow(1).
+				MinWidth(0).
+				Placeholder("搜索歌曲、艺人或专辑").
+				Label("搜索曲库与插件").
+				OnSubmit(submitDiscoverSearch)
+			s.renderSVGIconButton(c, tok, pal, mp, "discover-cmd-palette", iconCommand, "打开命令面板 (Ctrl+K)", 34, 15, snap.CommandPaletteOpen, func() {
+				s.dispatch(domain.Action{Kind: domain.ActionToggleCommandPalette})
+			})
+		})
+
+		if len(browsePlugins) == 0 {
+			card := s.newSurfaceCard(c.Key("discover-empty-card"), tok, pal, mp)
+			card.Children(func() {
+				mygoui.Text(c, "DISCOVER").
+					FontSize(tok.Metrics.FontXS).
+					FontWeight(600).
+					TextColor(toColor(pal.accent))
+				mygoui.Text(c, "还没有启用支持“发现”的在线音源。可以在“插件”页安装或启用一个音源插件。").
+					FontSize(tok.Metrics.FontBody).
+					TextColor(toColor(pal.textSecondary)).
+					LineHeight(1.7)
+				mygoui.Row(c.Key("discover-empty-actions")).Padding(6, 0, 0, 0).Children(func() {
+					s.renderChoiceChip(c, tok, pal, mp, "", "btn-goto-plugins", "前往插件市场", true, func() {
+						// Land on the market tab the copy above points at, not the
+						// default "已安装" tab.
+						s.dispatch(domain.Action{Kind: domain.ActionSetPluginsTab, PluginsTab: domain.PluginsTabMarket})
+						s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavPlugins})
+					})
+				})
+			})
+			return
+		}
+
 		mygoui.Row(c.Key("discover-sources")).FillWidth().Wrap().Gap(8).AlignItems(mygoui.Center).Children(func() {
 			for _, p := range browsePlugins {
 				pid := p.Manifest.ID
@@ -72,11 +97,6 @@ func (s *Shell) renderDiscoverPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 			})
 		}
 
-		if disc.Collection != nil {
-			s.renderCollectionDetail(c, tok, pal, mp, snap, *disc.Collection)
-			return
-		}
-
 		if len(disc.Page.Sections) > 0 {
 			mygoui.Row(c.Key("discover-sections")).FillWidth().Wrap().Gap(6).Children(func() {
 				for _, sec := range disc.Page.Sections {
@@ -104,7 +124,7 @@ func (s *Shell) renderDiscoverPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 				mygoui.Row(c.Key("discover-tracks-head")).FillWidth().AlignItems(mygoui.Center).Children(func() {
 					mygoui.Text(c, heading).FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
 					mygoui.Spacer(c)
-					mygoui.Text(c, "试听不自动写入个人曲库").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+					mygoui.Text(c, "试听不会自动加入曲库").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 				})
 				s.renderCatalogTrackList(c, tok, pal, mp, snap, "disc-tr", disc.Page.Tracks, false)
 			})
@@ -122,17 +142,47 @@ func (s *Shell) renderDiscoverPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 	})
 }
 
+func collectionKindLabel(kind domain.CatalogKind) string {
+	switch kind {
+	case domain.CatalogAlbum:
+		return "专辑"
+	case domain.CatalogArtist:
+		return "艺人"
+	case domain.CatalogPlaylist:
+		return "歌单"
+	default:
+		return "合集"
+	}
+}
+
+func collectionSourceName(snap domain.Snapshot, sourceID string) string {
+	if sourceID == "local" {
+		return "本地曲库"
+	}
+	for _, p := range snap.Plugins {
+		if p.Manifest.ID == sourceID {
+			if name := strings.TrimSpace(p.Manifest.Name); name != "" {
+				return name
+			}
+		}
+	}
+	return sourceID
+}
+
 func (s *Shell) renderCollectionDetail(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, page domain.CollectionPage) {
 	col := page.Collection
 	tracks := page.Tracks
 	mygoui.Column(c.Key("collection-detail")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
 		mygoui.Row(c.Key("col-detail-bar")).FillWidth().Gap(10).AlignItems(mygoui.Center).Children(func() {
-			s.renderGhostButton(c, tok, pal, mp, "btn-col-back", "← 返回发现", "返回发现页", func() {
+			s.renderGhostButton(c, tok, pal, mp, "btn-col-back", "← 返回", "返回上一页", func() {
 				s.dispatch(domain.Action{Kind: domain.ActionCloseCollection})
 			})
 			if len(tracks) > 0 {
 				s.renderChoiceChip(c, tok, pal, mp, "", "btn-col-play-all", "播放全部", true, func() {
 					s.dispatch(domain.Action{Kind: domain.ActionPlayTrackList, Tracks: tracks, Index: 0})
+				})
+				s.renderGhostButton(c, tok, pal, mp, "btn-col-download-all", "下载全部", "下载合集全部曲目", func() {
+					s.dispatch(domain.Action{Kind: domain.ActionDownloadTracks, Tracks: tracks})
 				})
 			}
 		})
@@ -157,7 +207,7 @@ func (s *Shell) renderCollectionDetail(c *mygoui.Context, tok theme.Tokens, pal 
 					}
 				})
 				mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(6).Children(func() {
-					mygoui.Text(c, strings.ToUpper(string(col.Kind))+" · "+col.SourceID).
+					mygoui.Text(c, collectionKindLabel(col.Kind)+" · "+collectionSourceName(snap, col.SourceID)).
 						FontSize(tok.Metrics.FontXS).
 						FontWeight(600).
 						TextColor(toColor(pal.accent))
@@ -182,6 +232,53 @@ func (s *Shell) renderCollectionDetail(c *mygoui.Context, tok theme.Tokens, pal 
 	})
 }
 
+// renderCollectionPending shows the in-flight or failed state of a collection
+// request. It renders in the same global slot as the detail page so navigation
+// never forces the user into the Discover section.
+func (s *Shell) renderCollectionPending(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+	req := snap.Discover.CollectionReq
+	if req == nil {
+		return
+	}
+	col := *req
+	mygoui.Column(c.Key("collection-pending")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
+		mygoui.Row(c.Key("col-pending-bar")).FillWidth().Gap(10).AlignItems(mygoui.Center).Children(func() {
+			s.renderGhostButton(c, tok, pal, mp, "btn-col-back", "← 返回", "返回上一页", func() {
+				s.dispatch(domain.Action{Kind: domain.ActionCloseCollection})
+			})
+		})
+		card := s.newSurfaceCard(c.Key("col-pending-head"), tok, pal, mp)
+		card.Children(func() {
+			mygoui.Text(c, collectionKindLabel(col.Kind)+" · "+collectionSourceName(snap, col.SourceID)).
+				FontSize(tok.Metrics.FontXS).
+				FontWeight(600).
+				TextColor(toColor(pal.accent))
+			mygoui.Text(c, col.Title).
+				FontSize(22).
+				FontWeight(600).
+				TextColor(toColor(pal.textPrimary))
+			if snap.Discover.CollectionBusy {
+				mygoui.Text(c, "正在载入合集曲目…").
+					FontSize(tok.Metrics.FontSM).
+					TextColor(toColor(pal.textMuted))
+				return
+			}
+			errText := snap.Discover.CollectionError
+			if errText == "" {
+				errText = "合集加载未完成，请重试。"
+			}
+			mygoui.Text(c, errText).
+				FontSize(tok.Metrics.FontSM).
+				TextColor(toColor(tok.Colors.Danger)).
+				LineHeight(1.55)
+			s.renderChoiceChip(c, tok, pal, mp, "", "btn-col-retry", "重试加载", true, func() {
+				cp := col
+				s.dispatch(domain.Action{Kind: domain.ActionOpenCollection, Collection: &cp})
+			})
+		})
+	})
+}
+
 func (s *Shell) renderSearchPage(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	sr := snap.Search
 	searchPlugins := filterPluginsByCap(snap.Plugins, domain.CapSearch)
@@ -199,7 +296,7 @@ func (s *Shell) renderSearchPage(c *mygoui.Context, tok theme.Tokens, pal uiPale
 			mygoui.SearchField(c.Key("search-input"), &s.searchQuery).
 				Grow(1).
 				MinWidth(0).
-				Placeholder("搜索歌曲、艺人或专辑（本地 FTS5 与已启用在线插件）").
+				Placeholder("搜索歌曲、艺人或专辑（本地曲库与已启用的在线音源）").
 				Label("搜索关键词").
 				OnSubmit(submitSearch)
 			s.renderChoiceChip(c, tok, pal, mp, "", "btn-run-search", "搜索", true, submitSearch)
@@ -360,7 +457,7 @@ func (s *Shell) renderCatalogTrackList(c *mygoui.Context, tok theme.Tokens, pal 
 	if snap.Playback.Current != nil {
 		activeKey = snap.Playback.Current.Key
 	}
-	card := mygoui.Column(c.Key(prefix + "-card")).
+	card := mygoui.Column(c.Key(prefix+"-card")).
 		FillWidth().
 		Background(toColor(pal.cardBg)).
 		Border(1, toColor(pal.border)).
@@ -388,6 +485,9 @@ func (s *Shell) renderCatalogTrackList(c *mygoui.Context, tok theme.Tokens, pal 
 				AlignItems(mygoui.Center)
 			hovered := row.Hovered()
 			pressed := row.Pressed()
+			if hovered {
+				s.noteTrackHover(item)
+			}
 			bg := theme.Color{}
 			switch {
 			case pressed:
@@ -445,13 +545,9 @@ func (s *Shell) renderCatalogTrackList(c *mygoui.Context, tok theme.Tokens, pal 
 							fw = 600
 						}
 						mygoui.Text(c, title).FillWidth().SingleLine().FontSize(tok.Metrics.FontBody).FontWeight(fw).TextColor(toColor(tc))
-						mygoui.Text(c, artist).FillWidth().SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+						s.renderTrackArtistLine(c, tok, pal, item, artist, prefix, idx)
 					})
-					if item.Album != "" {
-						mygoui.Box(c).Grow(1).Shrink(1).MinWidth(0).ClipX().Children(func() {
-							mygoui.Text(c, item.Album).FillWidth().SingleLine().FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
-						})
-					}
+					s.renderTrackAlbumCell(c, tok, pal, item, prefix, idx)
 					if showSource {
 						srcLabel := item.SourceID
 						if srcLabel == "local" {
@@ -469,6 +565,7 @@ func (s *Shell) renderCatalogTrackList(c *mygoui.Context, tok theme.Tokens, pal 
 					heart = "♥"
 				}
 				mygoui.Text(c, formatDurationMS(item.DurationMS)).Shrink(0).Width(48).TextAlign(mygoui.End).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+				s.renderDownloadAction(c, tok, pal, mp, snap, prefix, item, true)
 				likeLabel := "红心并收藏 " + title
 				if um.Liked {
 					likeLabel = "取消红心 " + title
@@ -498,6 +595,115 @@ func (s *Shell) renderCatalogTrackList(c *mygoui.Context, tok theme.Tokens, pal 
 				}
 			})
 		}
+	})
+}
+
+// renderCatalogMetaLink renders an inline artist/album link inside a catalog
+// track row. Online tracks open the source collection; local tracks jump to an
+// exact library filter, matching the song inspector links.
+func (s *Shell) renderCatalogMetaLink(c *mygoui.Context, tok theme.Tokens, pal uiPalette, key, text, label string, fontSize float32, color theme.Color, onClick func()) {
+	link := mygoui.Box(c.Key(key)).
+		Padding(0, 2, 0, 2).
+		Radius(tok.Metrics.RadiusSM).
+		Cursor(mygoui.CursorPointer).
+		Role(mygoui.RoleLink).
+		Label(label).
+		Focusable()
+	hovered := link.Hovered()
+	if hovered {
+		color = pal.accent
+		link.Background(toColor(pal.controlHoverBg))
+	}
+	link.OnClick(onClick)
+	link.Children(func() {
+		mygoui.Text(c, text).FontSize(fontSize).TextColor(toColor(color)).SingleLine()
+	})
+}
+
+// renderTrackArtistLine shows the artist subline of a catalog track row. Each
+// online artist with a source id becomes a link to its artist collection;
+// local rows link to the exact library filter.
+func (s *Shell) renderTrackArtistLine(c *mygoui.Context, tok theme.Tokens, pal uiPalette, item domain.Track, fallback, prefix string, idx int) {
+	if item.SourceID == "local" {
+		if name := strings.TrimSpace(item.Artist); name != "" {
+			s.renderCatalogMetaLink(c, tok, pal, fmt.Sprintf("%s-meta-artist-%d", prefix, idx), name, "筛选艺人 "+name, tok.Metrics.FontXS, pal.textMuted, func() {
+				s.dispatch(domain.Action{Kind: domain.ActionFocusLibrary, CatalogKind: domain.CatalogArtist, StringValue: name})
+			})
+			return
+		}
+		mygoui.Text(c, fallback).FillWidth().SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+		return
+	}
+	refs := item.ArtistRefs()
+	if len(refs) == 0 {
+		mygoui.Text(c, fallback).FillWidth().SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+		return
+	}
+	mygoui.Row(c.Key(fmt.Sprintf("%s-meta-artists-%d", prefix, idx))).FillWidth().MinWidth(0).AlignItems(mygoui.Center).Children(func() {
+		for ri, ref := range refs {
+			name := strings.TrimSpace(ref.Name)
+			if name == "" {
+				name = fallback
+			}
+			if name == "" {
+				continue
+			}
+			if ri > 0 {
+				mygoui.Text(c, "、").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+			}
+			refID := strings.TrimSpace(ref.ID)
+			if refID == "" {
+				mygoui.Text(c, name).SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+				continue
+			}
+			artistName := name
+			s.renderCatalogMetaLink(c, tok, pal, fmt.Sprintf("%s-meta-artist-%d-%d", prefix, idx, ri), artistName, "打开艺人 "+artistName, tok.Metrics.FontXS, pal.textMuted, func() {
+				cp := domain.CatalogCollection{
+					SourceID: item.SourceID,
+					ID:       refID,
+					Kind:     domain.CatalogArtist,
+					Title:    artistName,
+					CoverURL: item.CoverRef,
+				}
+				s.dispatch(domain.Action{Kind: domain.ActionOpenCollection, Collection: &cp})
+			})
+		}
+	})
+}
+
+// renderTrackAlbumCell shows the album column of a catalog track row, linked
+// to the source album collection (or the exact local library filter).
+func (s *Shell) renderTrackAlbumCell(c *mygoui.Context, tok theme.Tokens, pal uiPalette, item domain.Track, prefix string, idx int) {
+	album := strings.TrimSpace(item.Album)
+	if album == "" {
+		return
+	}
+	mygoui.Box(c).Grow(1).Shrink(1).MinWidth(0).ClipX().Children(func() {
+		if item.SourceID == "local" {
+			s.renderCatalogMetaLink(c, tok, pal, fmt.Sprintf("%s-meta-album-%d", prefix, idx), album, "筛选专辑 "+album, tok.Metrics.FontSM, pal.textSecondary, func() {
+				s.dispatch(domain.Action{Kind: domain.ActionFocusLibrary, CatalogKind: domain.CatalogAlbum, StringValue: album})
+			})
+			return
+		}
+		if id := item.AlbumID(); id != "" {
+			subtitle := item.AlbumArtistName()
+			if subtitle == "" {
+				subtitle = item.Artist
+			}
+			s.renderCatalogMetaLink(c, tok, pal, fmt.Sprintf("%s-meta-album-%d", prefix, idx), album, "打开专辑 "+album, tok.Metrics.FontSM, pal.textSecondary, func() {
+				cp := domain.CatalogCollection{
+					SourceID: item.SourceID,
+					ID:       id,
+					Kind:     domain.CatalogAlbum,
+					Title:    album,
+					Subtitle: subtitle,
+					CoverURL: item.CoverRef,
+				}
+				s.dispatch(domain.Action{Kind: domain.ActionOpenCollection, Collection: &cp})
+			})
+			return
+		}
+		mygoui.Text(c, album).FillWidth().SingleLine().FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
 	})
 }
 

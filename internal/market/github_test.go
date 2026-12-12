@@ -19,9 +19,9 @@ import (
 
 func TestParseGitHubRepoRef(t *testing.T) {
 	valid := []struct {
-		in        string
-		wantFull  string
-		wantRef   string
+		in       string
+		wantFull string
+		wantRef  string
 	}{
 		{"egoist/mygo-music-youtube-music", "egoist/mygo-music-youtube-music", ""},
 		{"owner/my-plugin@v1.2.3", "owner/my-plugin", "v1.2.3"},
@@ -178,7 +178,7 @@ func TestSearchCommunityReposAndPrepareGitHubInstall(t *testing.T) {
 		t.Fatalf("expected process permissions preserved in preview, got %+v", procPrev.Manifest.Permissions.Process)
 	}
 	joinedWarn := strings.Join(procPrev.Warnings, "\n")
-	if !strings.Contains(joinedWarn, "默认禁止执行") {
+	if !strings.Contains(joinedWarn, "默认关闭") {
 		t.Fatalf("expected explicit default-deny process warning, got %+v", procPrev.Warnings)
 	}
 }

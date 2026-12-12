@@ -34,9 +34,8 @@ func TestUpdateSettingsCardIdleAndCheck(t *testing.T) {
 	if !tt.HasText("检查更新") {
 		t.Fatalf("expected check button in idle state, texts=%q", tt.Texts())
 	}
-	// 尚未检查时说明镜像回退策略，用户才能预期国内网络行为。
-	if !tt.HasText("GitHub 直连失败时会自动尝试镜像站，更新包仍需通过签名校验。") {
-		t.Fatalf("expected mirror fallback description, texts=%q", tt.Texts())
+	if !tt.HasText("检查是否有新版本可用。") {
+		t.Fatalf("expected update action description, texts=%q", tt.Texts())
 	}
 	if err := tt.Click("检查更新"); err != nil {
 		t.Fatalf("check update click failed: %v", err)
@@ -45,7 +44,7 @@ func TestUpdateSettingsCardIdleAndCheck(t *testing.T) {
 		t.Fatalf("expected checking state after dispatch, got %+v", state.Update)
 	}
 	settleTransitions(tt)
-	if !tt.HasText("正在检查…") || !tt.HasText("正在连接 GitHub Release 与镜像站获取版本清单…") {
+	if !tt.HasText("正在检查…") || !tt.HasText("正在检查新版本…") {
 		t.Fatalf("expected checking caption and disabled button, texts=%q", tt.Texts())
 	}
 	found := false
@@ -86,7 +85,7 @@ func TestUpdateSettingsCardAvailableAndInstall(t *testing.T) {
 		t.Fatalf("expected downloading state after dispatch, got %+v", state.Update)
 	}
 	settleTransitions(tt)
-	if !tt.HasText("正在下载…") || !tt.HasText("正在下载并校验") {
+	if !tt.HasText("正在下载…") || !tt.HasText("正在下载更新") {
 		t.Fatalf("expected downloading caption, texts=%q", tt.Texts())
 	}
 	if len(actions) == 0 || actions[len(actions)-1].Kind != domain.ActionInstallUpdate {
@@ -104,7 +103,7 @@ func TestUpdateSettingsCardProgressInstalledAndError(t *testing.T) {
 			Downloaded:     5 * 1024 * 1024,
 			Total:          10 * 1024 * 1024,
 		}, nil)
-		if !tt.HasText("正在下载并校验… 50%（5.0 MB / 10.0 MB）") {
+		if !tt.HasText("正在下载更新… 50%（5.0 MB / 10.0 MB）") {
 			t.Fatalf("expected percentage caption, texts=%q", tt.Texts())
 		}
 	})
@@ -119,7 +118,7 @@ func TestUpdateSettingsCardProgressInstalledAndError(t *testing.T) {
 		}, func(a domain.Action) {
 			actions = append(actions, a)
 		})
-		if !tt.HasText("新版本已下载并通过签名校验，重新启动后生效。") {
+		if !tt.HasText("新版本已下载完成，重新启动后生效。") {
 			t.Fatalf("expected installed hint, texts=%q", tt.Texts())
 		}
 		if err := tt.Click("重新启动以完成更新"); err != nil {
@@ -145,7 +144,7 @@ func TestUpdateSettingsCardProgressInstalledAndError(t *testing.T) {
 		if !tt.HasText("检查更新失败：连接更新服务器超时，请检查网络后重试。") {
 			t.Fatalf("expected error text, texts=%q", tt.Texts())
 		}
-		if !tt.HasText("上次检查未完成，可稍后重试。GitHub 直连失败时会自动尝试镜像站。") {
+		if !tt.HasText("上次检查未完成，可稍后重试。") {
 			t.Fatalf("expected retry hint after failure, texts=%q", tt.Texts())
 		}
 		if !tt.HasText("检查更新") {

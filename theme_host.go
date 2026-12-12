@@ -131,7 +131,7 @@ func (h *themeHost) reloadInternal(announce bool) {
 		} else if announce {
 			customCount := max(len(options)-len(theme.BuiltinOptions()), 0)
 			if customCount > 0 {
-				h.ctrl.SetNotice("已热重载主题目录")
+				h.ctrl.SetNotice("主题已重新加载")
 			}
 		}
 		if h.onThemesReloaded != nil {

@@ -16,6 +16,10 @@ const (
 	localCoverLookupTimeout = 15 * time.Second
 	localCoverSaveTimeout   = 3 * time.Second
 	localCoverMaxDurationMS = 8_000
+	// maxMissingCoverResolve bounds automatic startup artwork lookups so a
+	// library with many art-less local files does not flood plugin searches.
+	// Failed lookups are remembered, so later refreshes continue with the rest.
+	maxMissingCoverResolve = 32
 )
 
 // ensureLocalCover starts a background plugin lookup when a local track has neither
@@ -39,7 +43,37 @@ func (h *audioHost) ensureLocalCover(track domain.Track) {
 		return
 	}
 	h.coverResolveInFlight[track.Key] = true
-	go h.resolveLocalCover(track, providers)
+	go func() {
+		if h.coverResolveSem != nil {
+			h.coverResolveSem <- struct{}{}
+			defer func() { <-h.coverResolveSem }()
+		}
+		h.resolveLocalCover(track, providers)
+	}()
+}
+
+// RequestMissingLocalCovers starts fallback artwork lookups for a bounded
+// batch of in-library local tracks that have no embedded or folder cover. It
+// must be called on the UI main thread. Repeat calls are cheap: in-flight and
+// negative results are remembered until plugins are reloaded.
+func (h *audioHost) RequestMissingLocalCovers(tracks []domain.Track, limit int) {
+	if h == nil || h.closed || limit <= 0 {
+		return
+	}
+	started := 0
+	for _, tr := range tracks {
+		if started >= limit {
+			return
+		}
+		if tr.SourceID != source.LocalSourceID || tr.Key == "" || tr.CoverRef != "" {
+			continue
+		}
+		if h.coverResolveInFlight[tr.Key] || h.coverResolveMisses[tr.Key] {
+			continue
+		}
+		h.ensureLocalCover(tr)
+		started++
+	}
 }
 
 // clearCoverMisses allows retries after plugins are enabled, disabled, or reloaded.
@@ -100,6 +134,10 @@ func (h *audioHost) resolveLocalCover(track domain.Track, providers []source.Sea
 		// Patch the queue even when the user has already skipped away: the persisted
 		// ref covers restarts, and the queue copy needs it if the track is replayed.
 		h.engine.UpdateTrackCover(track.Key, coverName)
+		// The library row reads an immutable snapshot; update it and decode the
+		// freshly cached cover so the artwork appears without a full reload.
+		h.ctrl.PatchLibraryTrackCover(track.Key, coverName)
+		h.prefetchCoverRefs([]string{coverName})
 	})
 }
 

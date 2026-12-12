@@ -42,6 +42,8 @@ type AppSettings struct {
 	CloseAction            CloseAction       `json:"close_action"`
 	CacheDir               string            `json:"cache_dir"`
 	CacheMaxBytes          int64             `json:"cache_max_bytes"`
+	StreamQuality          StreamQuality     `json:"stream_quality"`
+	DownloadDir            string            `json:"download_dir,omitempty"`
 	LocalFolders           []string          `json:"local_folders,omitempty"`
 	FluidInMainWindow      bool              `json:"fluid_in_main_window"`
 	ReducedMotion          bool              `json:"reduced_motion"`
@@ -74,6 +76,7 @@ func DefaultSettings() AppSettings {
 		ThemeMode:              ThemeModeLight,
 		CloseAction:            CloseActionTray,
 		CacheMaxBytes:          DefaultCacheMaxBytes,
+		StreamQuality:          DefaultStreamQuality,
 		FluidInMainWindow:      false,
 		ReducedMotion:          false,
 		Wallpaper:              DefaultWallpaperSettings(),
@@ -167,6 +170,13 @@ func (s AppSettings) Normalize() (AppSettings, []string) {
 	} else if out.CacheMaxBytes > MaxCacheMaxBytes {
 		out.CacheMaxBytes = MaxCacheMaxBytes
 	}
+	if !out.StreamQuality.Valid() {
+		if out.StreamQuality != "" {
+			warnings = append(warnings, "在线音质设置无效，已回退为较高音质")
+		}
+		out.StreamQuality = def.StreamQuality
+	}
+	out.DownloadDir = strings.TrimSpace(out.DownloadDir)
 	if len(out.LocalFolders) > 0 {
 		seen := make(map[string]bool, len(out.LocalFolders))
 		dedup := make([]string, 0, len(out.LocalFolders))

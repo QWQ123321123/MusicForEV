@@ -577,7 +577,7 @@ func TestShellWallpaperBackdropActuallyRenders(t *testing.T) {
 		Wallpapers: []domain.WallpaperItem{{ID: "white.png", Name: "white", Kind: domain.WallpaperKindImage}},
 	}, stubWallpaperMedia{bitmaps: map[string]*mygoui.Bitmap{"white.png": white}}, nil)
 	settleTransitions(tt)
-	favRect, ok := tt.Find("还没有红心曲目。点击任意本地或在线曲目旁的 ♡ 即可自动收藏并归档至个人曲库，不会因插件更新或卸载丢失。")
+	favRect, ok := tt.Find("还没有红心曲目。点击任意本地或在线曲目旁的 ♡ 即可自动收藏并加入曲库，不会因插件更新或卸载丢失。")
 	if !ok {
 		t.Fatalf("expected favorites empty card text: %q", tt.Texts())
 	}
@@ -748,6 +748,58 @@ func TestShellLibraryQueueAndPlaybackControls(t *testing.T) {
 	}
 }
 
+func TestShellHoverArmsAndCancelsTrackPrepare(t *testing.T) {
+	tr := domain.Track{
+		Key: "hover:1", SourceID: "hover", ItemID: "1", Title: "悬停测试曲目",
+		Artist: "Aoi", Album: "Quiet", DurationMS: 200000, Available: true,
+	}
+	var prepared []domain.TrackKey
+	cancels := 0
+	_, _, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:       domain.NavLibrary,
+		Settings:      domain.DefaultSettings(),
+		LibraryTracks: []domain.Track{tr},
+	}, nil, func(action domain.Action) {
+		switch action.Kind {
+		case domain.ActionPrepareTrack:
+			if action.Track != nil {
+				prepared = append(prepared, action.Track.Key)
+			}
+		case domain.ActionCancelTrackPrepare:
+			cancels++
+		}
+	})
+
+	rect, ok := tt.Find("悬停测试曲目")
+	if !ok {
+		t.Fatalf("hover track row not found: %q", tt.Texts())
+	}
+	tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+	tt.Frame()
+	if len(prepared) != 1 || prepared[0] != tr.Key {
+		t.Fatalf("hover prepare = %v, want exactly [%q]", prepared, tr.Key)
+	}
+
+	// Resting on the row across repaints must not arm a second prepare.
+	tt.Frame()
+	tt.Frame()
+	if len(prepared) != 1 {
+		t.Fatalf("hover prepare repeated on rebuild: %v", prepared)
+	}
+
+	// Moving off every track row cancels the pending prepare exactly once.
+	tt.Move(600, 1240)
+	tt.Frame()
+	if cancels == 0 {
+		t.Fatal("leaving the track row must cancel the prepared stream")
+	}
+	armed := cancels
+	tt.Frame()
+	if cancels != armed {
+		t.Fatalf("cancel repeated on later frames: %d -> %d", armed, cancels)
+	}
+}
+
 func TestShellTransportButtonAnimationsSettleCleanly(t *testing.T) {
 	track := domain.Track{Key: "local:1", SourceID: "local", ItemID: "1", Title: "风铃", DurationMS: 180000, Available: true}
 	for _, reduced := range []bool{false, true} {
@@ -865,7 +917,7 @@ func TestShellPluginsDiscoverAndSearchFlow(t *testing.T) {
 	if shell.pluginDraftSecs[1] != "" {
 		t.Fatal("expected secret input draft to be cleared right after dispatch")
 	}
-	if err := tt.Click("授权主机"); err != nil {
+	if err := tt.Click("授权访问"); err != nil {
 		t.Fatalf("grant local network failed: %v", err)
 	}
 
@@ -881,7 +933,7 @@ func TestShellPluginsDiscoverAndSearchFlow(t *testing.T) {
 	}
 
 	if err := tt.Click("搜索曲库与插件"); err != nil {
-		t.Fatalf("focus sidebar search field failed: %v", err)
+		t.Fatalf("focus discover search field failed: %v", err)
 	}
 	tt.Key(0, mygoui.KeyEnter)
 	settleTransitions(tt)
@@ -935,8 +987,8 @@ func TestShellPluginListMarksMyGoCompatibility(t *testing.T) {
 	})
 	tt.SetSize(1120, 900)
 	settleTransitions(tt)
-	if !tt.HasText("v0.3.0 · 运行中 · MyGo 兼容") {
-		t.Fatalf("expected MyGo compatibility marker in plugin list: %q", tt.Texts())
+	if !tt.HasText("v0.3.0 · 运行中") {
+		t.Fatalf("expected plugin runtime status in plugin list: %q", tt.Texts())
 	}
 }
 
@@ -989,7 +1041,7 @@ func TestShellMarketplaceTabsPreviewAndEscalation(t *testing.T) {
 	tt.SetSize(1120, 2600)
 	settleTransitions(tt)
 
-	if !tt.HasText("权限变更警示 · 请仔细确认后再更新") || !tt.HasText("已验证发布者（Ed25519 签名匹配）") {
+	if !tt.HasText("权限变更警示 · 请仔细确认后再更新") || !tt.HasText("发布者已验证") {
 		t.Fatalf("expected escalation warning and verified signature in preview: %q", tt.Texts())
 	}
 	if err := tt.Click("更新至 v2.0.0"); err != nil {
@@ -1004,7 +1056,7 @@ func TestShellMarketplaceTabsPreviewAndEscalation(t *testing.T) {
 	if err := tt.Click("添加订阅源"); err != nil {
 		t.Fatalf("add market source click failed: %v", err)
 	}
-	if err := tt.Click("载入离线 Mock Catalog 示例源"); err != nil {
+	if err := tt.Click("载入内置示例"); err != nil {
 		t.Fatalf("load demo source click failed: %v", err)
 	}
 
@@ -1208,12 +1260,12 @@ func TestShellPlaylistsTagsSmartAndStatsFlow(t *testing.T) {
 	if err := tt.Click("设置"); err != nil {
 		t.Fatalf("navigate to settings failed: %v", err)
 	}
-	tt.SetSize(1180, 2900)
+	tt.SetSize(1180, 3500)
 	settleTransitions(tt)
-	if err := tt.Click("导出脱敏 JSON 备份"); err != nil {
+	if err := tt.Click("导出备份"); err != nil {
 		t.Fatalf("click export backup failed: %v", err)
 	}
-	if err := tt.Click("导入 JSON 备份"); err != nil {
+	if err := tt.Click("导入备份"); err != nil {
 		t.Fatalf("click import backup failed: %v", err)
 	}
 
@@ -1768,14 +1820,14 @@ func TestShellPluginAutoHostSuggestionPreviewHintsAndFileDrop(t *testing.T) {
 	tt.Frame()
 
 	// Import preview must display explicit missing host authorization guidance.
-	if !tt.HasText("安装后需授权网络主机") || !tt.HasText("默认配置涉及未授权主机：192.168.1.20:4533") {
+	if !tt.HasText("安装后需授权网络访问") || !tt.HasText("默认配置涉及未授权主机：192.168.1.20:4533") {
 		t.Fatalf("expected explicit host auth hint in import preview: %q", tt.Texts())
 	}
 	state.ImportPreview = nil
 	tt.Frame()
 
 	// Detail panel must auto-suggest unauthorized host from plugin config URL with one-click grant.
-	if !tt.HasText("检测到插件配置中的未授权主机") {
+	if !tt.HasText("检测到插件配置中的未授权地址") {
 		t.Fatalf("expected auto-suggested host banner in plugin detail: %q", tt.Texts())
 	}
 	if err := tt.Click("一键授权 192.168.1.20:4533"); err != nil {
@@ -1931,7 +1983,7 @@ func TestShellMarketTabEmbedsCommunityDiscovery(t *testing.T) {
 	if !tt.HasText("Navidrome Feed") {
 		t.Fatalf("expected subscribed market entry rendered in merged tab: %q", tt.Texts())
 	}
-	if !tt.HasText("GITHUB 社区发现") || !tt.HasText("navidrome-plugin") {
+	if !tt.HasText("社区插件") || !tt.HasText("navidrome-plugin") {
 		t.Fatalf("expected GitHub community discovery embedded below the marketplace: %q", tt.Texts())
 	}
 	if tt.HasText("社区发现（") {
@@ -2092,7 +2144,7 @@ func TestShellProcessPermissionPreviewAndGrants(t *testing.T) {
 	tt.SetSize(1160, 920)
 	tt.Frame()
 
-	if !tt.HasText("声明白名单：ffmpeg，/opt/homebrew/bin/ffmpeg（安装后默认禁用，需手动授权）") {
+	if !tt.HasText("可运行以下程序：ffmpeg，/opt/homebrew/bin/ffmpeg（默认关闭，需要手动授权）") {
 		t.Fatalf("expected import preview to disclose process allowlist: %q", tt.Texts())
 	}
 	if err := tt.Click("确认安装并授权外部程序"); err != nil {
@@ -2111,7 +2163,7 @@ func TestShellProcessPermissionPreviewAndGrants(t *testing.T) {
 	// Dismiss preview and test process grant/revoke UI controls.
 	state.ImportPreview = nil
 	tt.Frame()
-	if !tt.HasText("外部程序授权（受控子进程）") || !tt.HasText("未授权 · 本机已检测到") {
+	if !tt.HasText("外部程序授权") || !tt.HasText("未授权 · 本机已检测到") {
 		t.Fatalf("expected controlled subprocess grant section in plugin detail: %q", tt.Texts())
 	}
 	if err := tt.Click("允许运行"); err != nil {
@@ -2956,7 +3008,7 @@ func TestShellQueueDrawerBlocksBackgroundControls(t *testing.T) {
 	track := domain.Track{Key: "local:q", SourceID: "local", ItemID: "q", Title: "队列曲", DurationMS: 60_000}
 	var actions []domain.Action
 	state, _, tt := newTestShellWithMedia(domain.Snapshot{
-		Section:  domain.NavLibrary,
+		Section:  domain.NavDiscover,
 		Settings: domain.DefaultSettings(),
 		Playback: domain.PlaybackSnapshot{
 			Status:  domain.PlaybackPaused,
@@ -2970,7 +3022,7 @@ func TestShellQueueDrawerBlocksBackgroundControls(t *testing.T) {
 	state.QueueOpen = true
 	tt.Frame()
 	if err := tt.Click("搜索曲库与插件"); err == nil {
-		t.Fatal("sidebar search must be unreachable behind the queue scrim")
+		t.Fatal("discover search must be unreachable behind the queue scrim")
 	}
 	if err := tt.Click("歌曲"); err == nil {
 		t.Fatal("sidebar navigation must be unreachable behind the queue scrim")
@@ -2989,12 +3041,12 @@ func TestShellQueueDrawerBlocksBackgroundControls(t *testing.T) {
 	}
 }
 
-func TestShellEmptySidebarSearchClearsStaleResults(t *testing.T) {
+func TestShellEmptyDiscoverSearchClearsStaleResults(t *testing.T) {
 	old := domain.Track{Key: "local:old", SourceID: "local", ItemID: "old", Title: "旧查询结果", DurationMS: 60_000}
 	var actions []domain.Action
 	var state *domain.Snapshot
 	state, _, tt := newTestShellWithMedia(domain.Snapshot{
-		Section:  domain.NavLibrary,
+		Section:  domain.NavDiscover,
 		Settings: domain.DefaultSettings(),
 		Search: domain.SearchState{
 			Query:  "旧查询",
@@ -3010,7 +3062,7 @@ func TestShellEmptySidebarSearchClearsStaleResults(t *testing.T) {
 	tt.SetSize(1180, 900)
 	settleTransitions(tt)
 	if err := tt.Click("搜索曲库与插件"); err != nil {
-		t.Fatalf("focus sidebar search: %v", err)
+		t.Fatalf("focus discover search: %v", err)
 	}
 	tt.Key(0, mygoui.KeyEnter)
 	tt.Frame()
@@ -3018,13 +3070,119 @@ func TestShellEmptySidebarSearchClearsStaleResults(t *testing.T) {
 		t.Fatalf("empty submit must navigate and clear search, actions=%+v", actions)
 	}
 	if q := actions[1].StringValue; q != "" {
-		t.Fatalf("empty sidebar query must dispatch an empty search, got %q", q)
+		t.Fatalf("empty discover query must dispatch an empty search, got %q", q)
 	}
 	if state.Search.Query != "" || len(state.Search.Tracks) != 0 {
 		t.Fatalf("stale search state survived empty submit: %+v", state.Search)
 	}
 	if tt.HasText("旧查询结果") {
 		t.Fatalf("stale result still rendered: %q", tt.Texts())
+	}
+}
+
+func TestShellSearchFieldLivesInDiscover(t *testing.T) {
+	var actions []domain.Action
+	_, _, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:  domain.NavLibrary,
+		Settings: domain.DefaultSettings(),
+	}, nil, func(a domain.Action) { actions = append(actions, a) })
+	tt.SetSize(1180, 900)
+	tt.Frame()
+
+	if err := tt.Click("搜索曲库与插件"); err == nil {
+		t.Fatal("search field must not live in the sidebar anymore")
+	}
+
+	if err := tt.Click("发现"); err != nil {
+		t.Fatalf("navigate discover failed: %v", err)
+	}
+	settleTransitions(tt)
+	if err := tt.Click("搜索曲库与插件"); err != nil {
+		t.Fatalf("focus discover search field failed: %v", err)
+	}
+	tt.Type("夜雨")
+	tt.Key(0, mygoui.KeyEnter)
+	settleTransitions(tt)
+
+	navIdx := -1
+	for i := range actions {
+		if actions[i].Kind == domain.ActionNavigate && actions[i].Section == domain.NavSearch {
+			navIdx = i
+			break
+		}
+	}
+	if navIdx < 0 || navIdx+1 >= len(actions) || actions[navIdx+1].Kind != domain.ActionRunSearch {
+		t.Fatalf("discover search submit actions = %+v", actions)
+	}
+	if actions[navIdx+1].StringValue != "夜雨" {
+		t.Fatalf("search query = %q", actions[navIdx+1].StringValue)
+	}
+}
+
+func TestShellDiscoverTrackArtistAlbumLinksOpenCollections(t *testing.T) {
+	manifest := domain.PluginManifest{
+		SchemaVersion: 1,
+		ID:            "plug",
+		Name:          "Plug",
+		Version:       "1.0.0",
+		Main:          "index.js",
+		Capabilities:  []domain.PluginCapability{domain.CapBrowse},
+	}
+	tr := domain.Track{
+		Key:        "plug:1",
+		SourceID:   "plug",
+		ItemID:     "1",
+		Title:      "Night Rain",
+		Artist:     "Aoi",
+		Album:      "Quiet",
+		DurationMS: 205_000,
+		Available:  true,
+		ExtraJSON:  `{"albumId":"al-1","artists":[{"id":"ar-a","name":"Aoi"}]}`,
+	}
+	var actions []domain.Action
+	_, _, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:  domain.NavDiscover,
+		Settings: domain.DefaultSettings(),
+		Plugins:  []domain.PluginInfo{{Manifest: manifest, Enabled: true, Loaded: true}},
+		Discover: domain.DiscoverState{
+			SourceID: "plug",
+			Page:     domain.BrowsePage{SourceID: "plug", Title: "发现", Tracks: []domain.Track{tr}},
+		},
+	}, nil, func(a domain.Action) { actions = append(actions, a) })
+	tt.SetSize(1180, 1200)
+	tt.Frame()
+
+	if !tt.HasText("Aoi") || !tt.HasText("Quiet") {
+		t.Fatalf("discover track row missing metadata: %q", tt.Texts())
+	}
+	if err := tt.Click("打开艺人 Aoi"); err != nil {
+		t.Fatalf("click artist link failed: %v", err)
+	}
+	if err := tt.Click("打开专辑 Quiet"); err != nil {
+		t.Fatalf("click album link failed: %v", err)
+	}
+
+	var artist, album *domain.Action
+	for i := range actions {
+		a := actions[i]
+		if a.Kind == domain.ActionPlayTrackList {
+			t.Fatalf("artist/album link click must not start playback: %+v", actions)
+		}
+		if a.Kind != domain.ActionOpenCollection || a.Collection == nil {
+			continue
+		}
+		switch a.Collection.Kind {
+		case domain.CatalogArtist:
+			artist = &a
+		case domain.CatalogAlbum:
+			album = &a
+		}
+	}
+	if artist == nil || artist.Collection.ID != "ar-a" || artist.Collection.Title != "Aoi" {
+		t.Fatalf("artist collection action = %+v", artist)
+	}
+	if album == nil || album.Collection.ID != "al-1" || album.Collection.Title != "Quiet" {
+		t.Fatalf("album collection action = %+v", album)
 	}
 }
 

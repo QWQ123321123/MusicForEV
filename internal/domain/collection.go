@@ -58,6 +58,10 @@ type LibraryFilter struct {
 	MinRating          int
 	IncludeUnavailable bool
 	Query              string
+	// Album and Artist narrow the library to exact metadata matches when set
+	// from a clicked track credit (local albums/artists).
+	Album  string
+	Artist string
 }
 
 // Clone detaches tag ID slices.

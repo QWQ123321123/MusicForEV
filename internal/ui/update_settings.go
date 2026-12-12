@@ -15,15 +15,15 @@ import (
 func (s *Shell) renderUpdateSettingsCard(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	u := snap.Update
 	version := displayAppVersion(u.CurrentVersion)
-	status := "尚未检查更新。GitHub 直连失败时会自动尝试镜像站，更新包仍需通过签名校验。"
+	status := "尚未检查更新。"
 	if u.Error != "" && !u.Checking && !u.Downloading {
-		status = "上次检查未完成，可稍后重试。GitHub 直连失败时会自动尝试镜像站。"
+		status = "上次检查未完成，可稍后重试。"
 	}
 	if u.Checked && u.Available == nil && !u.Checking && u.Error == "" {
-		status = "当前已是最新版本。更新包通过 GitHub Release 分发，并经 Ed25519 签名校验。"
+		status = "当前已是最新版本。"
 	}
 	if u.Checking {
-		status = "正在连接 GitHub Release 与镜像站获取版本清单…"
+		status = "正在检查新版本…"
 	}
 
 	s.renderSettingsCard(c, tok, pal, mp, "settings-update", "软件更新", func() {
@@ -63,7 +63,7 @@ func (s *Shell) renderUpdateSettingsCard(c *mygoui.Context, tok theme.Tokens, pa
 		}
 
 		if u.Installed {
-			mygoui.Text(c.Key("update-installed"), "新版本已下载并通过签名校验，重新启动后生效。").
+			mygoui.Text(c.Key("update-installed"), "新版本已下载完成，重新启动后生效。").
 				FontSize(tok.Metrics.FontXS).
 				TextColor(toColor(pal.accent)).
 				LineHeight(1.5)
@@ -130,9 +130,9 @@ func updateActionTitle(u domain.UpdateState) string {
 	case u.Installed:
 		return "应用更新"
 	case u.Downloading:
-		return "正在下载并校验"
+		return "正在下载更新"
 	case u.Checking:
-		return "正在检查版本"
+		return "正在检查更新"
 	case u.Available != nil:
 		return "下载并安装"
 	default:
@@ -143,20 +143,20 @@ func updateActionTitle(u domain.UpdateState) string {
 func updateActionDescription(u domain.UpdateState) string {
 	switch {
 	case u.Installed:
-		return "更新已暂存到安装目录，重新启动 MusicForEV 后切换为新版本。"
+		return "更新已准备好，重新启动 MusicForEV 后生效。"
 	case u.Downloading:
-		return "下载完成后会原地替换程序文件，播放状态在重启前保持不变。"
+		return "下载完成后会自动安装，重新启动前播放状态保持不变。"
 	case u.Available != nil:
-		return "下载经过 Ed25519 签名校验的安装包并原地更新，重启后生效。"
+		return "下载并安装新版本，完成后重新启动即可生效。"
 	default:
-		return "通过 GitHub Release 检查新版本；国内网络无法直连时会自动切换镜像站。"
+		return "检查是否有新版本可用。"
 	}
 }
 
 func updateDownloadCaption(u domain.UpdateState) string {
 	if u.Total > 0 {
 		pct := int(u.Progress()*100 + 0.5)
-		return fmt.Sprintf("正在下载并校验… %d%%（%s / %s）", pct, formatBytes(u.Downloaded), formatBytes(u.Total))
+		return fmt.Sprintf("正在下载更新… %d%%（%s / %s）", pct, formatBytes(u.Downloaded), formatBytes(u.Total))
 	}
 	return fmt.Sprintf("正在准备下载… 已接收 %s", formatBytes(u.Downloaded))
 }

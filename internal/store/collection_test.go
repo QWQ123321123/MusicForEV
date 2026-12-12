@@ -389,8 +389,8 @@ func TestPlaylistDedupeMigrationCollapsesLegacyDuplicates(t *testing.T) {
 	if err != nil || len(entries) != 1 || entries[0].Item.TrackKey != "local:dup" {
 		t.Fatalf("expected legacy duplicates collapsed to one entry, entries=%+v err=%v", entries, err)
 	}
-	if ver, err := s2.SchemaVersion(ctx); err != nil || ver != 4 {
-		t.Fatalf("SchemaVersion = (%d, %v), want (4, nil)", ver, err)
+	if ver, err := s2.SchemaVersion(ctx); err != nil || ver != 5 {
+		t.Fatalf("SchemaVersion = (%d, %v), want (5, nil)", ver, err)
 	}
 	if _, err := s2.db.Execute(ctx, `INSERT INTO playlist_items (
 		playlist_id, position, track_key, snap_title, snap_artist, snap_album, snap_duration_ms, added_at

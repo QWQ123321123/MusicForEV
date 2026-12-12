@@ -271,7 +271,7 @@ func (s *Service) PrepareInstall(ctx context.Context, entry domain.MarketEntry) 
 		}
 		demo, ok := bundle.plugins[entry.ID]
 		if !ok || entry.Download.URL != builtinPackageURL(entry.ID) {
-			return domain.PluginImportPreview{}, errors.New("内置市场插件包索引与本地资源不一致，已拒绝安装")
+			return domain.PluginImportPreview{}, errors.New("内置插件包与示例源不一致，已拒绝安装")
 		}
 		reader = io.NopCloser(bytes.NewReader(demo.zipBytes))
 	} else {
@@ -325,10 +325,10 @@ func (s *Service) PrepareInstall(ctx context.Context, entry domain.MarketEntry) 
 		return domain.PluginImportPreview{}, perr
 	}
 	if preview.Manifest.ID != entry.ID {
-		return domain.PluginImportPreview{}, fmt.Errorf("插件包内 id（%s）与市场索引（%s）不一致，已拒绝安装", preview.Manifest.ID, entry.ID)
+		return domain.PluginImportPreview{}, fmt.Errorf("插件包标识（%s）与订阅源（%s）不一致，已拒绝安装", preview.Manifest.ID, entry.ID)
 	}
 	if preview.Manifest.Version != entry.Version {
-		return domain.PluginImportPreview{}, fmt.Errorf("插件包内版本（v%s）与市场索引（v%s）不一致，已拒绝安装", preview.Manifest.Version, entry.Version)
+		return domain.PluginImportPreview{}, fmt.Errorf("插件包版本（v%s）与订阅源（v%s）不一致，已拒绝安装", preview.Manifest.Version, entry.Version)
 	}
 	if err := plugin.CheckPermissionsWithinDeclared(entry.Permissions, preview.Manifest.Permissions); err != nil {
 		return domain.PluginImportPreview{}, err
@@ -342,7 +342,7 @@ func (s *Service) PrepareInstall(ctx context.Context, entry domain.MarketEntry) 
 	preview.SHA256 = actualDigest
 	preview.Signed = signed
 	if !signed {
-		preview.Warnings = append(preview.Warnings, "该插件包未附带 Ed25519 发布者签名，仅通过了 SHA-256 完整性校验，请确认信任此订阅源。")
+		preview.Warnings = append(preview.Warnings, "该插件包没有发布者验证信息，请确认信任此订阅源后再安装。")
 	}
 	keep = true
 	return preview, nil
@@ -411,7 +411,7 @@ func (s *Service) fetchSingleSource(ctx context.Context, src domain.MarketSource
 		return s.store.UpdateMarketSourceFetchStatus(ctx, src.ID, "", "", src.ETag, src.LastModified, now, "")
 	}
 	if resp.StatusCode != http.StatusOK {
-		msg := fmt.Sprintf("HTTP %d", resp.StatusCode)
+		msg := fmt.Sprintf("服务器返回错误码 %d", resp.StatusCode)
 		_ = s.store.UpdateMarketSourceFetchStatus(ctx, src.ID, "", "", src.ETag, src.LastModified, src.LastFetchedAt, msg)
 		return fmt.Errorf("%s 同步失败：%s", src.Name, msg)
 	}
@@ -423,7 +423,7 @@ func (s *Service) fetchSingleSource(ctx context.Context, src domain.MarketSource
 		return fmt.Errorf("%s 读取失败：%s", src.Name, msg)
 	}
 	if int64(len(raw)) > MaxIndexBytes {
-		msg := fmt.Sprintf("索引体积超过 %d MiB 上限", MaxIndexBytes/(1024*1024))
+		msg := fmt.Sprintf("订阅源内容超过 %d MiB 上限", MaxIndexBytes/(1024*1024))
 		_ = s.store.UpdateMarketSourceFetchStatus(ctx, src.ID, "", "", src.ETag, src.LastModified, src.LastFetchedAt, msg)
 		return fmt.Errorf("%s：%s", src.Name, msg)
 	}
@@ -431,7 +431,7 @@ func (s *Service) fetchSingleSource(ctx context.Context, src domain.MarketSource
 	if err != nil {
 		msg := plugin.RedactText(err.Error())
 		_ = s.store.UpdateMarketSourceFetchStatus(ctx, src.ID, "", "", src.ETag, src.LastModified, src.LastFetchedAt, msg)
-		return fmt.Errorf("%s 校验失败：%s", src.Name, msg)
+		return fmt.Errorf("%s 内容无效：%s", src.Name, msg)
 	}
 	if err := s.writeSnapshotAtomic(src.ID, raw); err != nil {
 		return err
@@ -503,12 +503,12 @@ func builtinPackageURL(pluginID string) string {
 func (s *Service) getDemoBundle() (*demoBundle, error) {
 	s.demoOnce.Do(func() {
 		if s.demoFS == nil {
-			s.demoErr = errors.New("当前构建未内嵌本地示例插件资源")
+			s.demoErr = errors.New("当前版本未包含内置示例插件")
 			return
 		}
 		dirs, err := fs.ReadDir(s.demoFS, ".")
 		if err != nil {
-			s.demoErr = fmt.Errorf("读取内嵌示例插件失败：%w", err)
+			s.demoErr = errors.New("读取内置示例插件失败")
 			return
 		}
 		plugins := map[string]demoPlugin{}
@@ -530,7 +530,7 @@ func (s *Service) getDemoBundle() (*demoBundle, error) {
 				names = append(names, p)
 				return nil
 			}); err != nil || len(names) == 0 {
-				s.demoErr = fmt.Errorf("读取内嵌示例插件 %s 失败", dir.Name())
+				s.demoErr = fmt.Errorf("读取内置示例插件 %s 失败", dir.Name())
 				return
 			}
 			sort.Strings(names)
@@ -566,11 +566,11 @@ func (s *Service) getDemoBundle() (*demoBundle, error) {
 			}
 			mf, err := plugin.ParseAndValidateManifest(rawMF)
 			if err != nil {
-				s.demoErr = fmt.Errorf("内嵌示例插件 %s 清单无效：%w", dir.Name(), err)
+				s.demoErr = fmt.Errorf("内置示例插件 %s 的配置无效：%w", dir.Name(), err)
 				return
 			}
 			if _, dup := plugins[mf.ID]; dup {
-				s.demoErr = fmt.Errorf("内嵌示例插件存在重复 id %q", mf.ID)
+				s.demoErr = fmt.Errorf("内置示例插件存在重复标识 %q", mf.ID)
 				return
 			}
 			zipBytes := zipBuf.Bytes()
@@ -592,11 +592,11 @@ func (s *Service) getDemoBundle() (*demoBundle, error) {
 					SHA256: hex.EncodeToString(sum[:]),
 					Size:   int64(len(zipBytes)),
 				},
-				Changelog: "内置离线插件包，零外部下载，完整走 SHA-256 与权限预览安装流程。",
+				Changelog: "内置离线插件，无需联网，安装前可预览权限。",
 			})
 		}
 		if len(rawEntries) == 0 {
-			s.demoErr = errors.New("内嵌示例插件目录为空")
+			s.demoErr = errors.New("内置示例插件目录为空")
 			return
 		}
 		sort.Slice(rawEntries, func(i, j int) bool { return rawEntries[i].ID < rawEntries[j].ID })

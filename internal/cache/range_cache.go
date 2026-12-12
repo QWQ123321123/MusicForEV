@@ -28,7 +28,11 @@ const (
 	DefaultChunkSize int64 = 64 * 1024
 	// DefaultMaxEntryBytes caps any single cached remote audio stream at 512 MiB.
 	DefaultMaxEntryBytes int64 = 512 * 1024 * 1024
-	prefetchAheadChunks        = 6
+	// prefetchAheadChunks is how many chunks past the wanted one the fetch worker keeps
+	// filling. Twelve 64 KiB chunks keep roughly 768 KiB of audio ready ahead of the
+	// decoder and of the hover prewarm, so playback keeps decoding from disk instead of
+	// waiting on the network after a small skip or a slow CDN response.
+	prefetchAheadChunks = 12
 	// partialMarkBytes bounds how much freshly received audio is buffered before readers are
 	// woken, so playback can start before a whole chunk has been fetched.
 	partialMarkBytes = 16 * 1024

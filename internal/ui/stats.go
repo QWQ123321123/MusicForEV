@@ -141,7 +141,7 @@ func (s *Shell) renderStatsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 
 		recentCard := s.newSurfaceCard(c.Key("stats-recent-card"), tok, pal, mp)
 		recentCard.Children(func() {
-			mygoui.Text(c, "最近播放流水").FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
+			mygoui.Text(c, "最近播放").FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
 			if len(rep.Recent) == 0 {
 				mygoui.Text(c, "该时间范围内暂无有效播放记录。").FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textMuted))
 				return

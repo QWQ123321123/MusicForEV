@@ -101,20 +101,20 @@ func (s *Shell) renderMarketCatalog(c *mygoui.Context, tok theme.Tokens, pal uiP
 	if len(mk.Sources) == 0 {
 		card := s.newSurfaceCard(c.Key("market-empty-sources"), tok, pal, mp)
 		card.Children(func() {
-			mygoui.Text(c, "PLUGIN MARKET · SUBSCRIPTION AGGREGATOR").
+			mygoui.Text(c, "插件市场").
 				FontSize(tok.Metrics.FontXS).
 				FontWeight(600).
 				TextColor(toColor(pal.accent))
-			mygoui.Text(c, "MusicForEV 不内置任何抓取商业平台的第三方源。你可以手动订阅社区维护的 https:// 索引（market-index.json），或一键载入仓库自带的离线示例源进行体验。").
+			mygoui.Text(c, "这里没有预置订阅源。你可以添加社区维护的订阅源，或载入内置的离线示例体验。").
 				FontSize(tok.Metrics.FontBody).
 				TextColor(toColor(pal.textSecondary)).
 				LineHeight(1.7)
-			mygoui.Text(c, "尚未添加订阅源时，可直接使用下方 GitHub 社区发现检索并安装公开插件仓库；所有下载包均在宿主侧强制校验文件大小与 SHA-256（支持可选 Ed25519 发布者签名），安装与更新前会比对真实权限并弹出预览确认。").
+			mygoui.Text(c, "尚未添加订阅源时，也可以直接浏览并安装下方列出的社区插件。安装前会显示插件需要的权限。").
 				FontSize(tok.Metrics.FontXS).
 				TextColor(toColor(pal.textMuted)).
 				LineHeight(1.6)
 			mygoui.Row(c.Key("market-empty-actions")).Wrap().Gap(8).Padding(4, 0, 0, 0).Children(func() {
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-market-load-demo", "一键载入本地示例源", true, func() {
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-market-load-demo", "载入内置示例", true, func() {
 					s.dispatch(domain.Action{Kind: domain.ActionAddDemoMarketSource})
 				})
 				s.renderGhostButton(c, tok, pal, mp, "btn-market-goto-sources", "前往添加订阅源", "切换到订阅源标签页", func() {
@@ -162,10 +162,10 @@ func (s *Shell) renderMarketCatalog(c *mygoui.Context, tok theme.Tokens, pal uiP
 			cap   domain.PluginCapability
 			label string
 		}{
-			{"", "全部能力"},
+			{"", "全部"},
 			{domain.CapBrowse, "发现"},
 			{domain.CapSearch, "搜索"},
-			{domain.CapStream, "拉流"},
+			{domain.CapStream, "播放"},
 			{domain.CapLyrics, "歌词"},
 			{domain.CapAuth, "登录"},
 		}
@@ -213,7 +213,7 @@ func (s *Shell) renderMarketCatalog(c *mygoui.Context, tok theme.Tokens, pal uiP
 		if len(filtered) == 0 {
 			msg := "未找到匹配条件的插件。"
 			if len(mk.Entries) == 0 && !mk.Busy {
-				msg = "当前订阅源尚无本地缓存索引，点击右上角“刷新市场”手动拉取。"
+				msg = "当前订阅源还没有内容，点击右上角“刷新市场”获取。"
 			}
 			mygoui.Text(c.Key("market-no-match"), msg).FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textMuted))
 			return
@@ -270,7 +270,7 @@ func (s *Shell) renderMarketCatalog(c *mygoui.Context, tok theme.Tokens, pal uiP
 							statusCol := pal.textMuted
 							switch {
 							case mk.DownloadingID == entry.ID:
-								statusText = "校验中…"
+								statusText = "下载中…"
 								statusCol = pal.accent
 							case entry.UpdateAvailable:
 								statusText = "可更新"
@@ -281,9 +281,9 @@ func (s *Shell) renderMarketCatalog(c *mygoui.Context, tok theme.Tokens, pal uiP
 							}
 							mygoui.Text(c, statusText).Shrink(0).FontSize(11).FontWeight(600).TextColor(toColor(statusCol)).NoWrap()
 						})
-						sigTag := "未签名"
+						sigTag := "未验证"
 						if entry.Signature != "" && entry.HasPublisherKeys {
-							sigTag = "含签名"
+							sigTag = "已验证"
 						}
 						mygoui.Textf(c, "%s · %s", entry.SourceName, sigTag).
 							FillWidth().
@@ -315,7 +315,7 @@ func (s *Shell) renderMarketDetailCard(c *mygoui.Context, tok theme.Tokens, pal 
 		mygoui.Row(c.Key("mkd-head-" + e.ID)).FillWidth().Gap(10).AlignItems(mygoui.Center).Wrap().Children(func() {
 			mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
 				mygoui.Text(c, e.Name).FontSize(tok.Metrics.FontHeading).FontWeight(600).TextColor(toColor(pal.textPrimary))
-				meta := fmt.Sprintf("%s · v%s", e.ID, e.Version)
+				meta := "v" + e.Version
 				if e.Author != "" {
 					meta += " · " + e.Author
 				}
@@ -329,7 +329,7 @@ func (s *Shell) renderMarketDetailCard(c *mygoui.Context, tok theme.Tokens, pal 
 			highlight := true
 			switch {
 			case downloadingID == e.ID:
-				btnLabel = "下载校验中…"
+				btnLabel = "正在下载…"
 			case e.UpdateAvailable:
 				btnLabel = "更新至 v" + e.Version
 			case e.Installed:
@@ -352,21 +352,21 @@ func (s *Shell) renderMarketDetailCard(c *mygoui.Context, tok theme.Tokens, pal 
 		if len(e.AlsoInSources) > 0 {
 			sourceDesc += "（亦见于：" + strings.Join(e.AlsoInSources, "、") + "）"
 		}
-		sigDesc := "未签名（下载时仍强制校验 SHA-256 与文件大小）"
+		sigDesc := "未验证（安装时仍会检查文件完整性）"
 		if e.Signature != "" && e.HasPublisherKeys {
-			sigDesc = "附带 Ed25519 发布者签名（下载后自动验证）"
+			sigDesc = "发布者已验证"
 		}
-		netDesc := "无公网域名权限"
+		netDesc := "不访问网络"
 		if len(e.Permissions.Network) > 0 {
 			netDesc = strings.Join(e.Permissions.Network, "，")
 		}
-		localDesc := "禁止"
+		localDesc := "不允许"
 		if e.Permissions.LocalNetwork {
-			localDesc = "已声明（安装后需逐一授权地址）"
+			localDesc = "允许（安装后需逐一授权地址）"
 		}
-		secretDesc := "禁止"
+		secretDesc := "不允许"
 		if e.Permissions.Secrets {
-			secretDesc = "独立密钥环空间"
+			secretDesc = "可保存登录信息"
 		}
 
 		mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider))
@@ -374,13 +374,12 @@ func (s *Shell) renderMarketDetailCard(c *mygoui.Context, tok theme.Tokens, pal 
 		if e.Installed {
 			s.renderPathRow(c, tok, pal, "mkd-inst-"+e.ID, "本地版本", "v"+e.InstalledVersion)
 		}
-		s.renderPathRow(c, tok, pal, "mkd-sig-"+e.ID, "签名状态", sigDesc)
+		s.renderPathRow(c, tok, pal, "mkd-sig-"+e.ID, "发布者验证", sigDesc)
 		s.renderPathRow(c, tok, pal, "mkd-size-"+e.ID, "包体大小", formatBytes(e.Download.Size))
-		s.renderPathRow(c, tok, pal, "mkd-sha-"+e.ID, "SHA-256", shortDigest(e.Download.SHA256))
-		s.renderPathRow(c, tok, pal, "mkd-caps-"+e.ID, "声明能力", joinCapabilities(e.Capabilities))
-		s.renderPathRow(c, tok, pal, "mkd-net-"+e.ID, "域名白名单", netDesc)
-		s.renderPathRow(c, tok, pal, "mkd-local-"+e.ID, "本机/局域网", localDesc)
-		s.renderPathRow(c, tok, pal, "mkd-sec-"+e.ID, "机密存储", secretDesc)
+		s.renderPathRow(c, tok, pal, "mkd-caps-"+e.ID, "提供的功能", joinCapabilities(e.Capabilities))
+		s.renderPathRow(c, tok, pal, "mkd-net-"+e.ID, "可访问网站", netDesc)
+		s.renderPathRow(c, tok, pal, "mkd-local-"+e.ID, "本机/局域网访问", localDesc)
+		s.renderPathRow(c, tok, pal, "mkd-sec-"+e.ID, "登录信息", secretDesc)
 		if len(e.Tags) > 0 {
 			s.renderPathRow(c, tok, pal, "mkd-tags-"+e.ID, "标签", strings.Join(e.Tags, " · "))
 		}
@@ -435,8 +434,8 @@ func (s *Shell) renderMarketSourcesTab(c *mygoui.Context, tok theme.Tokens, pal 
 	mygoui.Column(c.Key("market-sources-root")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
 		addCard := s.newSurfaceCard(c.Key("market-add-source-card"), tok, pal, mp)
 		addCard.Children(func() {
-			mygoui.Text(c, "添加订阅源（market-index.json v1）").FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
-			mygoui.Text(c, "风险提示：第三方订阅源由社区独立维护，其内容合规性与安全性由维护者及使用者自行承担。远程源仅允许 https:// 公网地址，禁止访问内网或 file://，且不会在启动时自动拉取或静默安装插件。").
+			mygoui.Text(c, "手动添加订阅源").FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
+			mygoui.Text(c, "风险提示：第三方订阅源由社区维护，请确认来源可信。订阅源只会访问公开的 https:// 地址，不会在启动时自动安装插件。").
 				FontSize(tok.Metrics.FontXS).
 				TextColor(toColor(pal.textMuted)).
 				LineHeight(1.55)
@@ -456,7 +455,7 @@ func (s *Shell) renderMarketSourcesTab(c *mygoui.Context, tok theme.Tokens, pal 
 			})
 			mygoui.Row(c.Key("ms-add-actions")).Wrap().Gap(8).AlignItems(mygoui.Center).Children(func() {
 				s.renderChoiceChip(c, tok, pal, mp, "", "btn-add-market-source", "添加订阅源", true, addSource)
-				s.renderGhostButton(c, tok, pal, mp, "btn-add-demo-source", "一键载入本地示例源", "载入离线 Mock Catalog 示例源", func() {
+				s.renderGhostButton(c, tok, pal, mp, "btn-add-demo-source", "载入内置示例", "载入内置离线示例源", func() {
 					s.dispatch(domain.Action{Kind: domain.ActionAddDemoMarketSource})
 				})
 				if len(sources) > 0 {
@@ -531,7 +530,7 @@ func (s *Shell) renderMarketSourcesTab(c *mygoui.Context, tok theme.Tokens, pal 
 				if item.LastFetchedAt > 0 {
 					syncText = "上次同步：" + time.Unix(item.LastFetchedAt, 0).Format("2006-01-02 15:04")
 				}
-				mygoui.Textf(c, "已索引 %d 个插件 · %s", item.PluginCount, syncText).
+				mygoui.Textf(c, "共 %d 个插件 · %s", item.PluginCount, syncText).
 					FontSize(tok.Metrics.FontXS).
 					TextColor(toColor(pal.textSecondary))
 				if item.LastError != "" {
@@ -570,11 +569,11 @@ func (s *Shell) renderCommunitySection(c *mygoui.Context, tok theme.Tokens, pal 
 
 	mygoui.Column(c.Key("community-section-root")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
 		mygoui.Column(c.Key("community-section-head")).FillWidth().Gap(3).Children(func() {
-			mygoui.Text(c, "GITHUB 社区发现").
+			mygoui.Text(c, "社区插件").
 				FontSize(tok.Metrics.FontXS).
 				FontWeight(600).
 				TextColor(toColor(pal.accent))
-			mygoui.Text(c, "订阅源之外，也可以直接检索 GitHub topic:mygo-music-plugin 的公开插件仓库，或粘贴任意仓库地址 / 协议链接安装。").
+			mygoui.Text(c, "也可以从公开的社区插件仓库安装，或粘贴插件仓库地址 / 安装链接。").
 				FontSize(tok.Metrics.FontXS).
 				TextColor(toColor(pal.textMuted)).
 				LineHeight(1.5)
@@ -583,11 +582,11 @@ func (s *Shell) renderCommunitySection(c *mygoui.Context, tok theme.Tokens, pal 
 		// Direct GitHub repository / deep-link paste installer card.
 		installCard := s.newSurfaceCard(c.Key("community-install-card"), tok, pal, mp)
 		installCard.Children(func() {
-			mygoui.Text(c, "通过 GitHub 仓库或协议链接安装").
+			mygoui.Text(c, "从仓库地址或安装链接安装").
 				FontSize(tok.Metrics.FontSM).
 				FontWeight(600).
 				TextColor(toColor(pal.textPrimary))
-			mygoui.Text(c, "支持粘贴 owner/repo、https://github.com/owner/repo、mygo-music://install-plugin?repo=owner/repo 或 musicforev://install-plugin?repo=owner/repo，下载后强制经过安全校验与权限预览。").
+			mygoui.Text(c, "支持粘贴 GitHub 仓库（如 owner/repo）、仓库地址或安装链接，下载后会先显示权限确认。").
 				FontSize(tok.Metrics.FontXS).
 				TextColor(toColor(pal.textMuted)).
 				LineHeight(1.5)
@@ -595,16 +594,16 @@ func (s *Shell) renderCommunitySection(c *mygoui.Context, tok theme.Tokens, pal 
 				mygoui.TextInput(c.Key("input-github-repo"), &s.githubRepoDraft).
 					Grow(1).
 					MinWidth(0).
-					Placeholder("例如 owner/repo 或 mygo-music://install-plugin?repo=owner/repo").
-					Label("GitHub 插件仓库或协议链接").
+					Placeholder("例如 owner/repo 或插件安装链接").
+					Label("插件仓库地址或安装链接").
 					OnSubmit(submitInstall)
 				btnLabel := "下载并预览"
 				if comm.InstallingRef != "" {
-					btnLabel = "下载校验中…"
+					btnLabel = "正在下载…"
 				}
 				s.renderChoiceChip(c, tok, pal, mp, "", "btn-github-install", btnLabel, true, installBtn)
 			})
-			mygoui.Text(c, "兼容与安全说明：支持单文件 playback: \"stream\" 的 MyGo Music 社区插件（含 requestHeaders、扫码登录与受控白名单子进程如 ffmpeg / yt-dlp）；子进程权限安装后默认关闭，需在插件详情中手动授权后才允许执行，始终禁止 cmd/pwsh/sh 等系统 Shell。").
+			mygoui.Text(c, "安装前会显示插件需要的权限，确认后才会继续。").
 				FontSize(tok.Metrics.FontXS).
 				TextColor(toColor(pal.textSecondary)).
 				LineHeight(1.45)
@@ -615,7 +614,7 @@ func (s *Shell) renderCommunitySection(c *mygoui.Context, tok theme.Tokens, pal 
 			mygoui.SearchField(c.Key("community-search-input"), &s.communityQuery).
 				Grow(1).
 				MinWidth(0).
-				Placeholder("在 GitHub topic:mygo-music-plugin 公开仓库中搜索关键词…").
+				Placeholder("搜索社区插件…").
 				Label("搜索社区插件仓库").
 				OnSubmit(submitSearch)
 			refLabel := "刷新社区发现"
@@ -633,11 +632,11 @@ func (s *Shell) renderCommunitySection(c *mygoui.Context, tok theme.Tokens, pal 
 			card := s.newSurfaceCard(c.Key("community-empty-card"), tok, pal, mp)
 			card.Children(func() {
 				if comm.Busy {
-					mygoui.Text(c, "正在查询 GitHub topic:mygo-music-plugin 公开插件仓库…").
+					mygoui.Text(c, "正在获取社区插件…").
 						FontSize(tok.Metrics.FontBody).
 						TextColor(toColor(pal.textSecondary))
 				} else {
-					mygoui.Text(c, "暂未获取到社区仓库列表。点击上方「刷新社区发现」拉取 GitHub 公开仓库，或直接粘贴任意仓库地址 / 协议链接安装。").
+					mygoui.Text(c, "暂未获取到社区插件。点击「刷新社区发现」重试，或直接粘贴仓库地址安装。").
 						FontSize(tok.Metrics.FontBody).
 						TextColor(toColor(pal.textSecondary)).
 						LineHeight(1.6)
@@ -677,7 +676,7 @@ func (s *Shell) renderCommunitySection(c *mygoui.Context, tok theme.Tokens, pal 
 						installingThis := strings.EqualFold(comm.InstallingRef, fullName)
 						instLabel := "预览并安装"
 						if installingThis {
-							instLabel = "下载校验中…"
+							instLabel = "正在下载…"
 						}
 						busy := comm.InstallingRef != ""
 						s.renderChoiceChip(c, tok, pal, mp, "", "comm-install-"+fullName, instLabel, true, func() {
@@ -687,7 +686,7 @@ func (s *Shell) renderCommunitySection(c *mygoui.Context, tok theme.Tokens, pal 
 						})
 						if item.HTMLURL != "" {
 							urlStr := item.HTMLURL
-							s.renderGhostButton(c, tok, pal, mp, "comm-open-"+fullName, "GitHub", "在浏览器打开 "+fullName, func() {
+							s.renderGhostButton(c, tok, pal, mp, "comm-open-"+fullName, "打开主页", "在浏览器打开 "+fullName, func() {
 								s.dispatch(domain.Action{Kind: domain.ActionOpenExternalURL, StringValue: urlStr})
 							})
 						}

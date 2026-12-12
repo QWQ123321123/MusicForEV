@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -906,18 +907,53 @@ func myGoArtistsName(items []myGoArtist) string {
 	return strings.Join(names, ", ")
 }
 
+// myGoCoverSize fills the upstream MyGo Music "{size}" template used by sized
+// cover URLs (e.g. ".../stdmusic/{size}/cover.jpg"). Leaving the placeholder in
+// place requests a literal "{size}" path, which every CDN answers with 404.
+const myGoCoverSize = 400
+
+var myGoSizePlaceholderRe = regexp.MustCompile(`(?i)\{size\}|%7Bsize%7D`)
+
+func myGoImageURL(raw string) string {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return ""
+	}
+	return myGoSizePlaceholderRe.ReplaceAllString(u, strconv.Itoa(myGoCoverSize))
+}
+
 func myGoTrackDTO(track myGoTrack) rawTrackDTO {
-	cover := track.ImageURL
+	cover := myGoImageURL(track.ImageURL)
 	if cover == "" {
-		cover = track.Album.ImageURL
+		cover = myGoImageURL(track.Album.ImageURL)
+	}
+	var artists []map[string]string
+	for _, a := range track.Artists {
+		if strings.TrimSpace(a.ID) == "" && strings.TrimSpace(a.Name) == "" {
+			continue
+		}
+		artists = append(artists, map[string]string{"id": a.ID, "name": a.Name})
+	}
+	var extra any
+	if id := strings.TrimSpace(track.Album.ID); id != "" || len(artists) > 0 {
+		payload := map[string]any{}
+		if id != "" {
+			payload["albumId"] = id
+		}
+		if len(artists) > 0 {
+			payload["artists"] = artists
+		}
+		extra = payload
 	}
 	return rawTrackDTO{
-		ItemID:     track.ID,
-		Title:      track.Name,
-		Artist:     myGoArtistsName(track.Artists),
-		Album:      track.Album.Name,
-		DurationMS: track.Duration,
-		CoverURL:   cover,
+		ItemID:      track.ID,
+		Title:       track.Name,
+		Artist:      myGoArtistsName(track.Artists),
+		Album:       track.Album.Name,
+		AlbumArtist: myGoArtistsName(track.Album.Artists),
+		DurationMS:  track.Duration,
+		CoverURL:    cover,
+		Extra:       extra,
 	}
 }
 
@@ -932,7 +968,7 @@ func myGoCollectionDTO(sourceID string, item myGoCollection, kind domain.Catalog
 		Kind:     kind,
 		Title:    item.Name,
 		Subtitle: subtitle,
-		CoverURL: item.ImageURL,
+		CoverURL: myGoImageURL(item.ImageURL),
 	}
 }
 

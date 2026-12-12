@@ -103,10 +103,10 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 	meta := sectionMeta[domain.NavLibrary]
 	if len(tracks) > 0 {
 		meta.summary = fmt.Sprintf("已收录 %d 首曲目。", len(tracks))
-	} else if filter.LikedOnly || filter.IncludeUnavailable || filter.MinRating > 0 || strings.TrimSpace(filter.Query) != "" {
+	} else if filter.LikedOnly || filter.IncludeUnavailable || filter.MinRating > 0 || strings.TrimSpace(filter.Query) != "" || filter.Album != "" || filter.Artist != "" {
 		meta.summary = "当前筛选条件下暂无匹配曲目。"
 	} else if len(folders) > 0 && !snap.LibraryBusy {
-		meta.summary = "已关联本地目录，暂未发现可解码音频文件。"
+		meta.summary = "已关联本地目录，但还没有找到音频文件。"
 	}
 
 	mygoui.Column(c.Key("library-wrap")).
@@ -161,6 +161,22 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 								next.IncludeUnavailable = !next.IncludeUnavailable
 								s.dispatch(domain.Action{Kind: domain.ActionSetLibraryFilter, LibraryFilter: &next})
 							})
+							if filter.Album != "" {
+								albumName := filter.Album
+								s.renderChoiceChip(c, tok, pal, mp, "", "btn-lib-album-filter", "专辑："+albumName, true, func() {
+									next := filter.Clone()
+									next.Album = ""
+									s.dispatch(domain.Action{Kind: domain.ActionSetLibraryFilter, LibraryFilter: &next})
+								})
+							}
+							if filter.Artist != "" {
+								artistName := filter.Artist
+								s.renderChoiceChip(c, tok, pal, mp, "", "btn-lib-artist-filter", "艺人："+artistName, true, func() {
+									next := filter.Clone()
+									next.Artist = ""
+									s.dispatch(domain.Action{Kind: domain.ActionSetLibraryFilter, LibraryFilter: &next})
+								})
+							}
 							if len(snap.Tags.All) > 0 && len(tracks) > 0 {
 								s.renderChoiceChip(c, tok, pal, mp, "", "btn-lib-batch-tag", "批量打标", s.libraryBatchOpen, func() {
 									s.libraryBatchOpen = !s.libraryBatchOpen
@@ -257,7 +273,7 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 
 					if len(tracks) == 0 {
 						hasFilter := filter.LikedOnly || filter.IncludeUnavailable || filter.MinRating > 0 ||
-							strings.TrimSpace(filter.Query) != "" ||
+							strings.TrimSpace(filter.Query) != "" || filter.Album != "" || filter.Artist != "" ||
 							len(filter.AllTagIDs) > 0 || len(filter.AnyTagIDs) > 0 || len(filter.ExcludeTagIDs) > 0
 						if !hasFilter && len(folders) == 0 {
 							s.renderEmptyLibraryHero(c, tok, pal, mp, snap.LibraryBusy)
@@ -325,6 +341,9 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 									album = "—"
 								}
 								isCurrent := activeKey != "" && tr.Key == activeKey
+								if r.Hovered() {
+									s.noteTrackHover(tr)
+								}
 
 								rowBg := theme.Color{}
 								switch {
@@ -448,6 +467,7 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 										inspectColor = pal.accent
 									}
 									mygoui.Row(rc.Key("lib-row-actions")).Shrink(0).Width(188).Justify(mygoui.End).Gap(4).AlignItems(mygoui.Center).Children(func() {
+										s.renderDownloadAction(rc, tok, pal, mp, snap, "lib", tr, true)
 										likeBtn := mygoui.Box(rc.Key("lib-like")).
 											Padding(4, 6, 4, 6).
 											Radius(tok.Metrics.RadiusSM).
@@ -1201,6 +1221,9 @@ func (s *Shell) renderQueueDrawer(c *mygoui.Context, tok theme.Tokens, pal uiPal
 						artist = "未知艺人"
 					}
 					isCurrent := idx == curIdx
+					if r.Hovered() {
+						s.noteTrackHover(tr)
+					}
 
 					rowBg := theme.Color{}
 					switch {
@@ -1307,14 +1330,14 @@ func (s *Shell) renderPlaybackSettingsCard(c *mygoui.Context, tok theme.Tokens, 
 	if cfOn {
 		cfLabel = "已开启"
 	}
-	usageDesc := fmt.Sprintf("当前占用 %s · %d 项（用于在线流媒体的 256 KiB 分片 LRU 磁盘缓存）。", formatBytes(snap.Cache.UsedBytes), snap.Cache.EntryCount)
-	decoderInfo := "内置纯 Go 解码：WAV / FLAC / MP3 / Ogg Vorbis / MP4（当前为 -tags noaac 构建，已排除 AAC 解码器）。"
+	usageDesc := fmt.Sprintf("当前占用 %s · %d 项（在线播放的临时缓存）。", formatBytes(snap.Cache.UsedBytes), snap.Cache.EntryCount)
+	decoderInfo := "支持 WAV、FLAC、MP3、Ogg Vorbis 与 MP4 音频。"
 	if snap.Playback.AACSupported {
-		decoderInfo = "内置纯 Go 解码：WAV / FLAC / MP3 / Ogg Vorbis / MP4 / AAC-LC（默认启用，不支持 HE-AAC）。"
+		decoderInfo = "支持 WAV、FLAC、MP3、Ogg Vorbis、MP4 与 AAC-LC 音频。"
 	}
 
 	s.renderSettingsCard(c, tok, pal, mp, "settings-playback", "播放与缓存", func() {
-		s.renderSettingRow(c, tok, pal, "row-crossfade-on", "切歌平滑淡变（Crossfade）", "自动切至下一首时启用双播放器重叠淡出淡入；单曲循环与 AB 复读期间自动暂停淡变。", func() {
+		s.renderSettingRow(c, tok, pal, "row-crossfade-on", "切歌平滑淡变", "自动切歌时让上一首淡出、下一首淡入；单曲循环与 AB 复读期间不启用。", func() {
 			next := !cfOn
 			s.renderChoiceChip(c, tok, pal, mp, "", "toggle-crossfade", cfLabel, cfOn, func() {
 				s.dispatch(domain.Action{Kind: domain.ActionSetCrossfadeEnabled, BoolValue: next})

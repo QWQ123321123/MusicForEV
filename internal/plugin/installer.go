@@ -253,11 +253,11 @@ func inspectImportSource(sourcePath, pluginsDir string) (domain.PluginImportPrev
 		}
 	}
 	if _, ok := byRel[manifest.Main]; !ok {
-		return domain.PluginImportPreview{}, nil, cleanup, fmt.Errorf("未找到 manifest 指定的入口脚本 %q", manifest.Main)
+		return domain.PluginImportPreview{}, nil, cleanup, fmt.Errorf("未找到插件声明的入口脚本 %q", manifest.Main)
 	}
 	if manifest.Icon != "" {
 		if _, ok := byRel[manifest.Icon]; !ok {
-			return domain.PluginImportPreview{}, nil, cleanup, fmt.Errorf("未找到 manifest 指定的图标文件 %q", manifest.Icon)
+			return domain.PluginImportPreview{}, nil, cleanup, fmt.Errorf("未找到插件声明的图标文件 %q", manifest.Icon)
 		}
 	}
 
@@ -276,13 +276,13 @@ func inspectImportSource(sourcePath, pluginsDir string) (domain.PluginImportPrev
 					preview.Replacing = true
 					preview.ExistingVersion = existingMF.Version
 					preview.PermissionEscalations = ComparePermissionEscalations(existingMF.Permissions, manifest.Permissions)
-					preview.Warnings = append(preview.Warnings, fmt.Sprintf("将覆盖已安装版本 v%s（个人曲库元数据与凭据不会被删除）", existingMF.Version))
+					preview.Warnings = append(preview.Warnings, fmt.Sprintf("将覆盖已安装版本 v%s（个人曲库数据与登录信息不会被删除）", existingMF.Version))
 				}
 			}
 		}
 	}
 	if manifest.Permissions.AllowAllPublic {
-		preview.Warnings = append(preview.Warnings, "该插件声明可访问任意公网域名（network: *）；本机回环与局域网仍默认隔离，需单独授权。")
+		preview.Warnings = append(preview.Warnings, "该插件可以访问任意网站；本机与局域网仍需单独授权。")
 	}
 	if manifest.Permissions.LocalNetwork {
 		defaultHosts := domain.SuggestPluginHosts(manifest, nil, nil)
@@ -290,27 +290,27 @@ func inspectImportSource(sourcePath, pluginsDir string) (domain.PluginImportPrev
 			preview.PendingHostAuth = true
 			if len(defaultHosts) > 0 {
 				preview.HostAuthHints = append(preview.HostAuthHints,
-					fmt.Sprintf("默认配置涉及未授权主机：%s；安装后可在插件详情页点击「一键授权」放行。", strings.Join(defaultHosts, "、")))
+					fmt.Sprintf("插件配置里用到的地址 %s 还需要授权；安装后可在插件详情页点击「一键授权」放行。", strings.Join(defaultHosts, "、")))
 			}
 			preview.HostAuthHints = append(preview.HostAuthHints,
-				"该插件未预设固定公网白名单；安装后需在插件配置中填写服务器地址，并一键授权对应主机后才可联网。")
+				"该插件没有预设服务器地址；安装后需要在插件配置中填写地址，并授权访问后才能联网。")
 		} else if len(defaultHosts) > 0 {
 			preview.PendingHostAuth = true
 			preview.HostAuthHints = append(preview.HostAuthHints,
-				fmt.Sprintf("默认配置中的主机 %s 不在固定域名白名单内；安装后可在插件详情页一键授权。", strings.Join(defaultHosts, "、")))
+				fmt.Sprintf("插件配置里的地址 %s 还需要授权；安装后可在插件详情页一键授权。", strings.Join(defaultHosts, "、")))
 		}
-		preview.Warnings = append(preview.Warnings, "该插件声明了本机/局域网或自定义主机访问能力；安装后如需访问本机/局域网地址，请在插件详情中显式授权。")
+		preview.Warnings = append(preview.Warnings, "该插件可以访问本机或局域网地址；如需使用，请在插件详情中明确授权。")
 	}
 	if manifest.Permissions.Secrets {
-		preview.Warnings = append(preview.Warnings, "该插件可读写归属其独立命名空间的系统密钥环凭据。")
+		preview.Warnings = append(preview.Warnings, "该插件可以保存自己的登录信息。")
 	}
 	if len(manifest.Permissions.Process) > 0 {
 		preview.Warnings = append(preview.Warnings,
-			fmt.Sprintf("该插件声明可调用外部程序（%s）；安装后默认禁止执行，需你在插件详情中逐项显式授权，且仅允许白名单参数数组调用。", strings.Join(manifest.Permissions.Process, "、")))
+			fmt.Sprintf("该插件可以调用外部程序（%s）；默认关闭，需要你在插件详情中逐项授权，并且只能运行它声明的程序。", strings.Join(manifest.Permissions.Process, "、")))
 	}
 	for _, pat := range manifest.Permissions.Network {
 		if strings.HasPrefix(pat, "*.") {
-			preview.Warnings = append(preview.Warnings, fmt.Sprintf("该插件请求访问通配符域名 %s。", pat))
+			preview.Warnings = append(preview.Warnings, fmt.Sprintf("该插件可以访问 %s 及其所有子网站。", strings.TrimPrefix(pat, "*.")))
 		}
 	}
 	return preview, files, cleanup, nil
@@ -328,18 +328,18 @@ func parseImportManifest(rawMF []byte, byRel map[string]stagedFile) (domain.Plug
 		Main string `json:"main"`
 	}
 	if err := json.Unmarshal(rawMF, &upstream); err != nil {
-		return domain.PluginManifest{}, nil, nil, fmt.Errorf("解析 MyGo Music plugin.json 失败：%w", err)
+		return domain.PluginManifest{}, nil, nil, errors.New("插件清单格式不正确")
 	}
 	if strings.TrimSpace(upstream.Main) == "" {
 		upstream.Main = "index.js"
 	}
 	mainRel, err := normalizeManifestRelPath(upstream.Main)
 	if err != nil {
-		return domain.PluginManifest{}, nil, nil, fmt.Errorf("MyGo Music 插件入口路径非法：%w", err)
+		return domain.PluginManifest{}, nil, nil, errors.New("插件入口路径无效")
 	}
 	file, ok := byRel[mainRel]
 	if !ok {
-		return domain.PluginManifest{}, nil, nil, fmt.Errorf("未找到 MyGo Music 插件入口脚本 %q", mainRel)
+		return domain.PluginManifest{}, nil, nil, fmt.Errorf("未找到插件入口脚本 %q", mainRel)
 	}
 	rc, err := file.open()
 	if err != nil {
@@ -352,18 +352,18 @@ func parseImportManifest(rawMF []byte, byRel map[string]stagedFile) (domain.Plug
 	}
 	transformed, err := mygocompat.Transform(mainRel, string(source))
 	if err != nil {
-		return domain.PluginManifest{}, nil, nil, fmt.Errorf("该 MyGo Music 插件超出有限兼容层支持范围：%w", err)
+		return domain.PluginManifest{}, nil, nil, errors.New("该插件暂不受支持")
 	}
 	conv, err := mygocompat.ConvertManifest(rawMF, transformed.Exports)
 	if err != nil {
 		return domain.PluginManifest{}, nil, nil, err
 	}
 	if err := ValidateManifest(&conv.Manifest); err != nil {
-		return domain.PluginManifest{}, nil, nil, fmt.Errorf("MyGo Music 插件转换后的清单不合法：%w", err)
+		return domain.PluginManifest{}, nil, nil, fmt.Errorf("插件清单无效：%w", err)
 	}
 	normalized, err := json.MarshalIndent(conv.Manifest, "", "  ")
 	if err != nil {
-		return domain.PluginManifest{}, nil, nil, fmt.Errorf("序列化兼容清单失败：%w", err)
+		return domain.PluginManifest{}, nil, nil, errors.New("无法保存插件清单")
 	}
 	return conv.Manifest, normalized, conv.Warnings, nil
 }
@@ -383,7 +383,7 @@ func scanDirSource(root string) ([]stagedFile, int64, error) {
 			return nil
 		}
 		if d.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("为防止路径逃逸，禁止导入包含符号链接的插件目录（%s）", d.Name())
+			return fmt.Errorf("插件目录包含不支持的符号链接（%s）", d.Name())
 		}
 		if d.IsDir() {
 			return nil
@@ -442,30 +442,30 @@ func scanZipSource(zipPath string) ([]stagedFile, int64, func(), error) {
 	for _, f := range zr.File {
 		slashed := strings.ReplaceAll(f.Name, `\`, `/`)
 		if strings.HasPrefix(slashed, "/") || strings.ContainsRune(slashed, ':') || strings.ContainsRune(slashed, 0) {
-			return nil, 0, cleanup, fmt.Errorf("ZIP 包含非法路径条目 %q（已拦截 ZipSlip）", f.Name)
+			return nil, 0, cleanup, errors.New("压缩包包含不安全的文件路径，已拒绝导入")
 		}
 		for _, seg := range strings.Split(slashed, "/") {
 			if seg == ".." {
-				return nil, 0, cleanup, fmt.Errorf("ZIP 包含路径穿越条目 %q（已拦截 ZipSlip）", f.Name)
+				return nil, 0, cleanup, errors.New("压缩包包含不安全的文件路径，已拒绝导入")
 			}
 		}
 		if f.FileInfo().IsDir() || strings.HasSuffix(slashed, "/") {
 			continue
 		}
 		if f.Mode()&os.ModeSymlink != 0 {
-			return nil, 0, cleanup, fmt.Errorf("ZIP 包含符号链接条目 %q（已禁止）", f.Name)
+			return nil, 0, cleanup, errors.New("压缩包包含符号链接，已拒绝导入")
 		}
 		if !f.Mode().IsRegular() && f.Mode() != 0 {
 			return nil, 0, cleanup, fmt.Errorf("ZIP 包含不支持的非常规条目 %q", f.Name)
 		}
 		norm := path.Clean(slashed)
 		if norm == "." || norm == ".." || strings.HasPrefix(norm, "../") {
-			return nil, 0, cleanup, fmt.Errorf("ZIP 包含非法条目 %q", f.Name)
+			return nil, 0, cleanup, errors.New("压缩包包含不安全的文件路径，已拒绝导入")
 		}
 		if f.UncompressedSize64 > maxPluginFileBytes {
 			ext := strings.ToLower(path.Ext(norm))
 			if ext == ".dylib" || ext == ".so" || ext == ".dll" || ext == ".exe" || ext == ".node" {
-				return nil, 0, cleanup, fmt.Errorf("ZIP 内原生二进制文件 %q（%.1f MiB）超过单文件上限（%d MiB）；当前跨平台纯 Go/JS 宿主不支持加载第三方原生动态库", norm, float64(f.UncompressedSize64)/(1024*1024), maxPluginFileBytes/(1024*1024))
+				return nil, 0, cleanup, fmt.Errorf("插件包含不受支持的原生程序文件 %q（%.1f MiB），无法安装", norm, float64(f.UncompressedSize64)/(1024*1024))
 			}
 			return nil, 0, cleanup, fmt.Errorf("ZIP 内文件 %q 超过单文件上限（%d MiB）", norm, maxPluginFileBytes/(1024*1024))
 		}

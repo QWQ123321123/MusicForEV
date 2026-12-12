@@ -227,19 +227,16 @@ func (h *libraryHost) RefreshAll() {
 			h.ctrl.SetSmartPlaylists(smartState)
 			h.ctrl.SetStats(report)
 			if h.audHost != nil {
+				// Only warm what the first frame can show: the library rows and
+				// the playlist cards. Playlist entries, liked rows, and smart
+				// playlist previews are fetched when the user actually opens
+				// them; prefetching every section here used to evict the
+				// visible library artwork before it could render.
 				h.audHost.prefetchTrackCovers(libTracks, initialCoverPrefetch)
-				// Personal collections render their own cover rows; warm the
-				// liked subset, playlist cards/entries, and smart playlist rows.
-				liked := make([]domain.Track, 0, initialCoverPrefetch)
-				for _, tr := range allLibTracks {
-					if meta[tr.Key].Liked {
-						liked = append(liked, tr)
-					}
-				}
-				h.audHost.prefetchTrackCovers(liked, initialCoverPrefetch)
 				h.audHost.prefetchPlaylistCovers(playlists)
-				h.audHost.prefetchTrackCovers(playlistEntryTracks(plEntries), initialCoverPrefetch)
-				h.audHost.prefetchTrackCovers(smartState.Tracks, initialCoverPrefetch)
+				// Local files without embedded/folder art get a bounded plugin
+				// fallback lookup once the providers are loaded.
+				h.audHost.RequestMissingLocalCovers(libTracks, maxMissingCoverResolve)
 			}
 		})
 	}()
@@ -417,7 +414,7 @@ func (h *libraryHost) HandleAction(action domain.Action) {
 			if err := h.st.RemoveFromLibrary(ctx, key); err != nil {
 				return "", err
 			}
-			return "已移出个人曲库（听歌流水已保留）", nil
+			return "已移出个人曲库（播放记录已保留）", nil
 		})
 	case domain.ActionSetTrackLiked:
 		if action.Track == nil {
@@ -714,9 +711,9 @@ func (h *libraryHost) exportBackup() {
 		defaultName := fmt.Sprintf("MusicForEV-backup-%s.json", time.Now().Format("20060102"))
 		target, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 			Parent:      h.win,
-			Title:       "导出脱敏 JSON 曲库备份",
+			Title:       "导出曲库备份",
 			DefaultPath: defaultName,
-			Filters:     []mygo.FileFilter{{Name: "JSON 备份文件", Extensions: []string{"json"}}},
+			Filters:     []mygo.FileFilter{{Name: "备份文件", Extensions: []string{"json"}}},
 		})
 		if err != nil {
 			h.postNotice("打开保存对话框失败：" + err.Error())
@@ -754,7 +751,7 @@ func (h *libraryHost) exportBackup() {
 			h.postNotice("保存备份文件失败：" + err.Error())
 			return
 		}
-		h.postNotice(fmt.Sprintf("已导出脱敏备份：%d 首曲目、%d 个标签、%d 个歌单、%d 个智能歌单、%d 条听歌记录（不含插件凭据）",
+		h.postNotice(fmt.Sprintf("已导出备份：%d 首曲目、%d 个标签、%d 个歌单、%d 个智能歌单、%d 条听歌记录（不含插件账号与密码）",
 			summary.Tracks, summary.Tags, summary.Playlists, summary.SmartPlaylists, summary.PlayEvents))
 	}()
 }
@@ -763,8 +760,8 @@ func (h *libraryHost) importBackup() {
 	go func() {
 		selected, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:  h.win,
-			Title:   "导入 MusicForEV JSON 备份",
-			Filters: []mygo.FileFilter{{Name: "JSON 备份文件", Extensions: []string{"json"}}},
+			Title:   "导入 MusicForEV 备份",
+			Filters: []mygo.FileFilter{{Name: "备份文件", Extensions: []string{"json"}}},
 		})
 		if err != nil {
 			h.postNotice("打开文件对话框失败：" + err.Error())

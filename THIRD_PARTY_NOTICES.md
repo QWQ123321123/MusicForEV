@@ -25,6 +25,14 @@ MusicForEV 的主仓库源代码采用 **MIT** 协议（见 [LICENSE](LICENSE)�
     CGO_ENABLED=0 go build -tags noaac .
     ```
 
+## 9. 随安装包预装的在线音源插件（可选组件，非主仓库源码）
+- **组件**：
+  - 网易云音乐插件（`netease` v1.0.0），来源：https://github.com/hubandad/mygo-music-netease
+  - Kugou Concept 插件（`kugou-lite` v1.6.0），来源：https://github.com/bitbyte404/mygo-music-kugou-lite
+- **协议**：两者均为 MIT License；插件目录内保留各自的 `LICENSE`、`NOTICE` 与第三方声明（Kugou Concept 包含 KuGouMusicApi 与 tiny-inflate 的 MIT 声明）。
+- **用途**：作为独立进程内的 goja 沙盒插件提供在线搜索、浏览、流媒体与歌词能力。插件代码不静态链接进 `MusicForEV` 二进制，也不提交到主仓库；发布构建通过在本地暂存 `resources/plugins/` 打包，首次启动时复制到用户插件目录并启用。
+- **说明**：插件仅按其 `plugin.json` 声明的域名访问公开网络接口；用户可在“设置 → 插件”中停用或卸载。使用在线音源时请遵守对应平台的服务条款与当地法律。
+
 > 注：随着后续阶段新增直接依赖或标签解析库，须同步更新本文件。
 
 ## 4. `golang.org/x/image`

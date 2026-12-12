@@ -133,10 +133,10 @@ func (r *Registry) LoadDir(dir string) []string {
 func ParseThemeJSON(raw []byte, filename string) (Tokens, string) {
 	var head themeHeader
 	if err := json.Unmarshal(raw, &head); err != nil {
-		return Tokens{}, fmt.Sprintf("主题 %s JSON 解析失败：%v", filename, err)
+		return Tokens{}, fmt.Sprintf("主题 %s 无法解析", filename)
 	}
 	if head.SchemaVersion != domain.ThemeSchemaVersion {
-		return Tokens{}, fmt.Sprintf("主题 %s 缺少或不支持 schema_version=%d（当前要求 %d）", filename, head.SchemaVersion, domain.ThemeSchemaVersion)
+		return Tokens{}, fmt.Sprintf("主题 %s 的格式版本不受支持（需要 %d）", filename, domain.ThemeSchemaVersion)
 	}
 
 	base := pickBasePreset(head.Extends, head.Variant)

@@ -368,10 +368,10 @@ func (s *Store) ImportBackupJSON(ctx context.Context, r io.Reader) (domain.Backu
 	}
 	var doc backupDocument
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return summary, fmt.Errorf("备份 JSON 解析失败：%w", err)
+		return summary, errors.New("备份文件无法解析")
 	}
 	if doc.SchemaVersion != domain.BackupSchemaVersion {
-		return summary, fmt.Errorf("不支持的备份 schema_version：%d（当前仅支持 %d）", doc.SchemaVersion, domain.BackupSchemaVersion)
+		return summary, errors.New("备份文件版本不受支持")
 	}
 
 	now := time.Now().Unix()
