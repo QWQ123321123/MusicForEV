@@ -3,18 +3,27 @@ package plugin
 import (
 	"context"
 	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/md5"
+	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dop251/goja"
@@ -194,9 +203,27 @@ func (i *Instance) installMyGoBindings(rt *goja.Runtime) error {
 		sum := md5.Sum([]byte(text))
 		return hex.EncodeToString(sum[:])
 	})
+	_ = cryptoObj.Set("sha1", func(text string) string {
+		sum := sha1.Sum([]byte(text))
+		return hex.EncodeToString(sum[:])
+	})
 	_ = cryptoObj.Set("sha256", func(text string) string {
 		sum := sha256.Sum256([]byte(text))
 		return hex.EncodeToString(sum[:])
+	})
+	_ = cryptoObj.Set("sha512", func(text string) string {
+		sum := sha512.Sum512([]byte(text))
+		return hex.EncodeToString(sum[:])
+	})
+	_ = cryptoObj.Set("hmacSha1", func(key, text string) string {
+		mac := hmac.New(sha1.New, []byte(key))
+		_, _ = mac.Write([]byte(text))
+		return hex.EncodeToString(mac.Sum(nil))
+	})
+	_ = cryptoObj.Set("hmacSha256", func(key, text string) string {
+		mac := hmac.New(sha256.New, []byte(key))
+		_, _ = mac.Write([]byte(text))
+		return hex.EncodeToString(mac.Sum(nil))
 	})
 	_ = cryptoObj.Set("aesEcbEncrypt", func(key, text string) string {
 		out, err := aesECBEncryptHex([]byte(key), []byte(text))
@@ -205,7 +232,257 @@ func (i *Instance) installMyGoBindings(rt *goja.Runtime) error {
 		}
 		return out
 	})
+	_ = cryptoObj.Set("aesEcbDecrypt", func(key, hexCipher string) string {
+		out, err := aesECBDecryptHex([]byte(key), hexCipher)
+		if err != nil {
+			panic(rt.NewGoError(err))
+		}
+		return string(out)
+	})
+	_ = cryptoObj.Set("aesCbcEncrypt", func(call goja.FunctionCall) goja.Value {
+		if len(call.Arguments) < 3 {
+			panic(rt.NewTypeError("host.crypto.aesCbcEncrypt requires (key, iv, text[, format])"))
+		}
+		key := []byte(call.Arguments[0].String())
+		iv := []byte(call.Arguments[1].String())
+		plain := []byte(call.Arguments[2].String())
+		format := "base64"
+		if len(call.Arguments) > 3 && !goja.IsUndefined(call.Arguments[3]) && !goja.IsNull(call.Arguments[3]) {
+			format = strings.ToLower(strings.TrimSpace(call.Arguments[3].String()))
+		}
+		enc, err := aesCBCEncrypt(key, iv, plain)
+		if err != nil {
+			panic(rt.NewGoError(err))
+		}
+		if format == "hex" {
+			return rt.ToValue(hex.EncodeToString(enc))
+		}
+		return rt.ToValue(base64.StdEncoding.EncodeToString(enc))
+	})
+	_ = cryptoObj.Set("aesCbcDecrypt", func(call goja.FunctionCall) goja.Value {
+		if len(call.Arguments) < 3 {
+			panic(rt.NewTypeError("host.crypto.aesCbcDecrypt requires (key, iv, cipher[, format])"))
+		}
+		key := []byte(call.Arguments[0].String())
+		iv := []byte(call.Arguments[1].String())
+		rawCipher := call.Arguments[2].String()
+		format := "base64"
+		if len(call.Arguments) > 3 && !goja.IsUndefined(call.Arguments[3]) && !goja.IsNull(call.Arguments[3]) {
+			format = strings.ToLower(strings.TrimSpace(call.Arguments[3].String()))
+		}
+		var raw []byte
+		var err error
+		if format == "hex" {
+			raw, err = hex.DecodeString(strings.TrimSpace(rawCipher))
+		} else {
+			raw, err = base64.StdEncoding.DecodeString(strings.TrimSpace(rawCipher))
+		}
+		if err != nil {
+			panic(rt.NewGoError(err))
+		}
+		plain, err := aesCBCDecrypt(key, iv, raw)
+		if err != nil {
+			panic(rt.NewGoError(err))
+		}
+		return rt.ToValue(string(plain))
+	})
+	_ = cryptoObj.Set("rsaEncrypt", func(text, pubExpHex, modHex string) string {
+		out, err := rsaNoPadHex([]byte(text), pubExpHex, modHex)
+		if err != nil {
+			panic(rt.NewGoError(err))
+		}
+		return out
+	})
 	_ = host.Set("crypto", cryptoObj)
+
+	openURLFn := func(raw string) {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+			panic(rt.NewGoError(errors.New("host.openURL 仅允许 http/https 地址")))
+		}
+		if i.onOpenURL != nil {
+			i.onOpenURL(u.String())
+		}
+	}
+	_ = host.Set("openURL", openURLFn)
+	_ = host.Set("openExternal", openURLFn)
+
+	_ = host.Set("readFile", func(rel string) goja.Value {
+		trimmed := strings.TrimSpace(rel)
+		if trimmed == "" {
+			return goja.Null()
+		}
+		for _, root := range []string{i.dataDir, i.dir} {
+			p, err := ResolveContainedPath(root, trimmed)
+			if err != nil {
+				continue
+			}
+			f, err := os.Open(p)
+			if err != nil {
+				continue
+			}
+			data, rerr := readBoundedAll(f, maxScriptBytes)
+			_ = f.Close()
+			if rerr == nil {
+				return rt.ToValue(string(data))
+			}
+		}
+		return goja.Null()
+	})
+	_ = host.Set("writeFile", func(rel, content string) {
+		if len(content) > maxScriptBytes {
+			panic(rt.NewGoError(errors.New("host.writeFile 写入内容超过上限")))
+		}
+		if err := os.MkdirAll(i.dataDir, 0o755); err != nil {
+			panic(rt.NewGoError(err))
+		}
+		p, err := ResolveContainedPath(i.dataDir, strings.TrimSpace(rel))
+		if err != nil {
+			panic(rt.NewGoError(err))
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			panic(rt.NewGoError(err))
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			panic(rt.NewGoError(err))
+		}
+	})
+
+	_ = host.Set("waitForRedirect", func(call goja.FunctionCall) goja.Value {
+		promise, resolve, reject := rt.NewPromise()
+		var opts struct {
+			Port    int    `json:"port"`
+			Path    string `json:"path"`
+			Timeout int    `json:"timeout"`
+			Page    string `json:"page"`
+		}
+		if len(call.Arguments) > 0 && !goja.IsUndefined(call.Arguments[0]) && !goja.IsNull(call.Arguments[0]) {
+			_ = decodeExported(call.Arguments[0].Export(), &opts)
+		}
+		if opts.Port < 0 || opts.Port > 65535 {
+			_ = reject(rt.NewGoError(errors.New("waitForRedirect: invalid port")))
+			return rt.ToValue(promise)
+		}
+		callbackPath := strings.TrimSpace(opts.Path)
+		if callbackPath == "" {
+			callbackPath = "/"
+		}
+		if !strings.HasPrefix(callbackPath, "/") {
+			callbackPath = "/" + callbackPath
+		}
+		timeout := 2 * time.Minute
+		if opts.Timeout > 0 {
+			timeout = min(time.Duration(opts.Timeout)*time.Millisecond, 5*time.Minute)
+		}
+		pageHTML := opts.Page
+		if strings.TrimSpace(pageHTML) == "" {
+			pageHTML = "<!doctype html><html><body style='font-family:sans-serif;padding:24px'><h3>授权已完成，可以关闭此页面并返回 MusicForEV。</h3></body></html>"
+		}
+		addr := fmt.Sprintf("127.0.0.1:%d", opts.Port)
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			_ = reject(rt.NewGoError(fmt.Errorf("waitForRedirect 监听 %s 失败：%w", addr, err)))
+			return rt.ToValue(promise)
+		}
+		hookCtx := i.hookCtx()
+		go func() {
+			resultCh := make(chan map[string]any, 1)
+			var once sync.Once
+			srv := &http.Server{
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if callbackPath != "/" && r.URL.Path != callbackPath {
+						http.NotFound(w, r)
+						return
+					}
+					query := make(map[string]string, len(r.URL.Query()))
+					for k, vals := range r.URL.Query() {
+						if len(vals) > 0 {
+							query[k] = vals[0]
+						}
+					}
+					w.Header().Set("Content-Type", "text/html; charset=utf-8")
+					_, _ = w.Write([]byte(pageHTML))
+					once.Do(func() {
+						resultCh <- map[string]any{
+							"url":   "http://" + ln.Addr().String() + r.URL.RequestURI(),
+							"path":  r.URL.Path,
+							"query": query,
+						}
+					})
+				}),
+			}
+			go func() { _ = srv.Serve(ln) }()
+			timer := time.NewTimer(timeout)
+			defer timer.Stop()
+			defer func() {
+				shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = srv.Shutdown(shutCtx)
+				cancel()
+			}()
+			select {
+			case res := <-resultCh:
+				i.postEvent(func() { _ = resolve(rt.ToValue(res)) })
+			case <-timer.C:
+				i.postEvent(func() { _ = reject(rt.NewGoError(errors.New("等待登录回调超时"))) })
+			case <-hookCtx.Done():
+				i.postEvent(func() { _ = reject(rt.NewGoError(mapCtxErr(hookCtx.Err()))) })
+			case <-i.stopCh:
+			}
+		}()
+		return rt.ToValue(promise)
+	})
+
+	if i.onWebSignIn != nil {
+		_ = host.Set("webSignIn", func(call goja.FunctionCall) goja.Value {
+			promise, resolve, reject := rt.NewPromise()
+			var reqDTO struct {
+				URL       string   `json:"url"`
+				Title     string   `json:"title"`
+				CookiesOf []string `json:"cookiesOf"`
+				Until     string   `json:"until"`
+				UserAgent string   `json:"userAgent"`
+			}
+			if len(call.Arguments) > 0 && !goja.IsUndefined(call.Arguments[0]) && !goja.IsNull(call.Arguments[0]) {
+				_ = decodeExported(call.Arguments[0].Export(), &reqDTO)
+			}
+			if strings.TrimSpace(reqDTO.URL) == "" {
+				_ = reject(rt.NewGoError(errors.New("host.webSignIn 缺少 url")))
+				return rt.ToValue(promise)
+			}
+			u, uerr := url.Parse(strings.TrimSpace(reqDTO.URL))
+			if uerr != nil || (u.Scheme != "http" && u.Scheme != "https") {
+				_ = reject(rt.NewGoError(errors.New("host.webSignIn 仅允许 http/https 登录页")))
+				return rt.ToValue(promise)
+			}
+			req := domain.PluginWebSignInRequest{
+				PluginID:  i.manifest.ID,
+				Title:     strings.TrimSpace(reqDTO.Title),
+				URL:       u.String(),
+				CookiesOf: append([]string(nil), reqDTO.CookiesOf...),
+				Until:     strings.TrimSpace(reqDTO.Until),
+				UserAgent: strings.TrimSpace(reqDTO.UserAgent),
+			}
+			if req.Title == "" {
+				req.Title = i.manifest.Name + " 登录"
+			}
+			hookCtx := i.hookCtx()
+			go func() {
+				res, err := i.onWebSignIn(hookCtx, req)
+				i.postEvent(func() {
+					if err != nil {
+						_ = reject(rt.NewGoError(err))
+						return
+					}
+					_ = resolve(rt.ToValue(map[string]any{
+						"cookie":  res.Cookie,
+						"cookies": res.Cookies,
+						"url":     res.URL,
+					}))
+				})
+			}()
+			return rt.ToValue(promise)
+		})
+	}
 
 	_ = host.Set("spawn", func(call goja.FunctionCall) goja.Value {
 		if len(call.Arguments) == 0 {
@@ -339,7 +616,7 @@ func (i *Instance) installTimerBindings(rt *goja.Runtime) error {
 	}); err != nil {
 		return err
 	}
-	return rt.Set("clearTimeout", func(call goja.FunctionCall) goja.Value {
+	if err := rt.Set("clearTimeout", func(call goja.FunctionCall) goja.Value {
 		if len(call.Arguments) == 0 || goja.IsUndefined(call.Arguments[0]) || goja.IsNull(call.Arguments[0]) {
 			return goja.Undefined()
 		}
@@ -348,6 +625,73 @@ func (i *Instance) installTimerBindings(rt *goja.Runtime) error {
 		if t, ok := i.timers[id]; ok {
 			t.Stop()
 			delete(i.timers, id)
+		}
+		i.timersMu.Unlock()
+		return goja.Undefined()
+	}); err != nil {
+		return err
+	}
+	if err := rt.Set("setInterval", func(call goja.FunctionCall) goja.Value {
+		if len(call.Arguments) == 0 {
+			return rt.ToValue(0)
+		}
+		fn, ok := goja.AssertFunction(call.Arguments[0])
+		if !ok {
+			return rt.ToValue(0)
+		}
+		delay := 50 * time.Millisecond
+		if len(call.Arguments) > 1 && !goja.IsUndefined(call.Arguments[1]) && !goja.IsNull(call.Arguments[1]) {
+			ms := call.Arguments[1].ToInteger()
+			if ms > 10 {
+				delay = time.Duration(ms) * time.Millisecond
+			}
+		}
+		if delay > maxTimerDelay {
+			delay = maxTimerDelay
+		}
+		var extraArgs []goja.Value
+		if len(call.Arguments) > 2 {
+			extraArgs = append([]goja.Value(nil), call.Arguments[2:]...)
+		}
+		i.timersMu.Lock()
+		if len(i.timers)+len(i.intervals) >= maxPluginTimers {
+			i.timersMu.Unlock()
+			panic(rt.NewGoError(errors.New("插件定时器数量超过上限")))
+		}
+		i.nextTimerID++
+		id := i.nextTimerID
+		stop := make(chan struct{})
+		i.intervals[id] = stop
+		i.timersMu.Unlock()
+		go func() {
+			ticker := time.NewTicker(delay)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-i.stopCh:
+					return
+				case <-ticker.C:
+					i.postEvent(func() {
+						_, _ = fn(goja.Undefined(), extraArgs...)
+					})
+				}
+			}
+		}()
+		return rt.ToValue(id)
+	}); err != nil {
+		return err
+	}
+	return rt.Set("clearInterval", func(call goja.FunctionCall) goja.Value {
+		if len(call.Arguments) == 0 || goja.IsUndefined(call.Arguments[0]) || goja.IsNull(call.Arguments[0]) {
+			return goja.Undefined()
+		}
+		id := call.Arguments[0].ToInteger()
+		i.timersMu.Lock()
+		if ch, ok := i.intervals[id]; ok {
+			close(ch)
+			delete(i.intervals, id)
 		}
 		i.timersMu.Unlock()
 		return goja.Undefined()
@@ -450,6 +794,108 @@ func aesECBEncryptHex(key, plaintext []byte) (string, error) {
 	return hex.EncodeToString(out), nil
 }
 
+func aesECBDecryptHex(key []byte, hexCipher string) ([]byte, error) {
+	if len(key) != 16 && len(key) != 24 && len(key) != 32 {
+		return nil, fmt.Errorf("aesEcbDecrypt 密钥长度必须为 16/24/32 字节（收到 %d）", len(key))
+	}
+	raw, err := hex.DecodeString(strings.TrimSpace(hexCipher))
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	bs := block.BlockSize()
+	if len(raw) == 0 || len(raw)%bs != 0 {
+		return nil, errors.New("aesEcbDecrypt 密文长度非法")
+	}
+	plain := make([]byte, len(raw))
+	for off := 0; off < len(raw); off += bs {
+		block.Decrypt(plain[off:off+bs], raw[off:off+bs])
+	}
+	return unpadPKCS7(plain, bs)
+}
+
+func aesCBCEncrypt(key, iv, plaintext []byte) ([]byte, error) {
+	if len(key) != 16 && len(key) != 24 && len(key) != 32 {
+		return nil, fmt.Errorf("aesCbcEncrypt 密钥长度必须为 16/24/32 字节（收到 %d）", len(key))
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	bs := block.BlockSize()
+	if len(iv) != bs {
+		return nil, fmt.Errorf("aesCbcEncrypt IV 长度必须为 %d 字节", bs)
+	}
+	padLen := bs - (len(plaintext) % bs)
+	padded := make([]byte, len(plaintext)+padLen)
+	copy(padded, plaintext)
+	for idx := len(plaintext); idx < len(padded); idx++ {
+		padded[idx] = byte(padLen)
+	}
+	out := make([]byte, len(padded))
+	cipher.NewCBCEncrypter(block, iv).CryptBlocks(out, padded)
+	return out, nil
+}
+
+func aesCBCDecrypt(key, iv, ciphertext []byte) ([]byte, error) {
+	if len(key) != 16 && len(key) != 24 && len(key) != 32 {
+		return nil, fmt.Errorf("aesCbcDecrypt 密钥长度必须为 16/24/32 字节（收到 %d）", len(key))
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	bs := block.BlockSize()
+	if len(iv) != bs || len(ciphertext) == 0 || len(ciphertext)%bs != 0 {
+		return nil, errors.New("aesCbcDecrypt IV 或密文长度非法")
+	}
+	plain := make([]byte, len(ciphertext))
+	cipher.NewCBCDecrypter(block, iv).CryptBlocks(plain, ciphertext)
+	return unpadPKCS7(plain, bs)
+}
+
+func unpadPKCS7(data []byte, blockSize int) ([]byte, error) {
+	if len(data) == 0 {
+		return nil, errors.New("PKCS7 填充为空")
+	}
+	pad := int(data[len(data)-1])
+	if pad <= 0 || pad > blockSize || pad > len(data) {
+		return nil, errors.New("PKCS7 填充非法")
+	}
+	for _, b := range data[len(data)-pad:] {
+		if int(b) != pad {
+			return nil, errors.New("PKCS7 填充校验失败")
+		}
+	}
+	return data[:len(data)-pad], nil
+}
+
+func rsaNoPadHex(text []byte, pubExpHex, modHex string) (string, error) {
+	exp, ok := new(big.Int).SetString(strings.TrimSpace(pubExpHex), 16)
+	if !ok {
+		return "", errors.New("rsaEncrypt 无效指数")
+	}
+	mod, ok := new(big.Int).SetString(strings.TrimSpace(modHex), 16)
+	if !ok || mod.Sign() <= 0 {
+		return "", errors.New("rsaEncrypt 无效模数")
+	}
+	rev := make([]byte, len(text))
+	for i := range text {
+		rev[len(text)-1-i] = text[i]
+	}
+	m := new(big.Int).SetBytes(rev)
+	c := new(big.Int).Exp(m, exp, mod)
+	out := hex.EncodeToString(c.Bytes())
+	wantLen := len(strings.TrimSpace(modHex))
+	if len(out) < wantLen {
+		out = strings.Repeat("0", wantLen-len(out)) + out
+	}
+	return out, nil
+}
+
 func myGoArtistsName(items []myGoArtist) string {
 	names := make([]string, 0, len(items))
 	for _, artist := range items {
@@ -529,13 +975,34 @@ func (i *Instance) browseMyGo(ctx context.Context, cursor, section string) (doma
 		}
 	}
 	out := domain.BrowsePage{SourceID: i.manifest.ID, Section: section, Title: dto.Title}
+	seenSec := map[string]bool{}
+	if len(i.manifest.Navigation) > 0 {
+		locales := i.loadPluginLocales()
+		for _, nav := range i.manifest.Navigation {
+			if nav.Page == "" {
+				continue
+			}
+			title := nav.Title
+			if t, ok := locales[title]; ok && t != "" {
+				title = t
+			}
+			if title == "" {
+				title = nav.Page
+			}
+			if !seenSec[nav.Page] {
+				seenSec[nav.Page] = true
+				out.Sections = append(out.Sections, domain.CatalogSection{ID: nav.Page, Title: title})
+			}
+		}
+	}
 	var tracks []rawTrackDTO
 	for _, sec := range dto.Sections {
 		id := sec.MorePage
 		if id == "" {
 			id = sec.PageTitle
 		}
-		if id != "" && sec.Title != "" {
+		if id != "" && sec.Title != "" && !seenSec[id] {
+			seenSec[id] = true
 			out.Sections = append(out.Sections, domain.CatalogSection{ID: id, Title: sec.Title})
 		}
 		for _, track := range sec.Tracks {
@@ -638,8 +1105,15 @@ func (i *Instance) streamMyGo(ctx context.Context, track domain.Track, quality s
 	if err != nil || raw == nil {
 		return nil, err
 	}
+	if s, ok := raw.(string); ok {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			return []domain.StreamCandidate{{URL: trimmed}}, nil
+		}
+		return nil, nil
+	}
 	var dto struct {
 		URL     string            `json:"url"`
+		File    string            `json:"file"`
 		Type    string            `json:"type"`
 		Quality string            `json:"quality"`
 		BitRate int               `json:"bitRate"`
@@ -650,11 +1124,15 @@ func (i *Instance) streamMyGo(ctx context.Context, track domain.Track, quality s
 	if err := decodeExported(raw, &dto); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(dto.URL) == "" {
+	target := strings.TrimSpace(dto.URL)
+	if target == "" {
+		target = strings.TrimSpace(dto.File)
+	}
+	if target == "" {
 		return nil, nil
 	}
 	return []domain.StreamCandidate{{
-		URL: dto.URL, Format: dto.Type, Quality: dto.Quality, Bitrate: dto.BitRate,
+		URL: target, Format: dto.Type, Quality: dto.Quality, Bitrate: dto.BitRate,
 		SizeBytes: dto.Size, ReplayGain: dto.Gain, Headers: dto.Headers,
 	}}, nil
 }

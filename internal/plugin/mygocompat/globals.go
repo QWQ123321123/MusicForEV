@@ -35,6 +35,9 @@ func InstallWebGlobals(rt *goja.Runtime) error {
 	if err := installAbortGlobals(rt); err != nil {
 		return err
 	}
+	if err := installHeadersAndBufferGlobals(rt); err != nil {
+		return err
+	}
 	if err := installWebCryptoGlobal(rt); err != nil {
 		return err
 	}
@@ -425,6 +428,141 @@ func installAbortGlobals(rt *goja.Runtime) error {
   };
   globalThis.AbortSignal = AbortSignal;
   globalThis.AbortController = AbortController;
+})();
+`)
+	return err
+}
+
+func installHeadersAndBufferGlobals(rt *goja.Runtime) error {
+	_, err := rt.RunString(`
+(function() {
+  if (typeof globalThis.queueMicrotask === "undefined") {
+    globalThis.queueMicrotask = function(fn) {
+      Promise.resolve().then(fn);
+    };
+  }
+  if (typeof globalThis.structuredClone === "undefined") {
+    globalThis.structuredClone = function(val) {
+      return val === undefined ? undefined : JSON.parse(JSON.stringify(val));
+    };
+  }
+  if (typeof globalThis.Headers === "undefined") {
+    function Headers(init) {
+      this._map = Object.create(null);
+      if (!init) return;
+      if (init instanceof Headers) {
+        init.forEach((v, k) => this.append(k, v));
+      } else if (Array.isArray(init)) {
+        for (var i = 0; i < init.length; i++) {
+          if (init[i] && init[i].length >= 2) this.append(init[i][0], init[i][1]);
+        }
+      } else if (typeof init === "object") {
+        var keys = Object.keys(init);
+        for (var j = 0; j < keys.length; j++) this.set(keys[j], init[keys[j]]);
+      }
+    }
+    Headers.prototype.set = function(k, v) { this._map[String(k).toLowerCase()] = String(v); };
+    Headers.prototype.append = function(k, v) {
+      var lk = String(k).toLowerCase();
+      this._map[lk] = lk in this._map ? this._map[lk] + ", " + String(v) : String(v);
+    };
+    Headers.prototype.get = function(k) {
+      var lk = String(k).toLowerCase();
+      return lk in this._map ? this._map[lk] : null;
+    };
+    Headers.prototype.has = function(k) { return String(k).toLowerCase() in this._map; };
+    Headers.prototype.delete = function(k) { delete this._map[String(k).toLowerCase()]; };
+    Headers.prototype.forEach = function(cb, thisArg) {
+      var keys = Object.keys(this._map);
+      for (var i = 0; i < keys.length; i++) cb.call(thisArg, this._map[keys[i]], keys[i], this);
+    };
+    Headers.prototype.entries = function() {
+      var keys = Object.keys(this._map), out = [];
+      for (var i = 0; i < keys.length; i++) out.push([keys[i], this._map[keys[i]]]);
+      return out;
+    };
+    Headers.prototype.keys = function() { return Object.keys(this._map); };
+    Headers.prototype.values = function() { return Object.keys(this._map).map((k) => this._map[k]); };
+    globalThis.Headers = Headers;
+  }
+  if (typeof globalThis.Buffer === "undefined") {
+    function _toHex(bytes) {
+      var out = "";
+      for (var i = 0; i < bytes.length; i++) {
+        var h = bytes[i].toString(16);
+        out += h.length === 1 ? "0" + h : h;
+      }
+      return out;
+    }
+    function _fromHex(str) {
+      var clean = String(str).replace(/[^0-9a-fA-F]/g, "");
+      var out = new Uint8Array(Math.floor(clean.length / 2));
+      for (var i = 0; i < out.length; i++) out[i] = parseInt(clean.substr(i * 2, 2), 16);
+      return out;
+    }
+    function _bytesToB64(bytes) {
+      var s = "";
+      for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+      return btoa(s);
+    }
+    function _b64ToBytes(str) {
+      var s = atob(String(str));
+      var out = new Uint8Array(s.length);
+      for (var i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 0xff;
+      return out;
+    }
+    function _wrapBuf(u8) {
+      u8.toString = function(enc) {
+        var e = (enc || "utf8").toLowerCase();
+        if (e === "hex") return _toHex(this);
+        if (e === "base64") return _bytesToB64(this);
+        if (e === "base64url") return _bytesToB64(this).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+        if (e === "latin1" || e === "binary") {
+          var s = "";
+          for (var i = 0; i < this.length; i++) s += String.fromCharCode(this[i]);
+          return s;
+        }
+        return new TextDecoder().decode(this);
+      };
+      u8._isBuffer = true;
+      return u8;
+    }
+    var Buffer = {
+      isBuffer: function(v) { return Boolean(v && (v._isBuffer || v instanceof Uint8Array)); },
+      alloc: function(n, fill) {
+        var u8 = new Uint8Array(n || 0);
+        if (fill !== undefined) u8.fill(typeof fill === "number" ? fill : String(fill).charCodeAt(0));
+        return _wrapBuf(u8);
+      },
+      from: function(input, enc) {
+        if (typeof input === "string") {
+          var e = (enc || "utf8").toLowerCase();
+          if (e === "hex") return _wrapBuf(_fromHex(input));
+          if (e === "base64") return _wrapBuf(_b64ToBytes(input));
+          if (e === "base64url") return _wrapBuf(_b64ToBytes(input.replace(/-/g, "+").replace(/_/g, "/")));
+          if (e === "latin1" || e === "binary") {
+            var b = new Uint8Array(input.length);
+            for (var i = 0; i < input.length; i++) b[i] = input.charCodeAt(i) & 0xff;
+            return _wrapBuf(b);
+          }
+          return _wrapBuf(new TextEncoder().encode(input));
+        }
+        if (input instanceof ArrayBuffer) return _wrapBuf(new Uint8Array(input));
+        if (ArrayBuffer.isView(input)) return _wrapBuf(new Uint8Array(input.buffer, input.byteOffset, input.byteLength));
+        if (Array.isArray(input)) return _wrapBuf(new Uint8Array(input));
+        return _wrapBuf(new Uint8Array(0));
+      },
+      concat: function(list) {
+        var total = 0;
+        for (var i = 0; i < list.length; i++) total += list[i].length;
+        var out = new Uint8Array(total);
+        var off = 0;
+        for (var j = 0; j < list.length; j++) { out.set(list[j], off); off += list[j].length; }
+        return _wrapBuf(out);
+      }
+    };
+    globalThis.Buffer = Buffer;
+  }
 })();
 `)
 	return err

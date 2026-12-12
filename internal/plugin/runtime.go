@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -86,6 +87,8 @@ type InstanceOptions struct {
 	Logger        func(level, pluginID, message string)
 	OnNotice      func(string)
 	OnAuthPrompt  func(pluginID string, session domain.PluginAuthSession)
+	OnOpenURL     func(rawURL string)
+	OnWebSignIn   func(ctx context.Context, req domain.PluginWebSignInRequest) (domain.PluginWebSignInResult, error)
 }
 
 type runtimeJob struct {
@@ -120,6 +123,8 @@ type Instance struct {
 	logger         func(level, pluginID, message string)
 	onNotice       func(string)
 	onAuthPrompt   func(pluginID string, session domain.PluginAuthSession)
+	onOpenURL      func(rawURL string)
+	onWebSignIn    func(ctx context.Context, req domain.PluginWebSignInRequest) (domain.PluginWebSignInResult, error)
 
 	settingsMu sync.RWMutex
 	settings   map[string]string
@@ -132,6 +137,7 @@ type Instance struct {
 	timersMu    sync.Mutex
 	nextTimerID int64
 	timers      map[int64]*time.Timer
+	intervals   map[int64]chan struct{}
 
 	activeCtx context.Context
 	jobs      chan runtimeJob
@@ -170,6 +176,7 @@ func NewInstance(opts InstanceOptions) (*Instance, error) {
 		logger = defaultPluginLog
 	}
 	guard := NewNetGuard(opts.Manifest.Permissions.Network, opts.Manifest.Permissions.LocalNetwork, opts.LocalGrants)
+	guard.SetAllowAllPublic(opts.Manifest.Permissions.AllowAllPublic)
 	dataDir := strings.TrimSpace(opts.DataDir)
 	if dataDir == "" {
 		dataDir = filepath.Join(filepath.Dir(filepath.Clean(opts.Dir)), ".plugin-data", opts.Manifest.ID)
@@ -194,9 +201,12 @@ func NewInstance(opts InstanceOptions) (*Instance, error) {
 		logger:         logger,
 		onNotice:       opts.OnNotice,
 		onAuthPrompt:   opts.OnAuthPrompt,
+		onOpenURL:      opts.OnOpenURL,
+		onWebSignIn:    opts.OnWebSignIn,
 		settings:       filterPublicSettings(opts.Manifest, opts.Settings),
 		rtDirty:        true,
 		timers:         map[int64]*time.Timer{},
+		intervals:      map[int64]chan struct{}{},
 		jobs:           make(chan runtimeJob),
 		events:         make(chan func(), 64),
 		stopCh:         make(chan struct{}),
@@ -295,6 +305,10 @@ func (i *Instance) cancelAllTimers() {
 	for id, t := range i.timers {
 		t.Stop()
 		delete(i.timers, id)
+	}
+	for id, ch := range i.intervals {
+		close(ch)
+		delete(i.intervals, id)
 	}
 	i.timersMu.Unlock()
 }
@@ -483,6 +497,10 @@ func (i *Instance) ensureRuntimeOnWorker(ctx context.Context) error {
 	_ = moduleObj.Set("exports", exportsObj)
 	_ = rt.Set("module", moduleObj)
 	_ = rt.Set("exports", exportsObj)
+	if i.isMyGo() {
+		modCache := map[string]goja.Value{}
+		_ = rt.Set("require", i.makeRequire(rt, i.manifest.Main, modCache))
+	}
 
 	i.rtMu.Lock()
 	i.rt = rt
@@ -503,6 +521,96 @@ func (i *Instance) ensureRuntimeOnWorker(ctx context.Context) error {
 	i.rtDirty = false
 	i.rtMu.Unlock()
 	return nil
+}
+
+func (i *Instance) makeRequire(rt *goja.Runtime, fromRel string, cache map[string]goja.Value) func(string) goja.Value {
+	baseDir := path.Dir(strings.ReplaceAll(fromRel, `\`, `/`))
+	if baseDir == "." {
+		baseDir = ""
+	}
+	return func(spec string) goja.Value {
+		trimmed := strings.TrimSpace(spec)
+		if !strings.HasPrefix(trimmed, "./") && !strings.HasPrefix(trimmed, "../") {
+			panic(rt.NewGoError(fmt.Errorf("require 仅支持插件目录内相对模块路径，不支持 %q", spec)))
+		}
+		joined := path.Clean(path.Join(baseDir, trimmed))
+		if joined == "." || joined == ".." || strings.HasPrefix(joined, "../") {
+			panic(rt.NewGoError(fmt.Errorf("模块路径 %q 试图越出插件根目录", spec)))
+		}
+		candidates := []string{joined}
+		if path.Ext(joined) == "" {
+			candidates = append(candidates, joined+".js", joined+".cjs", joined+".mjs", joined+".json", path.Join(joined, "index.js"))
+		}
+		var resolvedRel, fullPath string
+		for _, cand := range candidates {
+			p, err := ResolveContainedPath(i.dir, cand)
+			if err != nil {
+				continue
+			}
+			info, serr := os.Stat(p)
+			if serr == nil && !info.IsDir() {
+				resolvedRel = cand
+				fullPath = p
+				break
+			}
+		}
+		if fullPath == "" {
+			panic(rt.NewGoError(fmt.Errorf("未找到插件内模块 %q", spec)))
+		}
+		if cached, ok := cache[resolvedRel]; ok {
+			return cached
+		}
+		f, err := os.Open(fullPath)
+		if err != nil {
+			panic(rt.NewGoError(fmt.Errorf("打开模块 %q 失败：%w", resolvedRel, err)))
+		}
+		raw, rerr := readBoundedAll(f, maxScriptBytes)
+		_ = f.Close()
+		if rerr != nil {
+			panic(rt.NewGoError(fmt.Errorf("读取模块 %q 失败：%w", resolvedRel, rerr)))
+		}
+		if strings.EqualFold(path.Ext(resolvedRel), ".json") {
+			var parsed any
+			if err := json.Unmarshal(raw, &parsed); err != nil {
+				panic(rt.NewGoError(fmt.Errorf("解析 JSON 模块 %q 失败：%w", resolvedRel, err)))
+			}
+			val := rt.ToValue(parsed)
+			cache[resolvedRel] = val
+			return val
+		}
+		src := string(raw)
+		if i.isMyGo() {
+			tr, terr := mygocompat.TransformSubmodule(resolvedRel, src)
+			if terr != nil {
+				panic(rt.NewGoError(fmt.Errorf("转换子模块 %q 失败：%w", resolvedRel, terr)))
+			}
+			src = tr.Source
+		}
+		modObj := rt.NewObject()
+		expObj := rt.NewObject()
+		_ = modObj.Set("exports", expObj)
+		cache[resolvedRel] = expObj
+
+		wrapped := "(function(module, exports, require) {\n" + src + "\n})"
+		fnVal, err := rt.RunScript(resolvedRel, wrapped)
+		if err != nil {
+			delete(cache, resolvedRel)
+			panic(err)
+		}
+		fn, ok := goja.AssertFunction(fnVal)
+		if !ok {
+			delete(cache, resolvedRel)
+			panic(rt.NewGoError(fmt.Errorf("模块 %q 包装执行失败", resolvedRel)))
+		}
+		childReq := i.makeRequire(rt, resolvedRel, cache)
+		if _, err := fn(goja.Undefined(), modObj, expObj, rt.ToValue(childReq)); err != nil {
+			delete(cache, resolvedRel)
+			panic(err)
+		}
+		finalExp := modObj.Get("exports")
+		cache[resolvedRel] = finalExp
+		return finalExp
+	}
 }
 
 func (i *Instance) callHook(ctx context.Context, name string, args ...any) (any, error) {
@@ -1064,6 +1172,30 @@ func (i *Instance) OpenStream(ctx context.Context, track domain.Track) (*source.
 			skippedCodecs = appendUnique(skippedCodecs, reason)
 			continue
 		}
+		if localPath, ok := i.resolvePluginStreamFile(cand.URL); ok {
+			f, ferr := os.Open(localPath)
+			if ferr != nil {
+				lastErr = ferr
+				continue
+			}
+			info, serr := f.Stat()
+			var size int64
+			if serr == nil {
+				size = info.Size()
+			}
+			hint := strings.ToLower(strings.TrimPrefix(cand.Format, "."))
+			if hint == "" {
+				hint = strings.ToLower(strings.TrimPrefix(filepath.Ext(localPath), "."))
+			}
+			return &source.StreamHandle{
+				Reader:        f,
+				Closer:        f,
+				BufferedRatio: func() float64 { return 1 },
+				FormatHint:    hint,
+				ContentSize:   size,
+			}, nil
+		}
+
 		httpClient := i.streamClient
 		isLocalProxy := false
 		if parsed, perr := url.Parse(cand.URL); perr == nil && strings.EqualFold(parsed.Scheme, "http") && i.procs != nil && i.procs.IsPluginLoopbackHost(parsed.Host) {
@@ -1122,6 +1254,42 @@ func (i *Instance) OpenStream(ctx context.Context, track domain.Track) (*source.
 		return nil, fmt.Errorf("该曲目仅提供暂不支持的音频编码（%s）", strings.Join(skippedCodecs, " / "))
 	}
 	return nil, fmt.Errorf("插件 %s 未返回有效音频流地址", i.manifest.Name)
+}
+
+func (i *Instance) resolvePluginStreamFile(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.HasPrefix(strings.ToLower(trimmed), "http://") || strings.HasPrefix(strings.ToLower(trimmed), "https://") {
+		return "", false
+	}
+	candPath := trimmed
+	if strings.HasPrefix(strings.ToLower(trimmed), "file://") {
+		if u, err := url.Parse(trimmed); err == nil && u.Path != "" {
+			candPath = u.Path
+			if len(candPath) >= 3 && candPath[0] == '/' && candPath[2] == ':' {
+				candPath = candPath[1:]
+			}
+		}
+	}
+	cleaned := filepath.Clean(candPath)
+	for _, root := range []string{i.dataDir, i.dir} {
+		if root == "" {
+			continue
+		}
+		realRoot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			continue
+		}
+		realTarget, err := filepath.EvalSymlinks(cleaned)
+		if err != nil {
+			continue
+		}
+		if isSubpath(realRoot, realTarget) {
+			if info, serr := os.Stat(realTarget); serr == nil && !info.IsDir() {
+				return realTarget, true
+			}
+		}
+	}
+	return "", false
 }
 
 func decodeStreamCandidates(raw any) ([]domain.StreamCandidate, error) {

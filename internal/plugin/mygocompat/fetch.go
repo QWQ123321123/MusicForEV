@@ -124,9 +124,18 @@ func buildRequest(rt *goja.Runtime, call goja.FunctionCall) (goja.Value, error) 
 				}
 				continue
 			}
+			if key == "headers" && val != nil && !goja.IsUndefined(val) && !goja.IsNull(val) {
+				if hObj := val.ToObject(rt); hObj != nil {
+					if mVal := hObj.Get("_map"); mVal != nil && !goja.IsUndefined(mVal) && !goja.IsNull(mVal) {
+						val = mVal
+					}
+				}
+			}
 			if key == "body" && val != nil && !goja.IsUndefined(val) && !goja.IsNull(val) {
 				if _, ok := val.Export().(string); !ok {
-					if bObj := val.ToObject(rt); bObj != nil {
+					if rawBytes, berr := extractBytes(rt, val); berr == nil && rawBytes != nil {
+						val = rt.ToValue(string(rawBytes))
+					} else if bObj := val.ToObject(rt); bObj != nil {
 						if ts := bObj.Get("toString"); ts != nil && !goja.IsUndefined(ts) {
 							if fn, ok := goja.AssertFunction(ts); ok {
 								if sVal, err := fn(bObj); err == nil {
@@ -192,6 +201,13 @@ func wrapResponse(rt *goja.Runtime, value goja.Value, resolve, reject promiseRes
 			}
 		}
 		return resolve(abVal)
+	})
+	_ = out.Set("clone", func() goja.Value {
+		cloned, err := wrapResponse(rt, value, resolve, reject)
+		if err != nil {
+			panic(rt.NewGoError(err))
+		}
+		return cloned
 	})
 	return out, nil
 }

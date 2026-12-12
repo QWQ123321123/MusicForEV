@@ -131,7 +131,7 @@ func TestTransformNestedTemplateLiteral(t *testing.T) {
 func TestTransformRejectsUnsupportedModules(t *testing.T) {
 	cases := []string{
 		`import x from "x"; export function search() {}`,
-		`export {x} from "./x.js";`,
+		`export {x} from "pkg";`,
 		`await fetch("x"); export function search() {}`,
 		`export default {}; export function search() {}`,
 		`module.exports = {};`,
@@ -141,6 +141,11 @@ func TestTransformRejectsUnsupportedModules(t *testing.T) {
 		if _, err := Transform("bad.js", source); err == nil {
 			t.Fatalf("expected rejection for %q", source)
 		}
+	}
+	// Relative re-exports are now supported and rewrite to contained require().
+	res, err := Transform("re.js", `export {search} from "./sub.js";`)
+	if err != nil || !strings.Contains(res.Source, `require("./sub.js")`) || len(res.Exports) != 1 || res.Exports[0] != "search" {
+		t.Fatalf("expected relative re-export to succeed, got (%+v, %v)", res, err)
 	}
 }
 

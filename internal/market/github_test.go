@@ -157,13 +157,13 @@ func TestSearchCommunityReposAndPrepareGitHubInstall(t *testing.T) {
 		t.Fatalf("unexpected repo metadata: %+v", repos[0])
 	}
 
-	// Installing a compatible pure-JS MyGo plugin via deep-link stages a normalized preview with PendingHostAuth.
+	// Installing a compatible MyGo plugin via deep-link stages a normalized preview with AllowAllPublic + LocalNetwork.
 	prev, err := svc.PrepareGitHubInstall(ctx, "mygo-music://install-plugin?repo=alice/navidrome-plugin")
 	if err != nil {
 		t.Fatalf("PrepareGitHubInstall compatible repo failed: %v", err)
 	}
 	defer os.Remove(prev.SourcePath)
-	if !prev.TempFile || !prev.FromMarket || prev.Manifest.Runtime != domain.PluginRuntimeMyGoMusic || !prev.PendingHostAuth {
+	if !prev.TempFile || !prev.FromMarket || prev.Manifest.Runtime != domain.PluginRuntimeMyGoMusic || !prev.Manifest.Permissions.AllowAllPublic || !prev.Manifest.Permissions.LocalNetwork {
 		t.Fatalf("unexpected GitHub preview: %+v", prev)
 	}
 

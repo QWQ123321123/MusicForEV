@@ -18,10 +18,10 @@ import (
 )
 
 const (
-	maxPluginFiles      = 128
-	maxPluginFileBytes  = 8 * 1024 * 1024
-	maxPluginTotalBytes = 32 * 1024 * 1024
-	maxManifestBytes    = 512 * 1024
+	maxPluginFiles      = 2048
+	maxPluginFileBytes  = 64 * 1024 * 1024
+	maxPluginTotalBytes = 256 * 1024 * 1024
+	maxManifestBytes    = 1024 * 1024
 )
 
 // ResolveContainedPath cleans root and rel, resolves symlinks, and rejects any path escaping root.
@@ -281,22 +281,25 @@ func inspectImportSource(sourcePath, pluginsDir string) (domain.PluginImportPrev
 			}
 		}
 	}
+	if manifest.Permissions.AllowAllPublic {
+		preview.Warnings = append(preview.Warnings, "该插件声明可访问任意公网域名（network: *）；本机回环与局域网仍默认隔离，需单独授权。")
+	}
 	if manifest.Permissions.LocalNetwork {
 		defaultHosts := domain.SuggestPluginHosts(manifest, nil, nil)
-		if len(manifest.Permissions.Network) == 0 {
+		if len(manifest.Permissions.Network) == 0 && !manifest.Permissions.AllowAllPublic {
 			preview.PendingHostAuth = true
 			if len(defaultHosts) > 0 {
 				preview.HostAuthHints = append(preview.HostAuthHints,
 					fmt.Sprintf("默认配置涉及未授权主机：%s；安装后可在插件详情页点击「一键授权」放行。", strings.Join(defaultHosts, "、")))
 			}
 			preview.HostAuthHints = append(preview.HostAuthHints,
-				"该插件未预设固定公网白名单（例如自建服务器或从 MyGo Music 通配权限转换而来）；安装后需在插件配置中填写服务器地址，并一键授权对应主机后才可联网。")
+				"该插件未预设固定公网白名单；安装后需在插件配置中填写服务器地址，并一键授权对应主机后才可联网。")
 		} else if len(defaultHosts) > 0 {
 			preview.PendingHostAuth = true
 			preview.HostAuthHints = append(preview.HostAuthHints,
 				fmt.Sprintf("默认配置中的主机 %s 不在固定域名白名单内；安装后可在插件详情页一键授权。", strings.Join(defaultHosts, "、")))
 		}
-		preview.Warnings = append(preview.Warnings, "该插件声明了本机/局域网或自定义主机访问能力；安装后需你在插件详情中显式授权目标地址。")
+		preview.Warnings = append(preview.Warnings, "该插件声明了本机/局域网或自定义主机访问能力；安装后如需访问本机/局域网地址，请在插件详情中显式授权。")
 	}
 	if manifest.Permissions.Secrets {
 		preview.Warnings = append(preview.Warnings, "该插件可读写归属其独立命名空间的系统密钥环凭据。")
@@ -326,6 +329,9 @@ func parseImportManifest(rawMF []byte, byRel map[string]stagedFile) (domain.Plug
 	}
 	if err := json.Unmarshal(rawMF, &upstream); err != nil {
 		return domain.PluginManifest{}, nil, nil, fmt.Errorf("解析 MyGo Music plugin.json 失败：%w", err)
+	}
+	if strings.TrimSpace(upstream.Main) == "" {
+		upstream.Main = "index.js"
 	}
 	mainRel, err := normalizeManifestRelPath(upstream.Main)
 	if err != nil {

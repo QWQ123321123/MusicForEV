@@ -22,7 +22,7 @@ import (
 const (
 	githubAPIBase        = "https://api.github.com"
 	githubCommunityTopic = "mygo-music-plugin"
-	maxGitHubArchiveSize = 32 * 1024 * 1024
+	maxGitHubArchiveSize = 128 * 1024 * 1024
 )
 
 var (

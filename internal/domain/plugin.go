@@ -62,10 +62,19 @@ func (r PluginHeaderRule) Clone() PluginHeaderRule {
 // PluginPermissions declares the minimum host capabilities requested by a plugin manifest.
 type PluginPermissions struct {
 	Network        []string           `json:"network,omitempty"`
+	AllowAllPublic bool               `json:"allowAllPublic,omitempty"`
 	LocalNetwork   bool               `json:"localNetwork,omitempty"`
 	Secrets        bool               `json:"secrets,omitempty"`
 	Process        []string           `json:"process,omitempty"`
 	RequestHeaders []PluginHeaderRule `json:"requestHeaders,omitempty"`
+}
+
+// PluginNavItem declares a plugin-provided Discover page tab (imported from MyGo Music navigation).
+type PluginNavItem struct {
+	Title   string `json:"title,omitempty"`
+	Page    string `json:"page,omitempty"`
+	Builtin string `json:"builtin,omitempty"`
+	Icon    string `json:"icon,omitempty"`
 }
 
 // Clone returns a copy with detached Network, Process, and RequestHeaders storage.
@@ -137,6 +146,7 @@ type PluginManifest struct {
 	Capabilities  []PluginCapability   `json:"capabilities"`
 	Permissions   PluginPermissions    `json:"permissions"`
 	Settings      []PluginSettingField `json:"settings,omitempty"`
+	Navigation    []PluginNavItem      `json:"navigation,omitempty"`
 }
 
 // HasCapability reports whether cap is declared in the manifest.
@@ -149,6 +159,7 @@ func (m PluginManifest) Clone() PluginManifest {
 	out := m
 	out.Capabilities = slices.Clone(m.Capabilities)
 	out.Permissions = m.Permissions.Clone()
+	out.Navigation = slices.Clone(m.Navigation)
 	if len(m.Settings) > 0 {
 		out.Settings = make([]PluginSettingField, len(m.Settings))
 		for i, f := range m.Settings {
@@ -183,6 +194,23 @@ type PluginAuthSession struct {
 	AccountLabel    string
 	IntervalSec     int
 	ExpiresAtUnix   int64
+}
+
+// PluginWebSignInRequest describes a plugin-initiated interactive web login popup (e.g., MyGo Music host.webSignIn).
+type PluginWebSignInRequest struct {
+	PluginID  string
+	Title     string
+	URL       string
+	CookiesOf []string
+	Until     string
+	UserAgent string
+}
+
+// PluginWebSignInResult returns cookies captured from the ephemeral web login session.
+type PluginWebSignInResult struct {
+	Cookie  string
+	Cookies map[string]string
+	URL     string
 }
 
 // Clone detaches the rendered QR matrix rows.

@@ -246,7 +246,9 @@ func (s *Shell) renderImportPreviewCard(c *mygoui.Context, tok theme.Tokens, pal
 		}
 
 		netText := "无公网域名权限"
-		if len(mf.Permissions.Network) > 0 {
+		if mf.Permissions.AllowAllPublic {
+			netText = "允许访问任意公网域名（network: *，仍默认隔离本机与局域网）"
+		} else if len(mf.Permissions.Network) > 0 {
 			netText = strings.Join(mf.Permissions.Network, "，")
 		}
 		localText := "禁止"
@@ -327,14 +329,27 @@ func (s *Shell) renderImportPreviewCard(c *mygoui.Context, tok theme.Tokens, pal
 				TextColor(toColor(pal.textSecondary))
 		}
 
-		mygoui.Row(c.Key("prev-actions")).Gap(8).Padding(4, 0, 0, 0).Children(func() {
-			confirmLabel := "确认安装并启用"
-			if prev.Replacing {
-				confirmLabel = "确认覆盖安装"
+		mygoui.Row(c.Key("prev-actions")).Gap(8).Wrap().Padding(4, 0, 0, 0).Children(func() {
+			if len(mf.Permissions.Process) > 0 {
+				grantLabel := "确认安装并授权外部程序"
+				if prev.Replacing {
+					grantLabel = "确认覆盖并授权外部程序"
+				}
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-confirm-plugin-import-grant", grantLabel, true, func() {
+					s.dispatch(domain.Action{Kind: domain.ActionConfirmPluginImport, BoolValue: true})
+				})
+				s.renderGhostButton(c, tok, pal, mp, "btn-confirm-plugin-import", "仅安装（暂不授权程序）", "仅安装插件，稍后手动授权外部程序", func() {
+					s.dispatch(domain.Action{Kind: domain.ActionConfirmPluginImport, BoolValue: false})
+				})
+			} else {
+				confirmLabel := "确认安装并启用"
+				if prev.Replacing {
+					confirmLabel = "确认覆盖安装"
+				}
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-confirm-plugin-import", confirmLabel, true, func() {
+					s.dispatch(domain.Action{Kind: domain.ActionConfirmPluginImport})
+				})
 			}
-			s.renderChoiceChip(c, tok, pal, mp, "", "btn-confirm-plugin-import", confirmLabel, true, func() {
-				s.dispatch(domain.Action{Kind: domain.ActionConfirmPluginImport})
-			})
 			s.renderGhostButton(c, tok, pal, mp, "btn-cancel-plugin-import", "取消", "取消插件导入", func() {
 				s.dispatch(domain.Action{Kind: domain.ActionCancelPluginImport})
 			})
@@ -404,7 +419,9 @@ func (s *Shell) renderPluginDetailCard(c *mygoui.Context, tok theme.Tokens, pal 
 			s.renderPathRow(c, tok, pal, "pd-caps-"+pid, "能力声明", joinCapabilities(mf.Capabilities))
 		}
 		netSummary := "仅无外网访问"
-		if len(mf.Permissions.Network) > 0 {
+		if mf.Permissions.AllowAllPublic {
+			netSummary = "任意公网域名（network: *，本机与局域网仍需下方授权）"
+		} else if len(mf.Permissions.Network) > 0 {
 			netSummary = strings.Join(mf.Permissions.Network, "，")
 		}
 		s.renderPathRow(c, tok, pal, "pd-net-"+pid, "网络白名单", netSummary)

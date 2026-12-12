@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -261,5 +262,189 @@ export function signOut() {
 	// AuthLogout calls signOut() and clears sessToken.
 	if err := inst.AuthLogout(ctx); err != nil {
 		t.Fatalf("AuthLogout failed: %v", err)
+	}
+}
+
+func TestMyGoFullCompatibilityMultiFileNavigationCryptoOAuthAndWebSignIn(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cacheMgr, err := cache.NewManagerWithChunkSize(filepath.Join(tmp, "cache"), 8*1024*1024, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srcDir := filepath.Join(tmp, "multi-mygo-src")
+	if err := os.MkdirAll(filepath.Join(srcDir, "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(srcDir, "locales"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{
+  "id": "multi-mygo",
+  "name": "Multi MyGo",
+  "version": "1.2.0",
+  "permissions": {
+    "network": ["*"]
+  },
+  "navigation": [
+    { "builtin": "home" },
+    { "title": "Charts", "page": "charts", "icon": "chart" },
+    { "title": "New Releases", "page": "new", "icon": "star" }
+  ],
+  "settings": [
+    {
+      "key": "quality",
+      "label": "Quality",
+      "type": "select",
+      "default": "lossless",
+      "options": [
+        { "label": "Standard", "value": "standard" },
+        { "label": "Lossless", "value": "lossless" }
+      ]
+    },
+    { "key": "autoplay", "label": "Autoplay", "type": "boolean", "default": true }
+  ]
+}`
+	locales := `{"Charts": "热歌榜", "New Releases": "新歌速递"}`
+	helperJS := `
+export function formatLabel(a, b) {
+  return a + "::" + b;
+}
+export default function tag() { return "MOD"; }
+`
+	dataJSON := `{"prefix": "MULTI"}`
+	entryJS := `
+import makeTag, { formatLabel } from "./lib/helper.js";
+const meta = require("./lib/data.json");
+
+export async function home() {
+  const cbc = host.crypto.aesCbcEncrypt("0123456789abcdef", "abcdef0123456789", "secret-msg", "base64");
+  const plain = host.crypto.aesCbcDecrypt("0123456789abcdef", "abcdef0123456789", cbc, "base64");
+  const ecb = host.crypto.aesEcbEncrypt("0123456789abcdef", "ecb-ok");
+  const ecbPlain = host.crypto.aesEcbDecrypt("0123456789abcdef", ecb);
+  const b64 = Buffer.from("music", "utf8").toString("base64");
+  const h = new Headers({ "X-Test": "ok" });
+  host.writeFile("state/hello.txt", plain + "|" + ecbPlain);
+  const readBack = host.readFile("state/hello.txt");
+  let ticks = 0;
+  await new Promise((resolve) => {
+    const iv = setInterval(() => {
+      ticks++;
+      if (ticks >= 2) {
+        clearInterval(iv);
+        resolve();
+      }
+    }, 15);
+  });
+  return {
+    title: host.t("Charts"),
+    sections: [{
+      title: "Featured",
+      tracks: [{
+        id: "m1",
+        name: formatLabel(meta.prefix + "-" + makeTag(), readBack + "|" + b64 + "|" + h.get("x-test") + "|" + ticks),
+        artists: [{ name: "Artist" }],
+        duration: 120000
+      }]
+    }]
+  };
+}
+
+export async function signIn() {
+  const res = await host.webSignIn({
+    url: "https://accounts.example.test/login",
+    cookiesOf: ["https://accounts.example.test"],
+    until: "https://accounts.example.test/done"
+  });
+  host.storage.set("webCookie", res.cookie);
+  const cbPromise = host.waitForRedirect({ port: 0, path: "/callback", timeout: 5000 });
+  void cbPromise;
+}
+
+export function account() {
+  return { id: "u2", name: host.storage.get("webCookie") || "" };
+}
+`
+	if err := os.WriteFile(filepath.Join(srcDir, "plugin.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "locales", "zh-CN.json"), []byte(locales), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "lib", "helper.js"), []byte(helperJS), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "lib", "data.json"), []byte(dataJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "index.js"), []byte(entryJS), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotWebReq domain.PluginWebSignInRequest
+	mgr := NewManager(ManagerOptions{
+		PluginsDir:   filepath.Join(tmp, "plugins"),
+		Store:        st,
+		Secrets:      NewMemorySecretStore(),
+		Cache:        cacheMgr,
+		Registry:     source.NewRegistry(),
+		AACSupported: true,
+		OnWebSignIn: func(ctx context.Context, req domain.PluginWebSignInRequest) (domain.PluginWebSignInResult, error) {
+			gotWebReq = req
+			return domain.PluginWebSignInResult{
+				Cookie:  "SID=xyz123",
+				Cookies: map[string]string{"SID": "xyz123"},
+				URL:     "https://accounts.example.test/done",
+			}, nil
+		},
+	})
+	defer mgr.Close()
+
+	mf, err := mgr.Install(ctx, srcDir)
+	if err != nil {
+		t.Fatalf("Install multi-file MyGo plugin failed: %v", err)
+	}
+	if !mf.Permissions.AllowAllPublic || len(mf.Navigation) != 3 || len(mf.Settings) != 2 || len(mf.Settings[0].Options) != 2 || mf.Settings[1].Default != "true" {
+		t.Fatalf("unexpected converted manifest: %+v", mf)
+	}
+
+	inst := mgr.Instance("multi-mygo")
+	if inst == nil {
+		t.Fatal("expected active multi-mygo instance")
+	}
+
+	// Verify AllowAllPublic permits public domains while still blocking loopback SSRF by default.
+	if _, err := inst.guard.ValidateURL("https://cdn.public-example.org/track.mp3"); err != nil {
+		t.Fatalf("expected AllowAllPublic to allow public domain, got %v", err)
+	}
+	if _, err := inst.guard.ValidateURL("http://127.0.0.1:8080/secret"); err == nil {
+		t.Fatal("expected AllowAllPublic to still block loopback SSRF without local grant")
+	}
+
+	// Verify multi-file ESM import + JSON require + full crypto + Buffer + Headers + setInterval + writeFile/readFile + localized navigation tabs.
+	browse, err := inst.Browse(ctx, "", "")
+	if err != nil {
+		t.Fatalf("Browse failed: %v", err)
+	}
+	if len(browse.Sections) < 2 || browse.Sections[0].ID != "charts" || browse.Sections[0].Title != "热歌榜" || browse.Sections[1].ID != "new" || browse.Sections[1].Title != "新歌速递" {
+		t.Fatalf("expected localized navigation sections, got %+v", browse.Sections)
+	}
+	if len(browse.Tracks) != 1 || browse.Tracks[0].Title != "MULTI-MOD::secret-msg|ecb-ok|bXVzaWM=|ok|2" {
+		t.Fatalf("unexpected multi-file track output: %+v", browse.Tracks)
+	}
+
+	// Verify host.webSignIn callback bridge captures cookie and updates account().
+	sess, err := inst.MyGoSignIn(ctx)
+	if err != nil {
+		t.Fatalf("MyGoSignIn with webSignIn failed: %v", err)
+	}
+	if gotWebReq.URL != "https://accounts.example.test/login" || sess.AccountLabel != "SID=xyz123" {
+		t.Fatalf("unexpected webSignIn result: req=%+v sess=%+v", gotWebReq, sess)
 	}
 }

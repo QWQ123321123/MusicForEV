@@ -100,11 +100,12 @@ func NormalizeLocalGrant(raw string) (string, error) {
 // NetGuard enforces per-plugin domain allowlists, DNS-rebinding-resistant SSRF blocking,
 // explicit local-network host grants, and per-hop HTTP redirect re-validation.
 type NetGuard struct {
-	allowlist    []string
-	allowLocal   bool
-	mu           sync.RWMutex
-	localGrants  []string
-	resolveIPsFn func(ctx context.Context, host string) ([]netip.Addr, error)
+	allowlist      []string
+	allowAllPublic bool
+	allowLocal     bool
+	mu             sync.RWMutex
+	localGrants    []string
+	resolveIPsFn   func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
 // NewNetGuard builds a NetGuard bound to a validated manifest's network permissions and initial user local grants.
@@ -116,6 +117,20 @@ func NewNetGuard(allowlist []string, allowLocal bool, grants []string) *NetGuard
 	}
 	g.SetLocalGrants(grants)
 	return g
+}
+
+// SetAllowAllPublic enables access to public internet hosts (used when an upstream plugin declares network: ["*"]),
+// while still enforcing strict loopback/private/link-local SSRF blocking unless explicitly granted.
+func (g *NetGuard) SetAllowAllPublic(on bool) {
+	g.mu.Lock()
+	g.allowAllPublic = on
+	g.mu.Unlock()
+}
+
+func (g *NetGuard) allowAllPublicSnapshot() bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.allowAllPublic
 }
 
 func defaultLookupIPs(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -171,7 +186,7 @@ func (g *NetGuard) ValidateURL(rawURL string) (*url.URL, error) {
 		}
 		return nil, fmt.Errorf("%w (%s)", ErrLocalNetworkDenied, RedactURL(rawURL))
 	}
-	if matchesAllowlist(host, g.allowlist) {
+	if g.allowAllPublicSnapshot() || matchesAllowlist(host, g.allowlist) {
 		return u, nil
 	}
 	// Allow user-approved LAN hostnames (e.g., nas.local) only when the manifest explicitly opts into localNetwork.
@@ -227,7 +242,7 @@ func (g *NetGuard) safeDialContext(dialer *net.Dialer) func(ctx context.Context,
 		host := strings.ToLower(strings.TrimSuffix(rawHost, "."))
 		grants := g.grantsSnapshot()
 		localGranted := g.allowLocal && matchesLocalGrant(host, port, grants)
-		allowlisted := matchesAllowlist(host, g.allowlist)
+		allowlisted := g.allowAllPublicSnapshot() || matchesAllowlist(host, g.allowlist)
 
 		var candidates []netip.Addr
 		if parsed, parseErr := netip.ParseAddr(host); parseErr == nil {
@@ -467,6 +482,9 @@ func CheckPermissionsWithinDeclared(declared, actual domain.PluginPermissions) e
 			excess = append(excess, "网络域名 "+pat)
 		}
 	}
+	if actual.AllowAllPublic && !declared.AllowAllPublic {
+		excess = append(excess, "allowAllPublic（任意公网域名访问）")
+	}
 	if actual.LocalNetwork && !declared.LocalNetwork {
 		excess = append(excess, "localNetwork（本机/局域网访问）")
 	}
@@ -494,6 +512,9 @@ func ComparePermissionEscalations(oldPerm, nextPerm domain.PluginPermissions) []
 		if !patternCoveredBy(pat, oldPerm.Network) {
 			out = append(out, "新增网络白名单域名："+pat)
 		}
+	}
+	if nextPerm.AllowAllPublic && !oldPerm.AllowAllPublic {
+		out = append(out, "新增任意公网域名访问权限（network: *）")
 	}
 	if nextPerm.LocalNetwork && !oldPerm.LocalNetwork {
 		out = append(out, "新增本机 / 局域网访问声明（localNetwork）")

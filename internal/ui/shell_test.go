@@ -1829,6 +1829,18 @@ func TestShellProcessPermissionPreviewAndGrants(t *testing.T) {
 	if !tt.HasText("声明白名单：ffmpeg，/opt/homebrew/bin/ffmpeg（安装后默认禁用，需手动授权）") {
 		t.Fatalf("expected import preview to disclose process allowlist: %q", tt.Texts())
 	}
+	if err := tt.Click("确认安装并授权外部程序"); err != nil {
+		t.Fatalf("click one-click install+grant failed: %v", err)
+	}
+	gotConfirmGrant := false
+	for _, a := range actions {
+		if a.Kind == domain.ActionConfirmPluginImport && a.BoolValue {
+			gotConfirmGrant = true
+		}
+	}
+	if !gotConfirmGrant {
+		t.Fatalf("expected ActionConfirmPluginImport{BoolValue:true}, got %+v", actions)
+	}
 
 	// Dismiss preview and test process grant/revoke UI controls.
 	state.ImportPreview = nil

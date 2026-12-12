@@ -119,6 +119,10 @@ func newPluginHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, audH
 				}
 			})
 		},
+		OnOpenURL: func(rawURL string) {
+			openSafeExternalURL(rawURL, h.postNotice)
+		},
+		OnWebSignIn: h.runWebSignIn,
 	})
 	h.lyrics = lyrics.NewCoordinator(
 		h.mgr.LyricsProviders,
@@ -166,7 +170,7 @@ func (h *pluginHost) HandleAction(action domain.Action) {
 	case domain.ActionImportPluginPath:
 		h.previewImportPath(action.StringValue)
 	case domain.ActionConfirmPluginImport:
-		h.confirmImport()
+		h.confirmImport(action.BoolValue)
 	case domain.ActionCancelPluginImport:
 		cleanupPreviewTemp(h.ctrl.SetImportPreview(nil))
 	case domain.ActionSetPluginEnabled:
@@ -346,7 +350,7 @@ func (h *pluginHost) pickImport(directory bool) {
 	}()
 }
 
-func (h *pluginHost) confirmImport() {
+func (h *pluginHost) confirmImport(grantDeclaredProcs bool) {
 	preview := h.ctrl.SetImportPreview(nil)
 	if preview == nil {
 		return
@@ -355,6 +359,11 @@ func (h *pluginHost) confirmImport() {
 		defer cleanupPreviewTemp(preview)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		mf, err := h.mgr.Install(ctx, preview.SourcePath)
+		var grantedProcs []string
+		if err == nil && grantDeclaredProcs && len(mf.Permissions.Process) > 0 {
+			grantedProcs = plugin.CanonicalProcessTargets(mf.Permissions.Process)
+			h.mgr.SetProcessGrants(mf.ID, grantedProcs)
+		}
 		if err == nil && preview.FromMarket {
 			_ = h.st.SavePluginOrigin(ctx, domain.PluginOrigin{
 				PluginID:    mf.ID,
@@ -378,14 +387,115 @@ func (h *pluginHost) confirmImport() {
 				return
 			}
 			h.ctrl.SetPluginEnabledSetting(mf.ID, true)
+			if len(grantedProcs) > 0 {
+				h.ctrl.SetPluginProcessGrants(mf.ID, grantedProcs)
+			}
 			h.ctrl.SetPlugins(list)
 			h.ctrl.SelectPlugin(mf.ID)
 			h.ctrl.SetPluginsTab(domain.PluginsTabInstalled)
-			h.ctrl.SetNotice(fmt.Sprintf("已安装并启用插件“%s”（v%s）", mf.Name, mf.Version))
+			if len(grantedProcs) > 0 {
+				h.ctrl.SetNotice(fmt.Sprintf("已安装、启用插件“%s”（v%s），并授权外部程序：%s", mf.Name, mf.Version, strings.Join(grantedProcs, "、")))
+			} else {
+				h.ctrl.SetNotice(fmt.Sprintf("已安装并启用插件“%s”（v%s）", mf.Name, mf.Version))
+			}
 			h.ensureDefaultDiscover()
 			h.notifyPluginsChanged()
 		})
 	}()
+}
+
+// runWebSignIn opens an ephemeral, isolated mygo login popup window for plugins calling host.webSignIn(...)
+// (e.g., YouTube Music, Apple Music, Bilibili web login) while keeping the main UI 100% pure Go Native UI.
+func (h *pluginHost) runWebSignIn(ctx context.Context, req domain.PluginWebSignInRequest) (domain.PluginWebSignInResult, error) {
+	sess := mygo.NewEphemeralSession()
+	closedCh := make(chan struct{})
+	var closeOnce sync.Once
+	markClosed := func() { closeOnce.Do(func() { close(closedCh) }) }
+
+	title := req.Title
+	if title == "" {
+		title = "插件账号登录"
+	}
+	loginWin := mygo.NewWindow(mygo.WindowOptions{
+		Title:  title,
+		URL:    req.URL,
+		Width:  540,
+		Height: 700,
+		Parent: h.win,
+		Page: mygo.PageOptions{
+			Session:   sess,
+			UserAgent: req.UserAgent,
+			DevTools:  mygo.DevToolsDisabled,
+		},
+	})
+	offClose := loginWin.OnClose(func(*mygo.CloseEvent) {
+		markClosed()
+	})
+	defer func() {
+		offClose()
+		loginWin.Close()
+		_ = sess.ClearData(mygo.SiteDataAll)
+	}()
+
+	cookieTargets := req.CookiesOf
+	if len(cookieTargets) == 0 {
+		cookieTargets = []string{req.URL}
+	}
+	collectCookies := func() (string, map[string]string) {
+		byName := map[string]string{}
+		var parts []string
+		for _, rawTarget := range cookieTargets {
+			filter := mygo.CookieFilter{}
+			t := strings.TrimSpace(rawTarget)
+			if strings.Contains(t, "://") {
+				filter.URL = t
+			} else if t != "" {
+				filter.Domain = t
+			}
+			list, err := sess.Cookies.List(filter)
+			if err != nil {
+				continue
+			}
+			for _, c := range list {
+				if c.Name == "" {
+					continue
+				}
+				if _, exists := byName[c.Name]; !exists {
+					byName[c.Name] = c.Value
+					parts = append(parts, c.Name+"="+c.Value)
+				}
+			}
+		}
+		return strings.Join(parts, "; "), byName
+	}
+
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	until := strings.TrimSpace(req.Until)
+	for {
+		select {
+		case <-ctx.Done():
+			return domain.PluginWebSignInResult{}, ctx.Err()
+		case <-closedCh:
+			cookieHeader, cookieMap := collectCookies()
+			if cookieHeader != "" {
+				return domain.PluginWebSignInResult{Cookie: cookieHeader, Cookies: cookieMap, URL: req.URL}, nil
+			}
+			return domain.PluginWebSignInResult{}, fmt.Errorf("登录窗口已关闭")
+		case <-ticker.C:
+			pg := loginWin.Page()
+			curURL := ""
+			if pg != nil {
+				curURL = pg.URL()
+			}
+			if until != "" && curURL != "" && strings.Contains(curURL, until) {
+				cookieHeader, cookieMap := collectCookies()
+				if cookieHeader != "" {
+					return domain.PluginWebSignInResult{Cookie: cookieHeader, Cookies: cookieMap, URL: curURL}, nil
+				}
+			}
+		}
+	}
 }
 
 func (h *pluginHost) notifyPluginsChanged() {

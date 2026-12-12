@@ -138,21 +138,21 @@ func TestMyGoImportNormalizesManifestAndPersistsV1(t *testing.T) {
 
 func TestMyGoImportRejectsUnsupportedPlugins(t *testing.T) {
 	cases := map[string]struct{ manifest, script string }{
-		"process permission": {
+		"shell process permission": {
 			`{"id":"bad","name":"Bad","version":"1","main":"index.js","playback":"stream","permissions":{"process":["sh"]}}`,
 			`export function search() { return {}; }`,
 		},
-		"commonjs mix": {
+		"commonjs esm mix": {
 			`{"id":"bad","name":"Bad","version":"1","main":"index.js","playback":"stream"}`,
-			`module.exports = { search() { return {}; } };`,
+			`export function search() { return {}; } module.exports = { search };`,
 		},
-		"import": {
+		"bare package import": {
 			`{"id":"bad","name":"Bad","version":"1","main":"index.js","playback":"stream"}`,
 			"import x from 'x';\nexport function search() { return {}; }",
 		},
 		"no compatible capability": {
 			`{"id":"bad","name":"Bad","version":"1","main":"index.js","playback":"stream"}`,
-			`export function remotePlay() { return {}; }`,
+			`export function unknownHook() { return {}; }`,
 		},
 	}
 	for name, tc := range cases {

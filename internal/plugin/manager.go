@@ -43,6 +43,8 @@ type ManagerOptions struct {
 	Logger        func(level, pluginID, message string)
 	OnNotice      func(string)
 	OnAuthPrompt  func(pluginID string, session domain.PluginAuthSession)
+	OnOpenURL     func(rawURL string)
+	OnWebSignIn   func(ctx context.Context, req domain.PluginWebSignInRequest) (domain.PluginWebSignInResult, error)
 }
 
 type managedEntry struct {
@@ -69,6 +71,8 @@ type Manager struct {
 	logger       func(level, pluginID, message string)
 	onNotice     func(string)
 	onAuthPrompt func(pluginID string, session domain.PluginAuthSession)
+	onOpenURL    func(rawURL string)
+	onWebSignIn  func(ctx context.Context, req domain.PluginWebSignInRequest) (domain.PluginWebSignInResult, error)
 
 	mu            sync.RWMutex
 	entries       map[string]*managedEntry
@@ -108,6 +112,8 @@ func NewManager(opts ManagerOptions) *Manager {
 		logger:        opts.Logger,
 		onNotice:      opts.OnNotice,
 		onAuthPrompt:  opts.OnAuthPrompt,
+		onOpenURL:     opts.OnOpenURL,
+		onWebSignIn:   opts.OnWebSignIn,
 		entries:       map[string]*managedEntry{},
 		enabled:       enabled,
 		localGrants:   grants,
@@ -599,6 +605,8 @@ func (m *Manager) loadEntry(ctx context.Context, folderName string) *managedEntr
 		Logger:        m.logger,
 		OnNotice:      m.onNotice,
 		OnAuthPrompt:  m.onAuthPrompt,
+		OnOpenURL:     m.onOpenURL,
+		OnWebSignIn:   m.onWebSignIn,
 	})
 	if err != nil {
 		entry.lastError = err.Error()
