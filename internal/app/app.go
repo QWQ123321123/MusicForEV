@@ -610,6 +610,32 @@ func (c *Controller) SetMarketDownloading(pluginID string) {
 	c.mu.Unlock()
 }
 
+// SetCommunityCatalog updates the GitHub topic (mygo-music-plugin) community discovery list.
+func (c *Controller) SetCommunityCatalog(query string, repos []domain.CommunityPluginRepo, busy bool, errMsg string, loaded bool) {
+	c.mu.Lock()
+	c.market.Community.Query = query
+	if repos != nil {
+		cp := make([]domain.CommunityPluginRepo, len(repos))
+		for i, r := range repos {
+			cp[i] = r.Clone()
+		}
+		c.market.Community.Repos = cp
+	}
+	c.market.Community.Busy = busy
+	c.market.Community.Error = errMsg
+	if loaded {
+		c.market.Community.LoadedOnce = true
+	}
+	c.mu.Unlock()
+}
+
+// SetCommunityInstalling marks which GitHub repo is currently being downloaded and staged for preview.
+func (c *Controller) SetCommunityInstalling(ref string) {
+	c.mu.Lock()
+	c.market.Community.InstallingRef = ref
+	c.mu.Unlock()
+}
+
 // SetPluginsTab switches the active sub-tab inside NavPlugins.
 func (c *Controller) SetPluginsTab(tab domain.PluginsTab) {
 	if !tab.Valid() {
@@ -1197,6 +1223,10 @@ func (c *Controller) Dispatch(action domain.Action) {
 	case domain.ActionSetPluginsTab:
 		if action.PluginsTab.Valid() {
 			c.market.Tab = action.PluginsTab
+			if action.PluginsTab == domain.PluginsTabCommunity && !c.market.Community.LoadedOnce && !c.market.Community.Busy {
+				forwardedMarket = domain.Action{Kind: domain.ActionRefreshCommunityPlugins, StringValue: c.market.Community.Query}
+				marketHook = c.hooks.OnMarketAction
+			}
 		}
 	case domain.ActionSelectMarketEntry:
 		c.market.SelectedKey = action.StringValue
@@ -1214,7 +1244,15 @@ func (c *Controller) Dispatch(action domain.Action) {
 		domain.ActionMoveMarketSource,
 		domain.ActionRemoveMarketSource,
 		domain.ActionRefreshMarket,
-		domain.ActionInstallMarketPlugin:
+		domain.ActionInstallMarketPlugin,
+		domain.ActionRefreshCommunityPlugins,
+		domain.ActionInstallGitHubPlugin:
+		if action.Kind == domain.ActionInstallGitHubPlugin {
+			c.section = domain.NavPlugins
+			c.market.Tab = domain.PluginsTabCommunity
+			c.nowPlayingOpen = false
+			c.commandPaletteOpen = false
+		}
 		forwardedMarket = action
 		marketHook = c.hooks.OnMarketAction
 	case domain.ActionSetPluginGainDB:

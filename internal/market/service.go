@@ -56,6 +56,7 @@ type Options struct {
 	indexClient   *http.Client
 	packageClient *http.Client
 	validateURL   func(string) (*url.URL, error)
+	githubAPI     string
 }
 
 type demoPlugin struct {
@@ -79,6 +80,7 @@ type Service struct {
 	indexClient   *http.Client
 	packageClient *http.Client
 	validateURL   func(string) (*url.URL, error)
+	githubAPI     string
 
 	demoOnce sync.Once
 	demo     *demoBundle
@@ -107,6 +109,7 @@ func NewService(opts Options) *Service {
 		indexClient:   idxClient,
 		packageClient: pkgClient,
 		validateURL:   valURL,
+		githubAPI:     opts.githubAPI,
 	}
 }
 

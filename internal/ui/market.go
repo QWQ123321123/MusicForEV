@@ -522,6 +522,164 @@ func (s *Shell) renderMarketSourcesTab(c *mygoui.Context, tok theme.Tokens, pal 
 	})
 }
 
+func (s *Shell) renderCommunityTab(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+	comm := snap.Market.Community
+	submitInstall := func() {
+		raw := strings.TrimSpace(s.githubRepoDraft)
+		if raw == "" || comm.InstallingRef != "" {
+			return
+		}
+		s.dispatch(domain.Action{Kind: domain.ActionInstallGitHubPlugin, StringValue: raw})
+	}
+	submitSearch := func() {
+		if !comm.Busy {
+			s.dispatch(domain.Action{Kind: domain.ActionRefreshCommunityPlugins, StringValue: s.communityQuery})
+		}
+	}
+
+	mygoui.Column(c.Key("community-tab-root")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
+		// Direct GitHub repository / deep-link paste installer card.
+		installCard := s.newSurfaceCard(c.Key("community-install-card"), tok, pal, mp)
+		installCard.Children(func() {
+			mygoui.Text(c, "通过 GitHub 仓库或协议链接安装").
+				FontSize(tok.Metrics.FontSM).
+				FontWeight(600).
+				TextColor(toColor(pal.textPrimary))
+			mygoui.Text(c, "支持粘贴 owner/repo、https://github.com/owner/repo、mygo-music://install-plugin?repo=owner/repo 或 musicforev://install-plugin?repo=owner/repo，下载后强制经过安全校验与权限预览。").
+				FontSize(tok.Metrics.FontXS).
+				TextColor(toColor(pal.textMuted)).
+				LineHeight(1.5)
+			mygoui.Row(c.Key("community-install-row")).FillWidth().Gap(8).AlignItems(mygoui.Center).Children(func() {
+				mygoui.TextInput(c.Key("input-github-repo"), &s.githubRepoDraft).
+					Grow(1).
+					MinWidth(0).
+					Placeholder("例如 owner/repo 或 mygo-music://install-plugin?repo=owner/repo").
+					Label("GitHub 插件仓库或协议链接").
+					OnSubmit(submitInstall)
+				btnLabel := "下载并预览"
+				if comm.InstallingRef != "" {
+					btnLabel = "下载校验中…"
+				}
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-github-install", btnLabel, true, submitInstall)
+			})
+			mygoui.Text(c, "兼容与安全说明：单文件纯 JS（playback: \"stream\"）的 MyGo Music 插件会自动转换并弹出权限预览；声明 permissions.process（如调用 yt-dlp / ffmpeg 子进程）或 requestHeaders 的插件会按当前安全策略明确提示拦截。").
+				FontSize(tok.Metrics.FontXS).
+				TextColor(toColor(pal.textSecondary)).
+				LineHeight(1.45)
+		})
+
+		// GitHub topic:mygo-music-plugin live discovery toolbar.
+		mygoui.Row(c.Key("community-search-row")).FillWidth().Gap(8).AlignItems(mygoui.Center).Children(func() {
+			mygoui.SearchField(c.Key("community-search-input"), &s.communityQuery).
+				Grow(1).
+				MinWidth(0).
+				Placeholder("在 GitHub topic:mygo-music-plugin 公开仓库中搜索关键词…").
+				Label("搜索社区插件仓库").
+				OnSubmit(submitSearch)
+			refLabel := "刷新社区发现"
+			if comm.Busy {
+				refLabel = "查询中…"
+			}
+			s.renderChoiceChip(c, tok, pal, mp, "", "btn-community-refresh", refLabel, false, submitSearch)
+		})
+
+		if comm.Error != "" {
+			s.renderInlineError(c, tok, pal, "community-error", comm.Error)
+		}
+
+		if len(comm.Repos) == 0 {
+			card := s.newSurfaceCard(c.Key("community-empty-card"), tok, pal, mp)
+			card.Children(func() {
+				if comm.Busy {
+					mygoui.Text(c, "正在查询 GitHub topic:mygo-music-plugin 公开插件仓库…").
+						FontSize(tok.Metrics.FontBody).
+						TextColor(toColor(pal.textSecondary))
+				} else {
+					mygoui.Text(c, "暂未获取到社区仓库列表。点击上方「刷新社区发现」拉取 GitHub 公开仓库，或直接粘贴任意仓库地址 / 协议链接安装。").
+						FontSize(tok.Metrics.FontBody).
+						TextColor(toColor(pal.textSecondary)).
+						LineHeight(1.6)
+				}
+			})
+			return
+		}
+
+		mygoui.Column(c.Key("community-repo-list")).FillWidth().Gap(10).Children(func() {
+			for i, repo := range comm.Repos {
+				item := repo
+				fullName := item.FullName
+				card := s.newSurfaceCard(c.Key(fmt.Sprintf("comm-repo-%d-%s", i, fullName)), tok, pal, mp)
+				card.Children(func() {
+					mygoui.Row(c.Key("comm-head-"+fullName)).FillWidth().Gap(10).AlignItems(mygoui.Center).Wrap().Children(func() {
+						mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(3).Children(func() {
+							mygoui.Text(c, item.Name).
+								FillWidth().
+								SingleLine().
+								FontSize(tok.Metrics.FontBody).
+								FontWeight(600).
+								TextColor(toColor(pal.textPrimary))
+							meta := fmt.Sprintf("%s · ★ %d", fullName, item.Stars)
+							if item.License != "" {
+								meta += " · " + item.License
+							}
+							if item.UpdatedAt != "" {
+								meta += " · 更新 " + item.UpdatedAt
+							}
+							mygoui.Text(c, meta).
+								FillWidth().
+								SingleLine().
+								FontSize(tok.Metrics.FontXS).
+								TextColor(toColor(pal.textMuted))
+						})
+
+						installingThis := strings.EqualFold(comm.InstallingRef, fullName)
+						instLabel := "预览并安装"
+						if installingThis {
+							instLabel = "下载校验中…"
+						}
+						busy := comm.InstallingRef != ""
+						s.renderChoiceChip(c, tok, pal, mp, "", "comm-install-"+fullName, instLabel, true, func() {
+							if !busy {
+								s.dispatch(domain.Action{Kind: domain.ActionInstallGitHubPlugin, StringValue: fullName})
+							}
+						})
+						if item.HTMLURL != "" {
+							urlStr := item.HTMLURL
+							s.renderGhostButton(c, tok, pal, mp, "comm-open-"+fullName, "GitHub", "在浏览器打开 "+fullName, func() {
+								s.dispatch(domain.Action{Kind: domain.ActionOpenExternalURL, StringValue: urlStr})
+							})
+						}
+					})
+
+					if item.Description != "" {
+						mygoui.Text(c, item.Description).
+							FontSize(tok.Metrics.FontSM).
+							TextColor(toColor(pal.textSecondary)).
+							LineHeight(1.55)
+					}
+
+					if len(item.Topics) > 0 {
+						mygoui.Row(c.Key("comm-topics-"+fullName)).FillWidth().Wrap().Gap(6).Children(func() {
+							limit := min(len(item.Topics), 6)
+							for ti := range limit {
+								topic := item.Topics[ti]
+								mygoui.Box(c).
+									Padding(2, 8, 2, 8).
+									Radius(tok.Metrics.RadiusPill).
+									Background(toColor(pal.controlBg)).
+									Border(1, toColor(pal.controlBorder)).
+									Children(func() {
+										mygoui.Text(c, "#"+topic).FontSize(11).TextColor(toColor(pal.textMuted)).NoWrap()
+									})
+							}
+						})
+					}
+				})
+			}
+		})
+	})
+}
+
 func shortDigest(hexStr string) string {
 	s := strings.TrimSpace(hexStr)
 	if len(s) <= 20 {

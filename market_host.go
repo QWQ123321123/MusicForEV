@@ -24,9 +24,10 @@ type marketHost struct {
 	plgHost *pluginHost
 	svc     *market.Service
 
-	refreshGate  genGate
-	downloadGate genGate
-	closed       bool
+	refreshGate   genGate
+	downloadGate  genGate
+	communityGate genGate
+	closed        bool
 }
 
 func newMarketHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, plgHost *pluginHost, paths store.Paths, demoFS fs.FS) *marketHost {
@@ -81,6 +82,10 @@ func (h *marketHost) HandleAction(action domain.Action) {
 		h.refresh(action.StringValue)
 	case domain.ActionInstallMarketPlugin:
 		h.prepareInstall(action.PluginID)
+	case domain.ActionRefreshCommunityPlugins:
+		h.refreshCommunity(action.StringValue)
+	case domain.ActionInstallGitHubPlugin:
+		h.prepareGitHubInstall(action.StringValue)
 	}
 }
 
@@ -92,6 +97,7 @@ func (h *marketHost) Close() {
 	h.closed = true
 	h.refreshGate.cancelCurrent()
 	h.downloadGate.cancelCurrent()
+	h.communityGate.cancelCurrent()
 	cleanupPreviewTemp(h.ctrl.SetImportPreview(nil))
 	if h.svc != nil {
 		h.svc.Close()
@@ -304,6 +310,59 @@ func (h *marketHost) prepareInstall(pluginID string) {
 				h.ctrl.SetNotice("获取插件包失败：" + err.Error())
 				return
 			}
+			cleanupPreviewTemp(h.ctrl.SetImportPreview(&preview))
+		})
+	}()
+}
+
+func (h *marketHost) refreshCommunity(query string) {
+	q := strings.TrimSpace(query)
+	gen, ctx, cancel := h.communityGate.next(context.Background(), 20*time.Second)
+	h.ctrl.SetCommunityCatalog(q, nil, true, "", false)
+	go func() {
+		defer cancel()
+		repos, err := h.svc.SearchCommunityRepos(ctx, q)
+		h.win.Update(func() {
+			if h.closed || !h.communityGate.isCurrent(gen) {
+				return
+			}
+			errMsg := ""
+			if err != nil {
+				errMsg = err.Error()
+			}
+			h.ctrl.SetCommunityCatalog(q, repos, false, errMsg, true)
+		})
+	}()
+}
+
+func (h *marketHost) prepareGitHubInstall(rawRef string) {
+	trimmed := strings.TrimSpace(rawRef)
+	if trimmed == "" {
+		h.ctrl.SetNotice("请输入 GitHub 仓库地址（owner/repo）、仓库 URL 或协议链接")
+		return
+	}
+	parsed, perr := market.ParseGitHubRepoRef(trimmed)
+	if perr != nil {
+		h.ctrl.SetNotice(perr.Error())
+		return
+	}
+	gen, ctx, cancel := h.downloadGate.next(context.Background(), 70*time.Second)
+	h.ctrl.SetCommunityInstalling(parsed.FullName())
+	h.ctrl.SetNotice(fmt.Sprintf("正在从 GitHub 下载并校验 %s…", parsed.FullName()))
+	go func() {
+		defer cancel()
+		preview, err := h.svc.PrepareGitHubInstall(ctx, trimmed)
+		h.win.Update(func() {
+			if h.closed || !h.downloadGate.isCurrent(gen) {
+				cleanupPreviewTemp(&preview)
+				return
+			}
+			h.ctrl.SetCommunityInstalling("")
+			if err != nil {
+				h.ctrl.SetNotice(err.Error())
+				return
+			}
+			h.ctrl.SetNotice("")
 			cleanupPreviewTemp(h.ctrl.SetImportPreview(&preview))
 		})
 	}()

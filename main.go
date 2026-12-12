@@ -5,6 +5,8 @@ import (
 	"embed"
 	"io/fs"
 	"log"
+	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -66,6 +68,7 @@ func main() {
 		ovHost      *overlayHost
 		tray        *mygo.Tray
 		offThemeSub func()
+		offOpenURL  func()
 		quitting    atomic.Bool
 	)
 
@@ -84,6 +87,9 @@ func main() {
 	mygo.App.OnQuit(func() {
 		if offThemeSub != nil {
 			offThemeSub()
+		}
+		if offOpenURL != nil {
+			offOpenURL()
 		}
 		mygo.GlobalShortcut.UnregisterAll()
 		if ovHost != nil {
@@ -357,6 +363,26 @@ func main() {
 			win.Restore()
 			win.Show()
 			win.Focus()
+		}
+
+		handleDeepLink := func(rawURL string) {
+			trimmed := strings.TrimSpace(rawURL)
+			lower := strings.ToLower(trimmed)
+			if !strings.HasPrefix(lower, "musicforev://") && !strings.HasPrefix(lower, "mygo-music://") {
+				return
+			}
+			win.Update(func() {
+				showWindow()
+				ctrl.Dispatch(domain.Action{Kind: domain.ActionInstallGitHubPlugin, StringValue: trimmed})
+			})
+		}
+		offOpenURL = mygo.App.OnOpenURL(handleDeepLink)
+		for _, arg := range os.Args[1:] {
+			lower := strings.ToLower(strings.TrimSpace(arg))
+			if strings.HasPrefix(lower, "musicforev://") || strings.HasPrefix(lower, "mygo-music://") {
+				handleDeepLink(arg)
+				break
+			}
 		}
 
 		trayMenu := mygo.NewMenu([]*mygo.MenuItem{

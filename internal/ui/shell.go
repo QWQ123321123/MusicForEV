@@ -198,6 +198,8 @@ type Shell struct {
 	marketQueryEdited   bool
 	marketURLDraft      string
 	marketNameDraft     string
+	communityQuery      string
+	githubRepoDraft     string
 	playlistNewName     string
 	playlistRenameID    int64
 	playlistRenameText  string

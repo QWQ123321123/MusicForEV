@@ -16,13 +16,14 @@ type PluginsTab string
 
 const (
 	PluginsTabInstalled PluginsTab = "installed"
+	PluginsTabCommunity PluginsTab = "community"
 	PluginsTabMarket    PluginsTab = "market"
 	PluginsTabSources   PluginsTab = "sources"
 )
 
 // Valid reports whether t is a known Plugins page tab.
 func (t PluginsTab) Valid() bool {
-	return t == PluginsTabInstalled || t == PluginsTabMarket || t == PluginsTabSources
+	return t == PluginsTabInstalled || t == PluginsTabCommunity || t == PluginsTabMarket || t == PluginsTabSources
 }
 
 // MarketSource represents one user-subscribed remote HTTPS feed (or the optional offline builtin demo feed).
@@ -106,11 +107,55 @@ func (o *PluginOrigin) Clone() *PluginOrigin {
 	return &cp
 }
 
-// MarketState captures the immutable snapshot state for the Market and Sources tabs inside NavPlugins.
+// CommunityPluginRepo describes a public GitHub repository tagged with mygo-music-plugin.
+type CommunityPluginRepo struct {
+	FullName      string
+	Name          string
+	Owner         string
+	Description   string
+	HTMLURL       string
+	DefaultBranch string
+	Stars         int
+	Topics        []string
+	UpdatedAt     string
+	License       string
+}
+
+// Clone detaches slice references.
+func (r CommunityPluginRepo) Clone() CommunityPluginRepo {
+	out := r
+	out.Topics = slices.Clone(r.Topics)
+	return out
+}
+
+// CommunityState holds snapshot state for GitHub topic (mygo-music-plugin) discovery and repo installs.
+type CommunityState struct {
+	Query         string
+	Repos         []CommunityPluginRepo
+	Busy          bool
+	InstallingRef string
+	Error         string
+	LoadedOnce    bool
+}
+
+// Clone detaches repository slices.
+func (c CommunityState) Clone() CommunityState {
+	out := c
+	if len(c.Repos) > 0 {
+		out.Repos = make([]CommunityPluginRepo, len(c.Repos))
+		for i, r := range c.Repos {
+			out.Repos[i] = r.Clone()
+		}
+	}
+	return out
+}
+
+// MarketState captures the immutable snapshot state for the Community, Market, and Sources tabs inside NavPlugins.
 type MarketState struct {
 	Tab           PluginsTab
 	Sources       []MarketSource
 	Entries       []MarketEntry
+	Community     CommunityState
 	Query         string
 	CapFilter     PluginCapability // empty matches all capabilities
 	TagFilter     string           // empty matches all tags
@@ -124,6 +169,7 @@ type MarketState struct {
 func (m MarketState) Clone() MarketState {
 	out := m
 	out.Sources = slices.Clone(m.Sources)
+	out.Community = m.Community.Clone()
 	if len(m.Entries) > 0 {
 		out.Entries = make([]MarketEntry, len(m.Entries))
 		for i, e := range m.Entries {

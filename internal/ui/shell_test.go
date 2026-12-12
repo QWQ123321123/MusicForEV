@@ -1726,3 +1726,63 @@ func TestShellPluginAutoHostSuggestionPreviewHintsAndFileDrop(t *testing.T) {
 		t.Fatal("expected file drop overlay to hide after drop")
 	}
 }
+
+func TestShellCommunityDiscoverAndGitHubInstall(t *testing.T) {
+	var actions []domain.Action
+	_, shell, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:  domain.NavPlugins,
+		Settings: domain.DefaultSettings(),
+		Market: domain.MarketState{
+			Tab: domain.PluginsTabCommunity,
+			Community: domain.CommunityState{
+				LoadedOnce: true,
+				Repos: []domain.CommunityPluginRepo{
+					{
+						FullName:    "alice/navidrome-plugin",
+						Name:        "navidrome-plugin",
+						Owner:       "alice",
+						Description: "Community Navidrome plugin",
+						HTMLURL:     "https://github.com/alice/navidrome-plugin",
+						Stars:       128,
+						Topics:      []string{"mygo-music-plugin", "navidrome"},
+						License:     "MIT",
+						UpdatedAt:   "2026-12-01",
+					},
+				},
+			},
+		},
+	}, nil, func(a domain.Action) {
+		actions = append(actions, a)
+	})
+	tt.SetSize(1160, 900)
+	tt.Frame()
+
+	if !tt.HasText("navidrome-plugin") || !tt.HasText("alice/navidrome-plugin · ★ 128 · MIT · 更新 2026-12-01") {
+		t.Fatalf("expected GitHub community repo card rendered: %q", tt.Texts())
+	}
+
+	// Click one-click install on a discovered repo.
+	if err := tt.Click("预览并安装"); err != nil {
+		t.Fatalf("click community repo install failed: %v", err)
+	}
+	// Paste a deep-link URL into the direct installer and click "下载并预览".
+	const deepLink = "mygo-music://install-plugin?repo=egoist/mygo-music-youtube-music"
+	shell.githubRepoDraft = deepLink
+	tt.Frame()
+	if err := tt.Click("下载并预览"); err != nil {
+		t.Fatalf("click direct GitHub install failed: %v", err)
+	}
+
+	var gotRepo, gotDeepLink bool
+	for _, a := range actions {
+		if a.Kind == domain.ActionInstallGitHubPlugin && a.StringValue == "alice/navidrome-plugin" {
+			gotRepo = true
+		}
+		if a.Kind == domain.ActionInstallGitHubPlugin && a.StringValue == deepLink {
+			gotDeepLink = true
+		}
+	}
+	if !gotRepo || !gotDeepLink {
+		t.Fatalf("expected both repo and deep-link install actions, got %+v", actions)
+	}
+}

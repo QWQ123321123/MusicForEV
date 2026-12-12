@@ -62,6 +62,10 @@ func (s *Shell) renderPluginsPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 	if updateCount > 0 {
 		installedLabel = fmt.Sprintf("已安装（%d · %d 更新）", len(snap.Plugins), updateCount)
 	}
+	communityLabel := "社区发现"
+	if len(snap.Market.Community.Repos) > 0 {
+		communityLabel = fmt.Sprintf("社区发现（%d）", len(snap.Market.Community.Repos))
+	}
 	marketLabel := "插件市场"
 	if len(snap.Market.Entries) > 0 {
 		marketLabel = fmt.Sprintf("插件市场（%d）", len(snap.Market.Entries))
@@ -76,6 +80,9 @@ func (s *Shell) renderPluginsPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 			s.renderChoiceChip(c, tok, pal, mp, "plugins-tab", "ptab-installed", installedLabel, activeTab == domain.PluginsTabInstalled, func() {
 				s.dispatch(domain.Action{Kind: domain.ActionSetPluginsTab, PluginsTab: domain.PluginsTabInstalled})
 			})
+			s.renderChoiceChip(c, tok, pal, mp, "plugins-tab", "ptab-community", communityLabel, activeTab == domain.PluginsTabCommunity, func() {
+				s.dispatch(domain.Action{Kind: domain.ActionSetPluginsTab, PluginsTab: domain.PluginsTabCommunity})
+			})
 			s.renderChoiceChip(c, tok, pal, mp, "plugins-tab", "ptab-market", marketLabel, activeTab == domain.PluginsTabMarket, func() {
 				s.dispatch(domain.Action{Kind: domain.ActionSetPluginsTab, PluginsTab: domain.PluginsTabMarket})
 			})
@@ -89,6 +96,9 @@ func (s *Shell) renderPluginsPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 		}
 
 		switch activeTab {
+		case domain.PluginsTabCommunity:
+			s.renderCommunityTab(c, tok, pal, mp, snap)
+			return
 		case domain.PluginsTabMarket:
 			s.renderMarketTab(c, tok, pal, mp, snap)
 			return
