@@ -166,6 +166,21 @@ type faderHandle struct {
 	cancel context.CancelFunc
 }
 
+type cancelCloser struct {
+	inner  io.Closer
+	cancel context.CancelFunc
+}
+
+func (c cancelCloser) Close() error {
+	if c.cancel != nil {
+		c.cancel()
+	}
+	if c.inner != nil {
+		return c.inner.Close()
+	}
+	return nil
+}
+
 // New constructs a stopped Engine ready to restore a saved session or play tracks.
 func New(opts Options) *Engine {
 	speed := opts.InitialSpeed
@@ -983,17 +998,28 @@ func (e *Engine) startTrackLocked(track domain.Track, seekMS int64, fadeOut, fad
 	e.loopActive = false
 	e.crossfadeTriggered = false
 
-	ctx, cancel := context.WithTimeout(context.Background(), defaultLoadTimeout)
-	e.loadCancel = cancel
+	streamCtx, streamCancel := context.WithCancel(context.Background())
+	openTimer := time.AfterFunc(defaultLoadTimeout, streamCancel)
+	e.loadCancel = func() {
+		openTimer.Stop()
+		streamCancel()
+	}
 	snap := e.snapshotLocked()
 
 	e.wg.Add(1)
-	go e.loadTrackAsync(ctx, gen, track, seekMS, fadeIn)
+	go e.loadTrackAsync(streamCtx, openTimer, streamCancel, gen, track, seekMS, fadeIn)
 	return toClose, snap
 }
 
-func (e *Engine) loadTrackAsync(ctx context.Context, gen uint64, track domain.Track, seekMS int64, fadeIn time.Duration) {
+func (e *Engine) loadTrackAsync(ctx context.Context, openTimer *time.Timer, streamCancel context.CancelFunc, gen uint64, track domain.Track, seekMS int64, fadeIn time.Duration) {
 	defer e.wg.Done()
+	started := false
+	defer func() {
+		openTimer.Stop()
+		if !started {
+			streamCancel()
+		}
+	}()
 	if e.opener == nil {
 		e.failLoad(gen, fmt.Errorf("未配置音频流提供者"))
 		return
@@ -1046,12 +1072,17 @@ func (e *Engine) loadTrackAsync(ctx context.Context, gen uint64, track domain.Tr
 		_ = handle.Close()
 		return
 	}
+	// Stop the open/decode timeout now that playback is starting; the stream's own lifetime
+	// is governed by handle.Close() when the track finishes, switches, or stops.
+	openTimer.Stop()
+	started = true
+	e.loadCancel = nil
 	e.trackGainDB = prefs.GainOffsetDB
 	e.loopStartMS = prefs.LoopStartMS
 	e.loopEndMS = prefs.LoopEndMS
 	e.loopActive = prefs.LoopEndMS > prefs.LoopStartMS
 	totalGain := e.totalGainDBLocked(track)
-	dsp := newDSPDecoder(dec, handle, totalGain, e.stages...)
+	dsp := newDSPDecoder(dec, cancelCloser{inner: handle, cancel: streamCancel}, totalGain, e.stages...)
 	backend := e.buildBackend(dsp)
 	if backend == nil {
 		e.mu.Unlock()

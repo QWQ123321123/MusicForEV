@@ -341,7 +341,11 @@ func (m *Manager) FetchCover(ctx context.Context, pluginID, rawURL string) ([]by
 	if inst == nil || inst.guard == nil {
 		return nil, fmt.Errorf("插件 %q 未启用，无法拉取封面", pluginID)
 	}
-	if _, err := inst.guard.ValidateURL(rawURL); err != nil {
+	mg := inst.mediaGuard
+	if mg == nil {
+		mg = inst.guard
+	}
+	if _, err := mg.ValidateURL(rawURL); err != nil {
 		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSpace(rawURL), nil)
@@ -357,7 +361,7 @@ func (m *Manager) FetchCover(ctx context.Context, pluginID, rawURL string) ([]by
 			}
 		}
 	}
-	client := inst.guard.NewHTTPClient(10 * time.Second)
+	client := mg.NewHTTPClient(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -612,6 +616,7 @@ func (m *Manager) loadEntry(ctx context.Context, folderName string) *managedEntr
 		entry.lastError = err.Error()
 		return entry
 	}
+	entry.manifest = inst.Manifest()
 	entry.instance = inst
 	return entry
 }

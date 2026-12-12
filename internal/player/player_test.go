@@ -439,3 +439,48 @@ func TestEngineCrossfadeFadesOutAndClosesPrevious(t *testing.T) {
 		return closed && snap.Status == domain.PlaybackPlaying && snap.Current != nil && snap.Current.Key == t2.Key
 	}, "expected crossfade to start track 2 and close faded-out track 1")
 }
+
+func TestEngineStreamContextOutlivesLoadAndCancelsOnStop(t *testing.T) {
+	var mu sync.Mutex
+	var streamCtx context.Context
+
+	eng := New(Options{
+		Opener: funcOpener(func(ctx context.Context, track domain.Track) (*source.StreamHandle, error) {
+			mu.Lock()
+			streamCtx = ctx
+			mu.Unlock()
+			return &source.StreamHandle{Reader: bytes.NewReader(nil), Closer: &trackingCloser{}}, nil
+		}),
+		decodeFunc: func(io.ReadSeeker) (audio.Decoder, string, error) {
+			return &fakeDecoder{}, "fake", nil
+		},
+		buildBackend: func(dec audio.Decoder) playerBackend {
+			return &fakeBackend{dec: dec, dur: 4 * time.Minute}
+		},
+		tickInterval: 20 * time.Millisecond,
+	})
+	defer eng.Close()
+
+	eng.PlayTracks([]domain.Track{sampleTrack("long", 240000)}, 0)
+	waitFor(t, time.Second, func() bool {
+		return eng.Snapshot().Status == domain.PlaybackPlaying
+	}, "expected track playing")
+
+	mu.Lock()
+	gotCtx := streamCtx
+	mu.Unlock()
+	if gotCtx == nil {
+		t.Fatal("expected stream context captured")
+	}
+	if _, hasDeadline := gotCtx.Deadline(); hasDeadline {
+		t.Fatal("stream context must NOT carry the short load timeout deadline after playback starts")
+	}
+	if gotCtx.Err() != nil {
+		t.Fatalf("stream context should stay active during playback, got %v", gotCtx.Err())
+	}
+
+	eng.Stop()
+	waitFor(t, time.Second, func() bool {
+		return gotCtx.Err() != nil
+	}, "expected Stop() to cancel active stream context")
+}

@@ -154,6 +154,51 @@ func TestRangeCacheSequential200Fallback(t *testing.T) {
 	}
 }
 
+func TestRangeCacheReplacesStaleIncompleteUnknownLengthEntry(t *testing.T) {
+	payload := makePayload(3 * 4096)
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			_, _ = w.Write(payload[:4096])
+			fl.Flush()
+		}
+		if n == 1 {
+			// Hold first response until client closes mid-stream to simulate interrupted unknown-length ffmpeg stream.
+			<-r.Context().Done()
+			return
+		}
+		_, _ = w.Write(payload[4096:])
+	}))
+	defer srv.Close()
+
+	mgr, err := NewManagerWithChunkSize(t.TempDir(), 1024*1024, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1, err := mgr.Open(context.Background(), FetchRequest{CacheKey: "ffmpeg-wav-1", URL: srv.URL, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := make([]byte, 4096)
+	if _, err := io.ReadFull(s1, first); err != nil {
+		t.Fatalf("first read: %v", err)
+	}
+	_ = s1.Close()
+
+	// Reopening the interrupted unknown-length entry must discard the stale partial file and read the full payload.
+	s2, err := mgr.Open(context.Background(), FetchRequest{CacheKey: "ffmpeg-wav-1", URL: srv.URL, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s2.Close()
+	got, err := io.ReadAll(s2)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("reopen full read mismatch: len=%d want=%d err=%v", len(got), len(payload), err)
+	}
+}
+
 func TestRangeCacheCancelUnblocksReadPromptly(t *testing.T) {
 	payload := makePayload(4 * 4096)
 	var hits atomic.Int64

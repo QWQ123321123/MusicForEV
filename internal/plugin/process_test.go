@@ -448,3 +448,115 @@ export function account() {
 		t.Fatalf("unexpected webSignIn result: req=%+v sess=%+v", gotWebReq, sess)
 	}
 }
+
+func TestMyGoCollectionSourceIDMediaCDNAndAuthAutoDetect(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cacheMgr, err := cache.NewManagerWithChunkSize(filepath.Join(tmp, "cache"), 8*1024*1024, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an already-installed MyGo plugin whose normalized plugin.json only lists music.163.com
+	// and omitted "auth" in capabilities even though index.js exports signIn().
+	plgDir := filepath.Join(tmp, "plugins", "netease-like")
+	if err := os.MkdirAll(plgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{
+  "schemaVersion": 1,
+  "runtime": "mygo-music",
+  "id": "netease-like",
+  "name": "NetEase Like",
+  "version": "1.0.0",
+  "main": "index.js",
+  "capabilities": ["browse", "search", "stream"],
+  "permissions": {
+    "network": ["music.163.com"]
+  }
+}`
+	script := `
+export function home() {
+  return {
+    title: "Discover",
+    sections: [{
+      title: "Playlists",
+      playlists: [{ id: "pl-42", name: "Midnight Jazz", imageUrl: "https://p2.music.126.net/cover.jpg" }]
+    }]
+  };
+}
+export function playlist({ id }) {
+  return {
+    playlist: { id, name: "Midnight Jazz" },
+    tracks: [{ id: "s1", name: "Blue Note", artists: [{ name: "Miles" }], duration: 200000 }]
+  };
+}
+export function signIn() {}
+`
+	if err := os.WriteFile(filepath.Join(plgDir, "plugin.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plgDir, "index.js"), []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(ManagerOptions{
+		PluginsDir:   filepath.Join(tmp, "plugins"),
+		Store:        st,
+		Secrets:      NewMemorySecretStore(),
+		Cache:        cacheMgr,
+		Registry:     source.NewRegistry(),
+		AACSupported: true,
+		Enabled:      map[string]bool{"netease-like": true},
+	})
+	defer mgr.Close()
+	if err := mgr.ReloadAll(ctx); err != nil {
+		t.Fatalf("ReloadAll: %v", err)
+	}
+	inst := mgr.Instance("netease-like")
+	if inst == nil {
+		t.Fatal("expected netease-like instance")
+	}
+
+	// 1. Auto-detect signIn export -> CapAuth added on load without requiring reinstall.
+	if !inst.Manifest().HasCapability(domain.CapAuth) {
+		t.Fatalf("expected CapAuth auto-detected from signIn export, got %+v", inst.Manifest().Capabilities)
+	}
+	list := mgr.List()
+	if len(list) != 1 || !list[0].Manifest.HasCapability(domain.CapAuth) {
+		t.Fatalf("expected Manager.List() to reflect auto-detected CapAuth, got %+v", list)
+	}
+
+	// 2. Browse collections MUST carry SourceID so opening playlist & fetching covers work.
+	browse, err := inst.Browse(ctx, "", "")
+	if err != nil {
+		t.Fatalf("Browse: %v", err)
+	}
+	if len(browse.Collections) != 1 || browse.Collections[0].SourceID != "netease-like" {
+		t.Fatalf("expected collection SourceID=netease-like, got %+v", browse.Collections)
+	}
+	colPage, err := inst.GetCollection(ctx, domain.CatalogPlaylist, browse.Collections[0].ID, 1)
+	if err != nil || len(colPage.Tracks) != 1 || colPage.Tracks[0].Title != "Blue Note" {
+		t.Fatalf("GetCollection playlist failed: (%+v, %v)", colPage, err)
+	}
+
+	// 3. mediaGuard allows public CDN cover/audio hosts (e.g. p2.music.126.net / m701.music.126.net)
+	// while fetch guard still restricts JS fetch() to music.163.com and mediaGuard still blocks loopback SSRF.
+	if _, err := inst.guard.ValidateURL("https://p2.music.126.net/cover.jpg"); err == nil {
+		t.Fatal("JS fetch guard should still enforce permissions.network")
+	}
+	if _, err := inst.mediaGuard.ValidateURL("https://p2.music.126.net/cover.jpg"); err != nil {
+		t.Fatalf("mediaGuard should allow public CDN cover URL: %v", err)
+	}
+	if _, err := inst.mediaGuard.ValidateURL("https://m701.music.126.net/song.mp3"); err != nil {
+		t.Fatalf("mediaGuard should allow public CDN audio URL: %v", err)
+	}
+	if _, err := inst.mediaGuard.ValidateURL("http://127.0.0.1:8080/private"); err == nil {
+		t.Fatal("mediaGuard must still block loopback SSRF")
+	}
+}

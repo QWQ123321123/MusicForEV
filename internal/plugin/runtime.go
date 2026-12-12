@@ -110,6 +110,7 @@ type Instance struct {
 	dataDir        string
 	scriptSource   string
 	guard          *NetGuard
+	mediaGuard     *NetGuard
 	procs          *ProcessManager
 	fetchClient    *http.Client
 	streamClient   *http.Client
@@ -177,6 +178,14 @@ func NewInstance(opts InstanceOptions) (*Instance, error) {
 	}
 	guard := NewNetGuard(opts.Manifest.Permissions.Network, opts.Manifest.Permissions.LocalNetwork, opts.LocalGrants)
 	guard.SetAllowAllPublic(opts.Manifest.Permissions.AllowAllPublic)
+	mediaGuard := guard
+	if opts.Manifest.Runtime == domain.PluginRuntimeMyGoMusic {
+		// MyGo Music plugins declare permissions.network for JS fetch() calls while returning
+		// audio streams and cover imageUrl links hosted on public CDN edges (e.g. *.music.126.net).
+		// Allow public CDN hosts for media/covers while preserving strict loopback/LAN SSRF blocking.
+		mediaGuard = NewNetGuard(opts.Manifest.Permissions.Network, opts.Manifest.Permissions.LocalNetwork, opts.LocalGrants)
+		mediaGuard.SetAllowAllPublic(true)
+	}
 	dataDir := strings.TrimSpace(opts.DataDir)
 	if dataDir == "" {
 		dataDir = filepath.Join(filepath.Dir(filepath.Clean(opts.Dir)), ".plugin-data", opts.Manifest.ID)
@@ -188,9 +197,10 @@ func NewInstance(opts InstanceOptions) (*Instance, error) {
 		dataDir:        filepath.Clean(dataDir),
 		scriptSource:   string(rawScript),
 		guard:          guard,
+		mediaGuard:     mediaGuard,
 		procs:          procs,
 		fetchClient:    guard.NewHTTPClient(defaultFetchTimeout),
-		streamClient:   guard.NewHTTPClient(0),
+		streamClient:   mediaGuard.NewHTTPClient(0),
 		loopbackClient: newLoopbackProxyClient(procs),
 		kv:             opts.KV,
 		kvQuota:        quota,
@@ -264,6 +274,9 @@ func (i *Instance) SetSettings(values map[string]string) {
 // SetLocalGrants updates the plugin's user-approved local/LAN hosts immediately.
 func (i *Instance) SetLocalGrants(grants []string) {
 	i.guard.SetLocalGrants(grants)
+	if i.mediaGuard != nil && i.mediaGuard != i.guard {
+		i.mediaGuard.SetLocalGrants(grants)
+	}
 }
 
 // SetProcessGrants updates the plugin's user-approved external executable allowlist immediately.
@@ -515,6 +528,13 @@ func (i *Instance) ensureRuntimeOnWorker(ctx context.Context) error {
 	expObj, ok := expVal.(*goja.Object)
 	if !ok || expObj == nil {
 		return errors.New("插件入口未导出对象（请赋值 module.exports = { ... }）")
+	}
+	if i.isMyGo() && !i.manifest.HasCapability(domain.CapAuth) {
+		if fnVal := expObj.Get("signIn"); fnVal != nil {
+			if _, ok := goja.AssertFunction(fnVal); ok {
+				i.manifest.Capabilities = append(i.manifest.Capabilities, domain.CapAuth)
+			}
+		}
 	}
 	i.rtMu.Lock()
 	i.exports = expObj
@@ -1203,7 +1223,11 @@ func (i *Instance) OpenStream(ctx context.Context, track domain.Track) (*source.
 			httpClient = i.loopbackClient
 		}
 		if !isLocalProxy {
-			if _, verr := i.guard.ValidateURL(cand.URL); verr != nil {
+			mg := i.mediaGuard
+			if mg == nil {
+				mg = i.guard
+			}
+			if _, verr := mg.ValidateURL(cand.URL); verr != nil {
 				lastErr = verr
 				continue
 			}

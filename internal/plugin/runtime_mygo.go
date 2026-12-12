@@ -921,12 +921,13 @@ func myGoTrackDTO(track myGoTrack) rawTrackDTO {
 	}
 }
 
-func myGoCollectionDTO(item myGoCollection, kind domain.CatalogKind) domain.CatalogCollection {
+func myGoCollectionDTO(sourceID string, item myGoCollection, kind domain.CatalogKind) domain.CatalogCollection {
 	subtitle := item.Subtitle
 	if subtitle == "" {
 		subtitle = myGoArtistsName(item.Artists)
 	}
 	return domain.CatalogCollection{
+		SourceID: sourceID,
 		ID:       item.ID,
 		Kind:     kind,
 		Title:    item.Name,
@@ -1009,13 +1010,13 @@ func (i *Instance) browseMyGo(ctx context.Context, cursor, section string) (doma
 			tracks = append(tracks, myGoTrackDTO(track))
 		}
 		for _, item := range sec.Albums {
-			out.Collections = append(out.Collections, myGoCollectionDTO(item, domain.CatalogAlbum))
+			out.Collections = append(out.Collections, myGoCollectionDTO(i.manifest.ID, item, domain.CatalogAlbum))
 		}
 		for _, item := range sec.Artists {
-			out.Collections = append(out.Collections, myGoCollectionDTO(item, domain.CatalogArtist))
+			out.Collections = append(out.Collections, myGoCollectionDTO(i.manifest.ID, item, domain.CatalogArtist))
 		}
 		for _, item := range sec.Playlists {
-			out.Collections = append(out.Collections, myGoCollectionDTO(item, domain.CatalogPlaylist))
+			out.Collections = append(out.Collections, myGoCollectionDTO(i.manifest.ID, item, domain.CatalogPlaylist))
 		}
 	}
 	out.Tracks = i.toDomainTracks(tracks)
@@ -1056,7 +1057,7 @@ func (i *Instance) searchMyGo(ctx context.Context, query string, kind domain.Cat
 		collections = dto.Playlists
 	}
 	for _, item := range collections {
-		out.Collections = append(out.Collections, myGoCollectionDTO(item, kind))
+		out.Collections = append(out.Collections, myGoCollectionDTO(i.manifest.ID, item, kind))
 	}
 	return out, nil
 }
@@ -1066,7 +1067,11 @@ func (i *Instance) collectionMyGo(ctx context.Context, kind domain.CatalogKind, 
 	if hook == "tracks" {
 		return domain.CollectionPage{}, errors.New("MyGo Music 兼容模式不支持单曲集合")
 	}
-	raw, err := i.callHook(ctx, hook[:len(hook)-1], map[string]any{"id": id})
+	hookName := hook[:len(hook)-1]
+	raw, err := i.callHook(ctx, hookName, map[string]any{"id": id})
+	if err != nil && strings.Contains(err.Error(), "未实现 "+hookName) {
+		raw, err = i.callHook(ctx, "browse", map[string]any{"page": hookName + ":" + id})
+	}
 	if err != nil {
 		return domain.CollectionPage{}, err
 	}
@@ -1087,8 +1092,7 @@ func (i *Instance) collectionMyGo(ctx context.Context, kind domain.CatalogKind, 
 	} else if kind == domain.CatalogPlaylist {
 		item = dto.Playlist
 	}
-	out := domain.CollectionPage{Collection: myGoCollectionDTO(item, kind), Page: page}
-	out.Collection.SourceID = i.manifest.ID
+	out := domain.CollectionPage{Collection: myGoCollectionDTO(i.manifest.ID, item, kind), Page: page}
 	if out.Collection.ID == "" {
 		out.Collection.ID = id
 	}

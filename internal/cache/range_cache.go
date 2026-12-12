@@ -406,6 +406,21 @@ func (m *Manager) Open(ctx context.Context, req FetchRequest) (*Stream, error) {
 	m.mu.Lock()
 	entry, exists := m.entries[hash]
 	if exists {
+		entry.mu.Lock()
+		staleIncomplete := !entry.meta.Complete && entry.meta.TotalSize <= 0 && !entry.workerOn && entry.refCount == 0
+		entry.mu.Unlock()
+		if staleIncomplete {
+			entry.evicted = true
+			if entry.file != nil {
+				_ = entry.file.Close()
+				entry.file = nil
+			}
+			_ = os.Remove(entry.filePath)
+			delete(m.entries, hash)
+			exists = false
+		}
+	}
+	if exists {
 		if entry.file == nil {
 			f, err := os.OpenFile(entry.filePath, os.O_RDWR|os.O_CREATE, 0o644)
 			if err != nil {
@@ -911,24 +926,61 @@ func (s *Stream) pickNextChunk() (int, chan struct{}, bool) {
 }
 
 func (s *Stream) fetchRange(start, end int64) ([]byte, error) {
-	httpReq, err := buildRangeRequest(s.fetchCtx, s.req, start, end)
-	if err != nil {
-		return nil, err
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(200 * time.Millisecond)
+			select {
+			case <-timer.C:
+			case <-s.fetchCtx.Done():
+				timer.Stop()
+				return nil, s.fetchCtx.Err()
+			}
+		}
+		httpReq, err := buildRangeRequest(s.fetchCtx, s.req, start, end)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := s.req.HTTPClient.Do(httpReq)
+		if err != nil {
+			lastErr = fmt.Errorf("cache: fetch range %s: %w", sanitizeURLForLog(s.req.URL), err)
+			continue
+		}
+		if resp.StatusCode != http.StatusPartialContent {
+			code := resp.StatusCode
+			_ = resp.Body.Close()
+			lastErr = fmt.Errorf("cache: expected HTTP 206 for range request to %s, got %d", sanitizeURLForLog(s.req.URL), code)
+			if code >= 500 || code == http.StatusTooManyRequests {
+				continue
+			}
+			return nil, lastErr
+		}
+		wantLen := end - start + 1
+		data, rerr := readExactLimited(resp.Body, wantLen)
+		_ = resp.Body.Close()
+		if rerr != nil {
+			lastErr = rerr
+			continue
+		}
+		return data, nil
 	}
-	resp, err := s.req.HTTPClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("cache: fetch range %s: %w", sanitizeURLForLog(s.req.URL), err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusPartialContent {
-		return nil, fmt.Errorf("cache: expected HTTP 206 for range request to %s, got %d", sanitizeURLForLog(s.req.URL), resp.StatusCode)
-	}
-	wantLen := end - start + 1
-	return readExactLimited(resp.Body, wantLen)
+	return nil, lastErr
 }
 
 func (s *Stream) runSequentialWorker(file *os.File, body io.ReadCloser, maxBytes int64) {
+	readDone := make(chan struct{})
+	closeWatchDone := make(chan struct{})
+	go func() {
+		defer close(closeWatchDone)
+		select {
+		case <-readDone:
+		case <-s.fetchCtx.Done():
+			_ = body.Close()
+		}
+	}()
 	defer func() {
+		close(readDone)
+		<-closeWatchDone
 		_ = body.Close()
 		s.entry.mu.Lock()
 		s.entry.workerOn = false
