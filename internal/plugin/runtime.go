@@ -275,10 +275,17 @@ func (i *Instance) executeWithWatchdog(ctx context.Context, fn func(context.Cont
 		return nil, mapCtxErr(ctx.Err())
 	}
 	done := make(chan struct{})
+	watchDone := make(chan struct{})
 	go func() {
+		defer close(watchDone)
 		select {
 		case <-done:
 		case <-ctx.Done():
+			select {
+			case <-done:
+				return
+			default:
+			}
 			i.interruptActive(mapCtxErr(ctx.Err()))
 		case <-i.stopCh:
 			i.interruptActive(errPluginClosed)
@@ -288,11 +295,20 @@ func (i *Instance) executeWithWatchdog(ctx context.Context, fn func(context.Cont
 	defer func() {
 		i.activeCtx = nil
 		close(done)
+		<-watchDone
 		if r := recover(); r != nil {
 			i.rtMu.Lock()
 			i.rtDirty = true
 			i.rtMu.Unlock()
 			err = fmt.Errorf("插件内部异常：%s", RedactText(fmt.Sprint(r)))
+			return
+		}
+		i.rtMu.Lock()
+		rt := i.rt
+		dirty := i.rtDirty
+		i.rtMu.Unlock()
+		if rt != nil && !dirty {
+			rt.ClearInterrupt()
 		}
 	}()
 	return fn(ctx)
@@ -327,10 +343,8 @@ func (i *Instance) submit(ctx context.Context, fn func(context.Context) (any, er
 	case res := <-job.done:
 		return res.val, res.err
 	case <-ctx.Done():
-		i.interruptActive(mapCtxErr(ctx.Err()))
 		return nil, mapCtxErr(ctx.Err())
 	case <-i.stopCh:
-		i.interruptActive(errPluginClosed)
 		return nil, errPluginClosed
 	}
 }
