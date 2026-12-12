@@ -456,10 +456,12 @@ function resolveStream(itemId, quality) {
 
 function resolveLyrics(track) {
   var payload = null;
-  try {
-    payload = call("getLyricsBySongId", {id: track.itemId});
-  } catch (error) {
-    payload = null;
+  if (!track.sourceId || track.sourceId === "subsonic") {
+    try {
+      payload = call("getLyricsBySongId", {id: track.itemId});
+    } catch (error) {
+      payload = null;
+    }
   }
   var structured = payload && payload.lyricsList && payload.lyricsList.structuredLyrics;
   if (structured && structured.length > 0) {
@@ -484,19 +486,29 @@ function resolveLyrics(track) {
   }
   try {
     var legacy = call("getLyrics", {artist: track.artist, title: track.title});
-    var text = legacy.lyrics;
-    if (text && String(text).trim() !== "") {
-      var parts = String(text).replace(/\r\n/g, "\n").split("\n");
+    var rawLyrics = legacy && legacy.lyrics;
+    var text = "";
+    if (typeof rawLyrics === "string") {
+      text = rawLyrics;
+    } else if (rawLyrics && typeof rawLyrics === "object" && typeof rawLyrics.value === "string") {
+      text = rawLyrics.value;
+    }
+    if (text && text.trim() !== "") {
+      var parts = text.replace(/\r\n/g, "\n").split("\n");
       var plainLines = [];
       for (var j = 0; j < parts.length; j++) {
-        plainLines.push({startMs: 0, text: parts[j]});
+        if (parts[j].trim() !== "") {
+          plainLines.push({startMs: 0, text: parts[j]});
+        }
       }
-      return {
-        title: String(track.title || ""),
-        artist: String(track.artist || ""),
-        format: "plain",
-        lines: plainLines
-      };
+      if (plainLines.length > 0) {
+        return {
+          title: String(track.title || ""),
+          artist: String(track.artist || ""),
+          format: "plain",
+          lines: plainLines
+        };
+      }
     }
   } catch (error) {
     // Older servers may not implement getLyrics; treat as no lyrics.

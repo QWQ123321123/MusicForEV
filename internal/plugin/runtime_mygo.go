@@ -1141,16 +1141,72 @@ func (i *Instance) streamMyGo(ctx context.Context, track domain.Track, quality s
 	}}, nil
 }
 
+var (
+	bookTitleRe    = regexp.MustCompile(`《([^》]{1,80})》`)
+	bracketNoiseRe = regexp.MustCompile(`【[^】]*】|\[[^\]]*\]|（[^）]*）|\([^)]*\)`)
+)
+
+func cleanLyricSearchQuery(title, artist string) string {
+	t := strings.TrimSpace(title)
+	if m := bookTitleRe.FindStringSubmatch(t); len(m) == 2 && strings.TrimSpace(m[1]) != "" {
+		return strings.TrimSpace(m[1])
+	}
+	cleaned := strings.TrimSpace(bracketNoiseRe.ReplaceAllString(t, " "))
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	if cleaned == "" {
+		cleaned = t
+	}
+	a := strings.TrimSpace(artist)
+	if a != "" && !strings.Contains(strings.ToLower(cleaned), strings.ToLower(a)) {
+		return strings.TrimSpace(cleaned + " " + a)
+	}
+	return cleaned
+}
+
 func (i *Instance) lyricsMyGo(ctx context.Context, track domain.Track) (*source.LyricPayload, error) {
-	raw, err := i.callHook(ctx, "lyrics", map[string]any{"id": track.ItemID})
+	targetID := track.ItemID
+	if track.SourceID != "" && track.SourceID != i.manifest.ID {
+		// Cross-source lyrics fallback (e.g., Bilibili / local track falling back to NetEase):
+		// search by cleaned song title first instead of passing a foreign source's itemId.
+		if !i.manifest.HasCapability(domain.CapSearch) {
+			return nil, nil
+		}
+		q := cleanLyricSearchQuery(track.Title, track.Artist)
+		if q == "" {
+			return nil, nil
+		}
+		page, serr := i.searchMyGo(ctx, q, domain.CatalogTrack, 1)
+		if serr != nil || len(page.Tracks) == 0 {
+			return nil, nil
+		}
+		targetID = ""
+		for _, cand := range page.Tracks {
+			if cand.ItemID != "" && cand.Available {
+				targetID = cand.ItemID
+				break
+			}
+		}
+		if targetID == "" {
+			targetID = page.Tracks[0].ItemID
+		}
+		if targetID == "" {
+			return nil, nil
+		}
+	}
+
+	raw, err := i.callHook(ctx, "lyrics", map[string]any{"id": targetID})
 	if err != nil || raw == nil {
 		return nil, err
 	}
 	var dto struct {
 		LRC         string `json:"lrc"`
+		Synced      string `json:"synced"`
+		Plain       string `json:"plain"`
 		Translation string `json:"translation"`
+		TLyric      string `json:"tlyric"`
 		Lines       []struct {
 			Start       int64  `json:"start"`
+			Time        int64  `json:"time"`
 			End         int64  `json:"end"`
 			Text        string `json:"text"`
 			Translation string `json:"translation"`
@@ -1164,13 +1220,28 @@ func (i *Instance) lyricsMyGo(ctx context.Context, track domain.Track) (*source.
 	if err := decodeExported(raw, &dto); err != nil {
 		return nil, err
 	}
+	rawLRC := dto.LRC
+	if strings.TrimSpace(rawLRC) == "" {
+		rawLRC = dto.Synced
+	}
+	if strings.TrimSpace(rawLRC) == "" {
+		rawLRC = dto.Plain
+	}
+	transLRC := dto.Translation
+	if strings.TrimSpace(transLRC) == "" {
+		transLRC = dto.TLyric
+	}
 	payload := &source.LyricPayload{
 		SourceID: i.manifest.ID, SourceName: i.manifest.Name,
 		Title: track.Title, Artist: track.Artist,
-		RawLRC: dto.LRC, TranslationLRC: dto.Translation,
+		RawLRC: rawLRC, TranslationLRC: transLRC,
 	}
 	for _, line := range dto.Lines {
-		out := domain.LyricLine{StartMS: line.Start, EndMS: line.End, Text: line.Text, Translation: line.Translation}
+		start := line.Start
+		if start == 0 && line.Time > 0 {
+			start = line.Time
+		}
+		out := domain.LyricLine{StartMS: start, EndMS: line.End, Text: line.Text, Translation: line.Translation}
 		for _, word := range line.Words {
 			out.Words = append(out.Words, domain.LyricWord{StartMS: word.Start, EndMS: word.End, Text: word.Text})
 		}

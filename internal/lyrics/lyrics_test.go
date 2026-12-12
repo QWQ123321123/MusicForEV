@@ -121,3 +121,33 @@ func TestCoordinatorSiblingLRCAndPriorityFallback(t *testing.T) {
 		t.Fatalf("expected cached read without extra provider call, c=%d", pC.calls)
 	}
 }
+
+func TestParseAndCoordinatorRejectPoisonedObjectLyrics(t *testing.T) {
+	if doc := Parse(source.LyricPayload{RawLRC: "[object Object]"}, "bilibili:1"); doc != nil {
+		t.Fatalf("expected [object Object] raw lyrics rejected, got %+v", doc)
+	}
+	if doc := Parse(source.LyricPayload{Lines: []domain.LyricLine{{Text: "[object Object]"}}}, "bilibili:1"); doc != nil {
+		t.Fatalf("expected [object Object] structured lines rejected, got %+v", doc)
+	}
+
+	// Coordinator must self-heal a poisoned cached "[object Object]" entry and fall back to a valid provider.
+	cache := &memLyricsCache{items: map[domain.TrackKey]domain.LyricDocument{
+		"bilibili:1": {
+			TrackKey: "bilibili:1",
+			SourceID: "subsonic",
+			Format:   domain.LyricFormatPlain,
+			Lines:    []domain.LyricLine{{Text: "[object Object]"}},
+		},
+	}}
+	pBad := &stubLyricsProvider{id: "subsonic", payload: &source.LyricPayload{RawLRC: "[object Object]"}}
+	pGood := &stubLyricsProvider{id: "netease", payload: &source.LyricPayload{RawLRC: "[00:05.00]Call your name"}}
+	coord := NewCoordinator(
+		func() []source.LyricsProvider { return []source.LyricsProvider{pBad, pGood} },
+		func() []string { return []string{"subsonic", "netease"} },
+		cache,
+	)
+	doc, err := coord.Resolve(context.Background(), domain.Track{Key: "bilibili:1", SourceID: "bilibili", ItemID: "1", Title: "Call your name"}, false)
+	if err != nil || doc == nil || doc.SourceID != "netease" || len(doc.Lines) != 1 || doc.Lines[0].Text != "Call your name" {
+		t.Fatalf("expected self-healed fallback to netease lyrics, got (%+v, %v)", doc, err)
+	}
+}

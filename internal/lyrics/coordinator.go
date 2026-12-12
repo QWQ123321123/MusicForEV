@@ -46,7 +46,11 @@ func (c *Coordinator) Resolve(ctx context.Context, track domain.Track, forceRefr
 	}
 	if !forceRefresh && c.cache != nil {
 		if cached, ok, err := c.cache.GetCachedLyrics(ctx, track.Key); err == nil && ok && cached != nil {
-			return cached, nil
+			if isValidLyricDoc(cached) {
+				return cached, nil
+			}
+			// Self-heal poisoned cache entries (e.g. legacy "[object Object]" plain text).
+			_ = c.cache.DeleteCachedLyrics(ctx, track.Key)
 		}
 	}
 	if err := ctx.Err(); err != nil {

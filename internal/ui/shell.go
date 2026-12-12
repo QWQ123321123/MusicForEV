@@ -217,6 +217,8 @@ type Shell struct {
 	selectedAlbumKey          string
 	selectedArtistKey         string
 	nowPlayingTab             string
+	npPlaylistPickerOpen      bool
+	npNewPlaylistName         string
 	vinylAngleDeg             float64
 	vinylLastFrame            time.Time
 	vinylTrackKey             domain.TrackKey

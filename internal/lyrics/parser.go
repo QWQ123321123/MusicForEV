@@ -20,6 +20,28 @@ var (
 	wordTagRe   = regexp.MustCompile(`<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>`)
 )
 
+func isGarbageLyricText(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	switch strings.ToLower(trimmed) {
+	case "", "[object object]", "[object undefined]", "[object null]":
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidLyricDoc(doc *domain.LyricDocument) bool {
+	if doc == nil || len(doc.Lines) == 0 {
+		return false
+	}
+	for _, ln := range doc.Lines {
+		if !isGarbageLyricText(ln.Text) {
+			return true
+		}
+	}
+	return false
+}
+
 // Parse normalizes structured lyric arrays, enhanced word-timed LRC (<mm:ss.xx>), standard LRC,
 // optional translation LRC, or plain text into a sorted LyricDocument.
 func Parse(payload source.LyricPayload, trackKey domain.TrackKey) *domain.LyricDocument {
@@ -37,7 +59,7 @@ func Parse(payload source.LyricPayload, trackKey domain.TrackKey) *domain.LyricD
 				}
 				cp.Text = strings.TrimSpace(b.String())
 			}
-			if cp.Text == "" {
+			if isGarbageLyricText(cp.Text) {
 				continue
 			}
 			if cp.StartMS < 0 {
@@ -84,7 +106,7 @@ func Parse(payload source.LyricPayload, trackKey domain.TrackKey) *domain.LyricD
 	}
 
 	raw := strings.TrimPrefix(payload.RawLRC, "\uFEFF")
-	if strings.TrimSpace(raw) == "" {
+	if isGarbageLyricText(raw) {
 		return nil
 	}
 	lines, enhanced := parseLRCLines(raw)

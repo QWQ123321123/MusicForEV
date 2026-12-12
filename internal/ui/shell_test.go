@@ -1880,3 +1880,67 @@ func TestShellProcessPermissionPreviewAndGrants(t *testing.T) {
 		t.Fatalf("expected ActionRevokePluginProcess(ffmpeg), got %+v", actions)
 	}
 }
+
+func TestShellNowPlayingCollectAndPlaylistPicker(t *testing.T) {
+	var actions []domain.Action
+	track := domain.Track{
+		Key:        "bilibili:BV123",
+		SourceID:   "bilibili",
+		ItemID:     "BV123",
+		Title:      "Call your name",
+		Artist:     "SawanoHiroyuki",
+		DurationMS: 268000,
+	}
+	state, _, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:        domain.NavDiscover,
+		Settings:       domain.DefaultSettings(),
+		NowPlayingOpen: true,
+		Playback: domain.PlaybackSnapshot{
+			Status:     domain.PlaybackPlaying,
+			Current:    &track,
+			PositionMS: 75000,
+			DurationMS: 268000,
+		},
+		Playlists: domain.PlaylistsState{
+			Items: []domain.PlaylistSummary{{Playlist: domain.Playlist{ID: 7, Name: "深夜循环"}}},
+		},
+	}, nil, func(a domain.Action) {
+		actions = append(actions, a)
+	})
+	tt.SetSize(1160, 860)
+	tt.Frame()
+
+	if !tt.HasText("+ 收藏到曲库") || !tt.HasText("加入歌单") {
+		t.Fatalf("expected collect and playlist buttons in Now Playing: %q", tt.Texts())
+	}
+	if err := tt.Click("+ 收藏到曲库"); err != nil {
+		t.Fatalf("click collect in Now Playing failed: %v", err)
+	}
+	if err := tt.Click("加入歌单"); err != nil {
+		t.Fatalf("click playlist picker failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("+ 深夜循环"); err != nil {
+		t.Fatalf("click add to playlist failed: %v", err)
+	}
+
+	var gotCollect, gotAddPl bool
+	for _, a := range actions {
+		if a.Kind == domain.ActionCollectTrack && a.Track != nil && a.Track.Key == track.Key {
+			gotCollect = true
+		}
+		if a.Kind == domain.ActionAddTrackToPlaylist && a.Int64Value == 7 && a.Track != nil && a.Track.Key == track.Key {
+			gotAddPl = true
+		}
+	}
+	if !gotCollect || !gotAddPl {
+		t.Fatalf("expected both collect and add-to-playlist actions, got %+v", actions)
+	}
+
+	// Mark track collected and verify badge flips cleanly.
+	state.TrackMeta = map[domain.TrackKey]domain.TrackUserSummary{track.Key: {InLibrary: true}}
+	tt.Frame()
+	if !tt.HasText("已收藏到曲库") {
+		t.Fatalf("expected collected badge after collecting track: %q", tt.Texts())
+	}
+}

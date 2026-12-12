@@ -420,9 +420,21 @@ func (lyricFocusSkinRenderer) Render(s *Shell, c *mygoui.Context, tok theme.Toke
 						// Center transport buttons.
 						s.renderTransportControls(c, tok, pal, mp, "np", "播放页", pb, 40)
 
-						// Right: heart + subtle lyric offset readout.
+						// Right: collect + playlist + heart + subtle lyric offset readout.
 						mygoui.Row(c.Key("np-lf-dock-right")).Grow(1).MinWidth(0).Gap(6).Justify(mygoui.End).AlignItems(mygoui.Center).Children(func() {
 							if st.hasTrack {
+								trCopy := *pb.Current
+								inLib := um.InLibrary || trCopy.SourceID == "local"
+								if inLib {
+									s.renderGhostButton(c, tok, pal, mp, "np-lf-collected", "已入库", "该曲目已收藏在个人曲库中", func() {
+										s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: false})
+										s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavLibrary})
+									})
+								} else {
+									s.renderChoiceChip(c, tok, pal, mp, "", "np-lf-collect", "+ 收藏", false, func() {
+										s.dispatch(domain.Action{Kind: domain.ActionCollectTrack, Track: &trCopy})
+									})
+								}
 								s.renderGhostButton(c, tok, pal, mp, "np-lf-off-dec", "-0.25s", "歌词提前 0.25 秒", func() {
 									s.dispatch(domain.Action{Kind: domain.ActionAdjustLyricOffset, Int64Value: -250})
 								})
@@ -438,7 +450,6 @@ func (lyricFocusSkinRenderer) Render(s *Shell, c *mygoui.Context, tok theme.Toke
 								if um.Liked {
 									heartIcon = iconHeartFilled
 								}
-								trCopy := *pb.Current
 								s.renderSVGIconButton(c, tok, pal, mp, "np-like-btn", heartIcon, "切换红心 "+st.title, 32, 16, um.Liked, func() {
 									s.dispatch(domain.Action{Kind: domain.ActionSetTrackLiked, Track: &trCopy, BoolValue: !um.Liked})
 								})
@@ -535,6 +546,9 @@ func (minimalSkinRenderer) Render(s *Shell, c *mygoui.Context, tok theme.Tokens,
 					TextAlign(mygoui.Center).
 					FontSize(tok.Metrics.FontSM).
 					TextColor(toColor(pal.textMuted))
+				if st.hasTrack {
+					s.renderNowPlayingCollectStrip(c, tok, pal, mp, snap, *pb.Current, um, true)
+				}
 
 				if activeLine != "" {
 					lyricBtn := mygoui.Column(c.Key("np-minimal-lyric-peek")).
@@ -615,24 +629,29 @@ func (s *Shell) renderNowPlayingLeftColumn(c *mygoui.Context, tok theme.Tokens, 
 		um = snap.TrackMeta[pb.Current.Key]
 	}
 
+	var progress float32
+	if pb.DurationMS > 0 && pb.PositionMS > 0 {
+		progress = float32(min(max(float64(pb.PositionMS)/float64(pb.DurationMS), 0), 1))
+	}
+
 	mygoui.Column(c.Key("np-left-col")).
-		Width(372).
+		Width(388).
 		Shrink(0).
 		FillHeight().
 		Justify(mygoui.Center).
 		AlignItems(mygoui.Center).
-		Gap(22).
+		Gap(18).
 		Children(func() {
-			s.renderSpinningVinylPlatter(c, tok, pal, mp, coverImg, isPlaying)
+			s.renderSpinningVinylPlatter(c, tok, pal, mp, coverImg, isPlaying, progress)
 
-			// Title + artist + heart toggle aligned cleanly beneath the vinyl platter.
-			mygoui.Column(c.Key("np-left-controls")).FillWidth().MaxWidth(348).Gap(14).AlignItems(mygoui.Stretch).Children(func() {
+			// Title + artist + collect/playlist/heart actions aligned cleanly beneath the vinyl platter.
+			mygoui.Column(c.Key("np-left-controls")).FillWidth().MaxWidth(360).Gap(12).AlignItems(mygoui.Stretch).Children(func() {
 				mygoui.Row(c.Key("np-caption-row")).FillWidth().Gap(10).AlignItems(mygoui.Center).Children(func() {
 					mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(3).Children(func() {
 						mygoui.Text(c, title).
 							FillWidth().
 							SingleLine().
-							FontSize(20).
+							FontSize(19).
 							FontWeight(600).
 							TextColor(toColor(pal.textPrimary))
 						mygoui.Text(c, subtitle).
@@ -652,6 +671,10 @@ func (s *Shell) renderNowPlayingLeftColumn(c *mygoui.Context, tok theme.Tokens, 
 						})
 					}
 				})
+
+				if hasTrack {
+					s.renderNowPlayingCollectStrip(c, tok, pal, mp, snap, *pb.Current, um, false)
+				}
 
 				// Progress rail + elapsed / remaining readout.
 				mygoui.Column(c.Key("np-progress-wrap")).FillWidth().Gap(4).Children(func() {
@@ -713,75 +736,142 @@ func (s *Shell) renderNowPlayingLeftColumn(c *mygoui.Context, tok theme.Tokens, 
 		})
 }
 
-func (s *Shell) renderSpinningVinylPlatter(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, coverImg mygoui.ImageSource, isPlaying bool) {
+func (s *Shell) renderNowPlayingCollectStrip(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, tr domain.Track, um domain.TrackUserSummary, centered bool) {
+	inLib := um.InLibrary || tr.SourceID == "local"
+	trCopy := tr
+	align := mygoui.Start
+	if centered {
+		align = mygoui.Center
+	}
+
+	mygoui.Column(c.Key("np-collect-wrap")).FillWidth().Gap(8).AlignItems(mygoui.Stretch).Children(func() {
+		mygoui.Row(c.Key("np-collect-row")).FillWidth().Gap(6).Wrap().Justify(align).AlignItems(mygoui.Center).Children(func() {
+			if inLib {
+				s.renderChoiceChip(c, tok, pal, mp, "", "np-btn-collected", "已收藏到曲库", true, func() {
+					s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: false})
+					s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavLibrary})
+				})
+			} else {
+				s.renderChoiceChip(c, tok, pal, mp, "", "np-btn-collect", "+ 收藏到曲库", false, func() {
+					s.dispatch(domain.Action{Kind: domain.ActionCollectTrack, Track: &trCopy})
+				})
+			}
+			plLabel := "加入歌单"
+			if s.npPlaylistPickerOpen {
+				plLabel = "收起歌单"
+			}
+			s.renderChoiceChip(c, tok, pal, mp, "", "np-btn-playlist-picker", plLabel, s.npPlaylistPickerOpen, func() {
+				s.npPlaylistPickerOpen = !s.npPlaylistPickerOpen
+			})
+		})
+
+		if s.npPlaylistPickerOpen {
+			createSubmit := func() {
+				name := strings.TrimSpace(s.npNewPlaylistName)
+				if name == "" {
+					return
+				}
+				s.npNewPlaylistName = ""
+				s.dispatch(domain.Action{Kind: domain.ActionCreatePlaylist, StringValue: name})
+			}
+			mygoui.Column(c.Key("np-pl-picker")).
+				FillWidth().
+				Padding(10, 12, 10, 12).
+				Gap(8).
+				Radius(tok.Metrics.RadiusMD).
+				Background(toColor(tok.Colors.OverlayCardBg.WithAlpha(0.86))).
+				Border(1, toColor(pal.border)).
+				Children(func() {
+					mygoui.Text(c, "添加到歌单（加入后自动收藏入库）").
+						FontSize(tok.Metrics.FontXS).
+						FontWeight(500).
+						TextColor(toColor(pal.textMuted))
+					if len(snap.Playlists.Items) > 0 {
+						mygoui.Row(c.Key("np-pl-list")).FillWidth().Wrap().Gap(6).Children(func() {
+							for _, pl := range snap.Playlists.Items {
+								pid := pl.Playlist.ID
+								pname := pl.Playlist.Name
+								s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("np-pl-add-%d", pid), "+ "+pname, "添加到歌单 "+pname, func() {
+									s.dispatch(domain.Action{Kind: domain.ActionAddTrackToPlaylist, Int64Value: pid, Track: &trCopy})
+									s.npPlaylistPickerOpen = false
+								})
+							}
+						})
+					} else {
+						mygoui.Text(c, "还没有自建歌单，在下方输入名称即可快速新建。").
+							FontSize(tok.Metrics.FontXS).
+							TextColor(toColor(pal.textMuted))
+					}
+					mygoui.Row(c.Key("np-pl-create-row")).FillWidth().Gap(6).AlignItems(mygoui.Center).Children(func() {
+						mygoui.TextInput(c.Key("np-pl-new-input"), &s.npNewPlaylistName).
+							Grow(1).
+							MinWidth(0).
+							Placeholder("新建歌单名称…").
+							Label("新建歌单").
+							OnSubmit(createSubmit)
+						s.renderChoiceChip(c, tok, pal, mp, "", "np-pl-create-btn", "新建", false, createSubmit)
+					})
+				})
+		}
+	})
+}
+
+func (s *Shell) renderSpinningVinylPlatter(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, coverImg mygoui.ImageSource, isPlaying bool, progress float32) {
 	if isPlaying && !mp.reduced {
 		// The angle is model state advanced during View, so request a rebuilding frame.
 		c.AnimationFrame()
 	}
-	const (
-		stageSize float32 = 304
-		discSize  float32 = 272
-		labelSize float32 = 122
-	)
-	discColor := toColor(tok.Colors.VinylDisc)
-	grooveColor := toColor(tok.Colors.VinylGroove)
-	labelColor := toColor(tok.Colors.ArtworkPlaceholder)
-	spindleColor := toColor(tok.Colors.OverlayBg)
-	rimColor := toColor(pal.borderStrong)
-	markColor := toColor(pal.accent.WithAlpha(0.75))
-	armMetal := toColor(pal.textSecondary)
-	armPivot := toColor(pal.borderStrong)
-	armHub := toColor(pal.controlBg)
-	shadowCol := theme.Color{R: 16, G: 14, B: 12, A: 0.22}
+	assets := getVinylAssets()
+	platterImg := assets.platterLight
+	sheenImg := assets.sheenLight
+	armImg := assets.tonearmLight
 	if tok.IsDark() {
-		shadowCol = theme.Color{R: 0, G: 0, B: 0, A: 0.48}
+		platterImg = assets.platterDark
+		sheenImg = assets.sheenDark
+		armImg = assets.tonearmDark
 	}
+
+	const (
+		stageSize   float32 = 344
+		platterSize float32 = 316
+		discSize    float32 = 286
+		labelSize   float32 = 114
+		spindleSize float32 = 26
+		armW        float32 = 112
+		armH        float32 = 224
+	)
 
 	mygoui.Box(c.Key("np-vinyl-stage")).
 		Width(stageSize).
 		Height(stageSize).
 		Center().
 		Children(func() {
-			// Rotating vinyl disc + center circular album artwork (pauses smoothly at exact angle).
+			// Layer 1: Stationary machined brushed-aluminum turntable platter with strobe rim & soft contact shadow.
+			mygoui.Box(c.Key("np-vinyl-platter-base")).
+				Absolute().
+				Left((stageSize - platterSize) / 2).
+				Top((stageSize - platterSize) / 2).
+				Width(platterSize).
+				Height(platterSize).
+				IgnoreInput(true).
+				Children(func() {
+					mygoui.Image(c, platterImg).Fill().Fit(mygoui.Contain)
+				})
+
+			// Layer 2: Rotating high-DPI obsidian PVC vinyl LP record + center circular album artwork.
 			disc := mygoui.Box(c.Key("np-vinyl-preview")).
 				Width(discSize).
 				Height(discSize).
-				Radius(discSize/2).
-				Shadow(0, 16, 40, 0, toColor(shadowCol)).
+				Radius(discSize / 2).
 				Center().
-				Transform(mygoui.Rotation(float32(s.vinylAngleDeg))).
-				Draw(func(p *mygoui.Painter, r mygoui.Rect) {
-					size := min(r.W, r.H)
-					ox := r.X + (r.W-size)/2
-					oy := r.Y + (r.H-size)/2
-					discRect := mygoui.Rect{X: ox, Y: oy, W: size, H: size}
-					p.Fill(discRect, discColor, size/2)
-					p.Stroke(discRect, rimColor, size/2, 1.2)
-					for _, inset := range [6]float32{12, 23, 34, 45, 56, 67} {
-						gs := size - inset*2
-						p.Stroke(mygoui.Rect{X: ox + inset, Y: oy + inset, W: gs, H: gs}, grooveColor, gs/2, 0.9)
-					}
-					// Subtle index ticks on the vinyl run-out make rotation clearly legible even without cover art.
-					cx := ox + size/2
-					cy := oy + size/2
-					p.Line(cx, oy+14, cx, oy+26, 1.5, toColor(theme.Color{R: 255, G: 255, B: 255, A: 0.14}))
-					p.Line(cx, oy+size-26, cx, oy+size-14, 1.5, toColor(theme.Color{R: 255, G: 255, B: 255, A: 0.14}))
-
-					ls := labelSize
-					lo := (size - ls) / 2
-					p.Fill(mygoui.Rect{X: ox + lo, Y: oy + lo, W: ls, H: ls}, labelColor, ls/2)
-					p.Stroke(mygoui.Rect{X: ox + lo, Y: oy + lo, W: ls, H: ls}, rimColor, ls/2, 1)
-					if coverImg == nil {
-						// Minimalist record label ring + orientation dot so coverless tracks visibly turn.
-						p.Stroke(mygoui.Rect{X: ox + lo + 12, Y: oy + lo + 12, W: ls - 24, H: ls - 24}, rimColor, (ls-24)/2, 1)
-						p.Fill(mygoui.Rect{X: cx - 3, Y: oy + lo + 18, W: 6, H: 6}, markColor, 3)
-						p.Fill(mygoui.Rect{X: cx - 6, Y: cy - 6, W: 12, H: 12}, spindleColor, 6)
-						p.Stroke(mygoui.Rect{X: cx - 6, Y: cy - 6, W: 12, H: 12}, rimColor, 6, 1)
-					}
-				})
+				Transform(mygoui.Rotation(float32(s.vinylAngleDeg)))
 			disc.Children(func() {
+				mygoui.Image(c, assets.disc).Fill().Fit(mygoui.Contain)
 				if coverImg != nil {
 					mygoui.Box(c.Key("np-vinyl-art")).
+						Absolute().
+						Left((discSize - labelSize) / 2).
+						Top((discSize - labelSize) / 2).
 						Width(labelSize).
 						Height(labelSize).
 						Radius(labelSize / 2).
@@ -789,52 +879,54 @@ func (s *Shell) renderSpinningVinylPlatter(c *mygoui.Context, tok theme.Tokens, 
 						Center().
 						Children(func() {
 							mygoui.Image(c, coverImg).Fill().Fit(mygoui.Cover)
-							mygoui.Box(c).
-								Absolute().
-								Width(14).
-								Height(14).
-								Radius(7).
-								Background(spindleColor).
-								Border(1.5, rimColor)
 						})
 				}
 			})
 
-			// Animated minimalist tonearm: swings smoothly onto the record when playing, lifts off when paused.
+			// Layer 3: Stationary anisotropic conical studio light reflection ("butterfly" sheen) + 3D machined spindle.
+			// Keeping light reflections fixed while the record spins underneath creates true physical depth.
+			mygoui.Box(c.Key("np-vinyl-sheen")).
+				Absolute().
+				Left((stageSize - discSize) / 2).
+				Top((stageSize - discSize) / 2).
+				Width(discSize).
+				Height(discSize).
+				IgnoreInput(true).
+				Center().
+				Children(func() {
+					mygoui.Image(c, sheenImg).Fill().Fit(mygoui.Contain)
+					mygoui.Box(c.Key("np-vinyl-spindle")).
+						Absolute().
+						Left((discSize - spindleSize) / 2).
+						Top((discSize - spindleSize) / 2).
+						Width(spindleSize).
+						Height(spindleSize).
+						Children(func() {
+							mygoui.Image(c, assets.spindle).Fill().Fit(mygoui.Contain)
+						})
+				})
+
+			// Layer 4: Articulated brushed-aluminum audiophile tonearm.
+			// Smoothly swings onto the outer groove when playing and tracks gently inward with playback progress.
 			armTarget := float32(-26)
 			if isPlaying {
-				armTarget = 0
+				armTarget = 0 + progress*14.0
 			}
 			arm := mygoui.Box(c.Key("np-vinyl-tonearm")).
 				Absolute().
 				Top(4).
-				Right(4).
-				Width(76).
-				Height(148).
+				Right(0).
+				Width(armW).
+				Height(armH).
 				IgnoreInput(true).
-				TransformOrigin(0.74, 0.14)
+				TransformOrigin(0.64, 0.16)
 			armAngle := armTarget
 			if !mp.reduced {
-				armAngle = arm.AnimateTo("tonearm", armTarget, mygoui.Animation{Duration: 360 * time.Millisecond, Ease: mygoui.EaseOut})
+				armAngle = arm.AnimateTo("tonearm", armTarget, mygoui.Animation{Duration: 420 * time.Millisecond, Ease: mygoui.EaseOut})
 			}
 			arm.Transform(mygoui.Rotation(armAngle)).
-				Draw(func(p *mygoui.Painter, r mygoui.Rect) {
-					px := r.X + r.W*0.74
-					py := r.Y + r.H*0.14
-					elbowX := r.X + r.W*0.56
-					elbowY := r.Y + r.H*0.68
-					tipX := r.X + r.W*0.26
-					tipY := r.Y + r.H*0.86
-
-					p.Line(px, py, elbowX, elbowY, 3.2, armMetal)
-					p.Line(elbowX, elbowY, tipX, tipY, 2.8, armMetal)
-					// Headshell cartridge tip.
-					p.Fill(mygoui.Rect{X: tipX - 5, Y: tipY - 4, W: 11, H: 14}, discColor, 3)
-					p.Stroke(mygoui.Rect{X: tipX - 5, Y: tipY - 4, W: 11, H: 14}, armMetal, 3, 1)
-					// Gimbal pivot base.
-					p.Fill(mygoui.Rect{X: px - 12, Y: py - 12, W: 24, H: 24}, armHub, 12)
-					p.Stroke(mygoui.Rect{X: px - 12, Y: py - 12, W: 24, H: 24}, armPivot, 12, 1.5)
-					p.Fill(mygoui.Rect{X: px - 4, Y: py - 4, W: 8, H: 8}, armMetal, 4)
+				Children(func() {
+					mygoui.Image(c, armImg).Fill().Fit(mygoui.Contain)
 				})
 		})
 }

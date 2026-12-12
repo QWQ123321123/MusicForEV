@@ -560,3 +560,73 @@ export function signIn() {}
 		t.Fatal("mediaGuard must still block loopback SSRF")
 	}
 }
+
+func TestMyGoCrossSourceLyricsSearchFallback(t *testing.T) {
+	if got := cleanLyricSearchQuery("在百万豪装录音棚大声听 进击的巨人ost《Call your name》", "JLRS-LeoFM"); got != "Call your name" {
+		t.Fatalf("expected book-title extraction 'Call your name', got %q", got)
+	}
+
+	ctx := context.Background()
+	tmp := t.TempDir()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cacheMgr, err := cache.NewManagerWithChunkSize(filepath.Join(tmp, "cache"), 8*1024*1024, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	manifest := `{
+  "id": "netease-lyrics-mock",
+  "name": "NetEase Lyrics Mock",
+  "version": "1.0.0",
+  "main": "index.js",
+  "playback": "stream"
+}`
+	script := `
+export function search({ query }) {
+  if (query === "Call your name") {
+    return { tracks: [{ id: "ne-777", name: "Call your name", artists: [{ name: "SawanoHiroyuki" }], duration: 268000 }] };
+  }
+  return { tracks: [] };
+}
+export function lyrics({ id }) {
+  if (id === "ne-777") {
+    return { lrc: "[00:12.00]She lost her brother a month ago", translation: "[00:12.00]一个月前她失去了兄长" };
+  }
+  return null;
+}
+`
+	fixture := writeMyGoFixture(t, manifest, script)
+	mgr := NewManager(ManagerOptions{
+		PluginsDir:   filepath.Join(tmp, "plugins"),
+		Store:        st,
+		Secrets:      NewMemorySecretStore(),
+		Cache:        cacheMgr,
+		Registry:     source.NewRegistry(),
+		AACSupported: true,
+	})
+	defer mgr.Close()
+	if _, err := mgr.Install(ctx, fixture); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	inst := mgr.Instance("netease-lyrics-mock")
+	if inst == nil {
+		t.Fatal("expected active instance")
+	}
+
+	// Resolving lyrics for a foreign Bilibili track should automatically search NetEase by cleaned title and fetch lyrics.
+	foreignTrack := domain.Track{
+		Key:      "bilibili:BV1xx411c7mD",
+		SourceID: "bilibili",
+		ItemID:   "BV1xx411c7mD",
+		Title:    "在百万豪装录音棚大声听 进击的巨人ost《Call your name》",
+		Artist:   "JLRS-LeoFM",
+	}
+	payload, err := inst.ResolveLyrics(ctx, foreignTrack)
+	if err != nil || payload == nil || !strings.Contains(payload.RawLRC, "She lost her brother") || !strings.Contains(payload.TranslationLRC, "失去了兄长") {
+		t.Fatalf("expected cross-source NetEase lyrics fallback, got (%+v, %v)", payload, err)
+	}
+}
