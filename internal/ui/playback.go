@@ -1342,6 +1342,20 @@ func (s *Shell) renderPlaybackSettingsCard(c *mygoui.Context, tok theme.Tokens, 
 
 		mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
 
+		devicePauseOn := snap.Settings.AutoPauseOnDeviceLost
+		devicePauseLabel := "已关闭"
+		if devicePauseOn {
+			devicePauseLabel = "已开启"
+		}
+		s.renderSettingRow(c, tok, pal, "row-device-pause", "输出设备断开时自动暂停", "蓝牙耳机断连或音频输出设备被拔除时立即暂停播放，避免声音突然外放；手动切换设备不会暂停。", func() {
+			next := !devicePauseOn
+			s.renderChoiceChip(c, tok, pal, mp, "", "toggle-device-pause", devicePauseLabel, devicePauseOn, func() {
+				s.dispatch(domain.Action{Kind: domain.ActionSetAutoPauseOnDeviceLost, BoolValue: next})
+			})
+		})
+
+		mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
+
 		s.renderSettingRow(c, tok, pal, "row-cache-cap", "在线音频缓存上限", usageDesc, func() {
 			mygoui.Row(c.Key("cache-cap-control")).Width(228).Gap(12).AlignItems(mygoui.Center).Children(func() {
 				mygoui.Slider(c.Key("slider-cache-cap"), &s.cacheGBVal, 0.5, 32.0).

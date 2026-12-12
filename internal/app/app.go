@@ -41,6 +41,9 @@ type Hooks struct {
 	OnLyricOffsetChanged func(key domain.TrackKey, offsetMS int64)
 	OnReloadThemes       func()
 	OnOpenThemesDir      func()
+	OnCheckUpdate        func()
+	OnInstallUpdate      func()
+	OnRelaunchUpdate     func()
 }
 
 // Options wires dependencies and host notification hooks into Controller.
@@ -102,6 +105,7 @@ type Controller struct {
 	search             domain.SearchState
 	currentLyrics      *domain.LyricDocument
 	lyricsBusy         bool
+	update             domain.UpdateState
 	statusNotice       string
 	saveSeq            uint64
 	repo               SettingsRepository
@@ -266,6 +270,7 @@ func (c *Controller) Snapshot() domain.Snapshot {
 		Search:             c.search.Clone(),
 		CurrentLyrics:      c.currentLyrics.Clone(),
 		LyricsBusy:         c.lyricsBusy,
+		Update:             c.update.Clone(),
 	}
 }
 
@@ -458,6 +463,14 @@ func (c *Controller) AddLocalFolder(folder string) bool {
 func (c *Controller) SetPlayback(pb domain.PlaybackSnapshot) {
 	c.mu.Lock()
 	c.playback = pb.Clone()
+	c.mu.Unlock()
+}
+
+// SetUpdateState replaces the in-app update flow projection. The update host
+// calls it from the window thread after network work completes.
+func (c *Controller) SetUpdateState(state domain.UpdateState) {
+	c.mu.Lock()
+	c.update = state.Clone()
 	c.mu.Unlock()
 }
 
@@ -867,6 +880,9 @@ func (c *Controller) Dispatch(action domain.Action) {
 		lyricOffsetVal    int64
 		reloadThemesHook  func()
 		openThemesDirHook func()
+		checkUpdateHook   func()
+		installUpdateHook func()
+		relaunchUpdHook   func()
 	)
 
 	c.mu.Lock()
@@ -1197,6 +1213,29 @@ func (c *Controller) Dispatch(action domain.Action) {
 			}
 			playbackHook = c.hooks.OnPlaybackAction
 		}
+	case domain.ActionSetAutoPauseOnDeviceLost:
+		if c.settings.AutoPauseOnDeviceLost != action.BoolValue {
+			c.settings.AutoPauseOnDeviceLost = action.BoolValue
+			shouldSave = true
+		}
+	case domain.ActionCheckUpdate:
+		if !c.update.Checking && !c.update.Downloading {
+			c.update = domain.UpdateState{
+				CurrentVersion: c.update.CurrentVersion,
+				Checking:       true,
+			}
+			checkUpdateHook = c.hooks.OnCheckUpdate
+		}
+	case domain.ActionInstallUpdate:
+		if c.update.Available != nil && !c.update.Checking && !c.update.Downloading && !c.update.Installed {
+			c.update.Downloading = true
+			c.update.Error = ""
+			installUpdateHook = c.hooks.OnInstallUpdate
+		}
+	case domain.ActionRelaunchUpdate:
+		if c.update.Installed {
+			relaunchUpdHook = c.hooks.OnRelaunchUpdate
+		}
 	case domain.ActionPickCacheDir:
 		pickCacheHook = c.hooks.OnPickCacheDir
 	case domain.ActionResetCacheDir:
@@ -1517,6 +1556,15 @@ func (c *Controller) Dispatch(action domain.Action) {
 	}
 	if openThemesDirHook != nil {
 		openThemesDirHook()
+	}
+	if checkUpdateHook != nil {
+		checkUpdateHook()
+	}
+	if installUpdateHook != nil {
+		installUpdateHook()
+	}
+	if relaunchUpdHook != nil {
+		relaunchUpdHook()
 	}
 }
 

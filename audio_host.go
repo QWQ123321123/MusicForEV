@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -19,6 +20,7 @@ import (
 	"github.com/egoist/mygo"
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/app"
+	"musicforev/internal/audiodevice"
 	"musicforev/internal/cache"
 	"musicforev/internal/domain"
 	"musicforev/internal/player"
@@ -80,6 +82,9 @@ type audioHost struct {
 	scanMu     sync.Mutex
 	scanGen    uint64
 	scanCancel context.CancelFunc
+
+	deviceMu     sync.Mutex
+	deviceCancel context.CancelFunc
 
 	// prewarmMu guards the best-effort warm-up of the next queue track's first cache chunks.
 	prewarmMu     sync.Mutex
@@ -419,6 +424,50 @@ func (h *audioHost) HandlePlaybackAction(action domain.Action) {
 	}
 }
 
+// StartDeviceWatch begins polling active render endpoints. When the previous
+// default output disappears (Bluetooth headphones disconnect, wired headphones
+// are unplugged), playback pauses instead of silently continuing on another
+// speaker. Manual switches to a still-active device do not pause.
+func (h *audioHost) StartDeviceWatch() {
+	if h == nil || h.closed {
+		return
+	}
+	h.deviceMu.Lock()
+	if h.deviceCancel != nil {
+		h.deviceMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	h.deviceCancel = cancel
+	h.deviceMu.Unlock()
+
+	go audiodevice.Watch(ctx, audiodevice.Options{
+		Interval: 2 * time.Second,
+		OnDeviceLost: func(string) {
+			h.win.Update(func() {
+				if h.closed {
+					return
+				}
+				snap := h.ctrl.Snapshot()
+				if !snap.Settings.AutoPauseOnDeviceLost {
+					return
+				}
+				if snap.Playback.Status != domain.PlaybackPlaying && snap.Playback.Status != domain.PlaybackLoading {
+					return
+				}
+				h.engine.Pause()
+				h.ctrl.SetNotice("输出设备已断开，已自动暂停播放")
+			})
+		},
+		OnError: func(err error) {
+			if errors.Is(err, audiodevice.ErrUnsupported) {
+				return
+			}
+			log.Printf("audio device watcher: %v", err)
+		},
+	})
+}
+
 // PickLocalFolder opens the native directory chooser off the UI thread and kicks off a rescan when confirmed.
 func (h *audioHost) PickLocalFolder() {
 	go func() {
@@ -639,6 +688,13 @@ func (h *audioHost) Close() {
 		h.scanCancel = nil
 	}
 	h.scanMu.Unlock()
+
+	h.deviceMu.Lock()
+	if h.deviceCancel != nil {
+		h.deviceCancel()
+		h.deviceCancel = nil
+	}
+	h.deviceMu.Unlock()
 
 	h.cancelPrewarm()
 

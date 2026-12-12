@@ -15,7 +15,7 @@ const (
 	// PortableFlagFile switches storage paths to ./data beside the executable when present.
 	PortableFlagFile = "portable.flag"
 	// SettingsSchemaVersion is the current persisted AppSettings schema version.
-	SettingsSchemaVersion = 1
+	SettingsSchemaVersion = 2
 	// ThemeSchemaVersion is the current theme token document schema version.
 	ThemeSchemaVersion = 1
 	// DefaultThemeID is the out-of-the-box Japanese warm-paper light theme preset.

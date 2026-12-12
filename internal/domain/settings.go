@@ -36,31 +36,34 @@ func (a CloseAction) Valid() bool {
 
 // AppSettings holds versioned user preferences persisted outside secret storage.
 type AppSettings struct {
-	SchemaVersion          int                 `json:"schema_version"`
-	ThemeID                string              `json:"theme_id"`
-	ThemeMode              ThemeMode           `json:"theme_mode"`
-	CloseAction            CloseAction         `json:"close_action"`
-	CacheDir               string              `json:"cache_dir"`
-	CacheMaxBytes          int64               `json:"cache_max_bytes"`
-	LocalFolders           []string            `json:"local_folders,omitempty"`
-	FluidInMainWindow      bool                `json:"fluid_in_main_window"`
-	ReducedMotion          bool                `json:"reduced_motion"`
-	Wallpaper              WallpaperSettings   `json:"wallpaper"`
-	NowPlayingSkin         string              `json:"now_playing_skin"`
-	DynamicCoverColors     bool                `json:"dynamic_cover_colors"`
-	LyricOverlayVisible    bool                `json:"lyric_overlay_visible"`
-	LyricOverlayLocked     bool                `json:"lyric_overlay_locked"`
-	LyricOverlaySingleLine bool                `json:"lyric_overlay_single_line"`
-	LyricOverlayFontSize   int                 `json:"lyric_overlay_font_size"`
-	CrossfadeEnabled       bool                `json:"crossfade_enabled"`
-	CrossfadeSec           float64             `json:"crossfade_sec"`
-	PlaybackSpeed          float64             `json:"playback_speed"`
-	PreservesPitch         bool                `json:"preserves_pitch"`
-	EnabledPlugins         map[string]bool     `json:"enabled_plugins,omitempty"`
-	PluginGainDB           map[string]float64  `json:"plugin_gain_db,omitempty"`
-	LyricsSourcePriority   []string            `json:"lyrics_source_priority,omitempty"`
-	LocalNetworkGrants     map[string][]string `json:"local_network_grants,omitempty"`
-	ProcessGrants          map[string][]string `json:"process_grants,omitempty"`
+	SchemaVersion          int               `json:"schema_version"`
+	ThemeID                string            `json:"theme_id"`
+	ThemeMode              ThemeMode         `json:"theme_mode"`
+	CloseAction            CloseAction       `json:"close_action"`
+	CacheDir               string            `json:"cache_dir"`
+	CacheMaxBytes          int64             `json:"cache_max_bytes"`
+	LocalFolders           []string          `json:"local_folders,omitempty"`
+	FluidInMainWindow      bool              `json:"fluid_in_main_window"`
+	ReducedMotion          bool              `json:"reduced_motion"`
+	Wallpaper              WallpaperSettings `json:"wallpaper"`
+	NowPlayingSkin         string            `json:"now_playing_skin"`
+	DynamicCoverColors     bool              `json:"dynamic_cover_colors"`
+	LyricOverlayVisible    bool              `json:"lyric_overlay_visible"`
+	LyricOverlayLocked     bool              `json:"lyric_overlay_locked"`
+	LyricOverlaySingleLine bool              `json:"lyric_overlay_single_line"`
+	LyricOverlayFontSize   int               `json:"lyric_overlay_font_size"`
+	CrossfadeEnabled       bool              `json:"crossfade_enabled"`
+	CrossfadeSec           float64           `json:"crossfade_sec"`
+	PlaybackSpeed          float64           `json:"playback_speed"`
+	PreservesPitch         bool              `json:"preserves_pitch"`
+	// AutoPauseOnDeviceLost pauses playback when the active output device disappears,
+	// as when Bluetooth headphones disconnect or wired headphones are unplugged.
+	AutoPauseOnDeviceLost bool                `json:"auto_pause_on_device_lost"`
+	EnabledPlugins        map[string]bool     `json:"enabled_plugins,omitempty"`
+	PluginGainDB          map[string]float64  `json:"plugin_gain_db,omitempty"`
+	LyricsSourcePriority  []string            `json:"lyrics_source_priority,omitempty"`
+	LocalNetworkGrants    map[string][]string `json:"local_network_grants,omitempty"`
+	ProcessGrants         map[string][]string `json:"process_grants,omitempty"`
 }
 
 // DefaultSettings returns safe baseline settings matching the agreed product defaults.
@@ -84,6 +87,7 @@ func DefaultSettings() AppSettings {
 		CrossfadeSec:           2.5,
 		PlaybackSpeed:          1.0,
 		PreservesPitch:         true,
+		AutoPauseOnDeviceLost:  true,
 		EnabledPlugins:         map[string]bool{},
 		PluginGainDB:           map[string]float64{},
 		LyricsSourcePriority:   nil,
@@ -127,6 +131,7 @@ func (s AppSettings) Normalize() (AppSettings, []string) {
 	def := DefaultSettings()
 	out := s.Clone()
 	var warnings []string
+	legacySchema := out.SchemaVersion < SettingsSchemaVersion
 
 	if out.SchemaVersion <= 0 {
 		out.SchemaVersion = def.SchemaVersion
@@ -134,6 +139,13 @@ func (s AppSettings) Normalize() (AppSettings, []string) {
 	} else if out.SchemaVersion > SettingsSchemaVersion {
 		out.SchemaVersion = def.SchemaVersion
 		warnings = append(warnings, "检测到更高版本配置，未识别字段已忽略并按当前版本读取")
+	}
+	if legacySchema {
+		// Schema 2 added AutoPauseOnDeviceLost. Settings written before it have
+		// no value to honor, so migration enables the new default rather than
+		// silently turning the safety behavior off.
+		out.AutoPauseOnDeviceLost = def.AutoPauseOnDeviceLost
+		out.SchemaVersion = SettingsSchemaVersion
 	}
 	if strings.TrimSpace(out.ThemeID) == "" {
 		out.ThemeID = def.ThemeID

@@ -1,9 +1,15 @@
 {
   "name": "MusicForEV",
   "identifier": "com.musicforev.app",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "out": "build",
   "urlSchemes": ["musicforev", "mygo-music"],
+  "updates": {
+    "publicKey": "1jPz1CU/XbI1N31HoOW/2/o8YGWoaW6cIOnH/Dgzkbo=",
+    "github": "QWQ123321123/MusicForEV",
+    "changelog": "CHANGELOG.md",
+    "deltas": 0
+  },
   "macos": { "icon": "icon/MusicForEV.icns" },
   "ios": { "minimumSystemVersion": "17.0" },
   "android": { "minSdk": 26 }

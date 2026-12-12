@@ -158,6 +158,15 @@ func newTestShellWithMedia(initial domain.Snapshot, media WallpaperMediaProvider
 			case domain.ActionSetCrossfadeEnabled:
 				state.Settings.CrossfadeEnabled = action.BoolValue
 				state.Playback.CrossfadeEnabled = action.BoolValue
+			case domain.ActionSetAutoPauseOnDeviceLost:
+				state.Settings.AutoPauseOnDeviceLost = action.BoolValue
+			case domain.ActionCheckUpdate:
+				state.Update.Checked = true
+				state.Update.Checking = true
+			case domain.ActionInstallUpdate:
+				state.Update.Downloading = true
+			case domain.ActionRelaunchUpdate:
+				state.Update.Installed = true
 			case domain.ActionSetTrackGainDB:
 				state.Playback.TrackGainDB = action.FloatValue
 			case domain.ActionTogglePlayPause:

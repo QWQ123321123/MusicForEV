@@ -34,6 +34,26 @@ func TestTrackKeyRejectsMalformed(t *testing.T) {
 	}
 }
 
+func TestSettingsNormalizeMigratesAutoPauseDefault(t *testing.T) {
+	legacy := DefaultSettings()
+	legacy.SchemaVersion = 1
+	legacy.AutoPauseOnDeviceLost = false
+	got, _ := legacy.Normalize()
+	if !got.AutoPauseOnDeviceLost {
+		t.Fatal("schema 1 settings should migrate to auto pause enabled")
+	}
+	if got.SchemaVersion != SettingsSchemaVersion {
+		t.Fatalf("schema version = %d", got.SchemaVersion)
+	}
+
+	current := DefaultSettings()
+	current.AutoPauseOnDeviceLost = false
+	got, _ = current.Normalize()
+	if got.AutoPauseOnDeviceLost {
+		t.Fatal("an explicit opt-out in the current schema must survive normalization")
+	}
+}
+
 func TestSettingsNormalizeFallsBackSafely(t *testing.T) {
 	in := AppSettings{
 		SchemaVersion: 0,

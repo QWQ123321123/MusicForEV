@@ -66,6 +66,7 @@ func main() {
 		libHost     *libraryHost
 		thmHost     *themeHost
 		ovHost      *overlayHost
+		updHost     *updateHost
 		tray        *mygo.Tray
 		offThemeSub func()
 		offOpenURL  func()
@@ -92,6 +93,9 @@ func main() {
 			offOpenURL()
 		}
 		mygo.GlobalShortcut.UnregisterAll()
+		if updHost != nil {
+			updHost.Close()
+		}
 		if ovHost != nil {
 			ovHost.Close()
 		}
@@ -235,6 +239,7 @@ func main() {
 		libHost = newLibraryHost(win, st, ctrl, audHost)
 		thmHost = newThemeHost(win, ctrl, paths)
 		ovHost = newOverlayHost(win, ctrl, mediaProvider, &quitting)
+		updHost = newUpdateHost(win, ctrl)
 		thmHost.onThemesReloaded = func() {
 			ovHost.Invalidate()
 		}
@@ -318,10 +323,20 @@ func main() {
 			OnOpenThemesDir: func() {
 				thmHost.OpenDir()
 			},
+			OnCheckUpdate: func() {
+				updHost.Check()
+			},
+			OnInstallUpdate: func() {
+				updHost.Install()
+			},
+			OnRelaunchUpdate: func() {
+				updHost.Relaunch()
+			},
 		})
 		wpHost.Sync()
 		thmHost.Start()
 		audHost.RestoreInitialState(libraryTracks, sessionTracks, session)
+		audHost.StartDeviceWatch()
 		plgHost.Start()
 		mktHost.Start()
 		libHost.Start()
@@ -442,6 +457,16 @@ func main() {
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					win.Update(func() {
 						ctrl.Dispatch(domain.Action{Kind: domain.ActionSetThemeMode, ThemeMode: domain.ThemeModeSystem})
+					})
+				},
+			},
+			mygo.Separator(),
+			{
+				Label: "检查更新…",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					win.Update(func() {
+						showWindow()
+						ctrl.Dispatch(domain.Action{Kind: domain.ActionCheckUpdate})
 					})
 				},
 			},

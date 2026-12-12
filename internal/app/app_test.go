@@ -143,6 +143,60 @@ func TestControllerWallpaperBindingsAndCleanup(t *testing.T) {
 	ctrl.Close()
 }
 
+func TestControllerUpdateFlowGuards(t *testing.T) {
+	repo := &stubRepo{}
+	var checks, installs, relaunches int
+	ctrl := New(Options{
+		Settings: domain.DefaultSettings(),
+		Repo:     repo,
+	})
+	ctrl.SetHooks(Hooks{
+		OnCheckUpdate:    func() { checks++ },
+		OnInstallUpdate:  func() { installs++ },
+		OnRelaunchUpdate: func() { relaunches++ },
+	})
+	ctrl.SetUpdateState(domain.UpdateState{CurrentVersion: "0.1.0"})
+
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionSetAutoPauseOnDeviceLost, BoolValue: false})
+	if ctrl.Snapshot().Settings.AutoPauseOnDeviceLost {
+		t.Fatal("expected auto pause disabled after dispatch")
+	}
+
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionCheckUpdate})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionCheckUpdate})
+	if checks != 1 {
+		t.Fatalf("expected one check while another is in flight, got %d", checks)
+	}
+	if upd := ctrl.Snapshot().Update; !upd.Checking || upd.Checked || upd.CurrentVersion != "0.1.0" {
+		t.Fatalf("unexpected checking state: %+v", upd)
+	}
+
+	ctrl.SetUpdateState(domain.UpdateState{
+		CurrentVersion: "0.1.0",
+		Checked:        true,
+		Available:      &domain.UpdateInfo{Version: "0.2.0"},
+	})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionInstallUpdate})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionInstallUpdate})
+	if installs != 1 {
+		t.Fatalf("expected one install while downloading, got %d", installs)
+	}
+	if !ctrl.Snapshot().Update.Downloading {
+		t.Fatal("expected downloading state after install dispatch")
+	}
+
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionRelaunchUpdate})
+	if relaunches != 0 {
+		t.Fatal("relaunch must wait until the update is staged")
+	}
+	ctrl.SetUpdateState(domain.UpdateState{CurrentVersion: "0.1.0", Installed: true})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionRelaunchUpdate})
+	if relaunches != 1 {
+		t.Fatalf("expected relaunch dispatch once installed, got %d", relaunches)
+	}
+	ctrl.Close()
+}
+
 func TestControllerPlaybackLibraryAndCacheActions(t *testing.T) {
 	repo := &stubRepo{}
 	var (

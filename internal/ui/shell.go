@@ -1124,6 +1124,8 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 
 		s.renderPlaybackSettingsCard(c, tok, pal, mp, snap)
 
+		s.renderUpdateSettingsCard(c, tok, pal, mp, snap)
+
 		s.renderSettingsCard(c, tok, pal, mp, "settings-window", "窗口与托盘", func() {
 			s.renderSettingRow(c, tok, pal, "row-close-action", "关闭主窗口时", "选择隐藏到系统托盘继续播放，或直接结束程序。", func() {
 				mygoui.Row(c.Key("close-action-group")).Gap(6).Children(func() {

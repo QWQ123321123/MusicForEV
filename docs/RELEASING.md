@@ -1,0 +1,80 @@
+# MusicForEV 发布与自动更新
+
+本文说明如何构建带签名的 Windows 安装包、发布 GitHub Release，以及应用内更新如何在中国大陆网络下回退镜像站。
+
+## 1. 签名密钥（只生成一次）
+
+应用只接受由 `updates.publicKey` 对应私钥签名的更新包，公钥已写入 `mygo.json`。
+
+```bash
+go tool mygo keygen -o <仓库之外的目录>
+```
+
+- `mygo-update.pub` 的内容就是 `mygo.json` 中的 `updates.publicKey`。
+- `mygo-update.key` 是私钥，**禁止提交到仓库、Release 或任何公开位置**。请备份到密码管理器；丢失后已安装的客户端将无法再接收自动更新（只能手动下载安装包）。
+- 构建时通过环境变量 `MYGO_UPDATER_PRIVATE_KEY` 传入私钥内容，`mygo.json` 不保存私钥路径。
+
+## 2. 发布新版本
+
+1. 修改 `mygo.json` 的 `version`（例如 `0.2.1`），并在 `CHANGELOG.md` 增加 `## 0.2.1` 小节；该小节会作为 GitHub Release 说明和应用内更新说明。
+2. 运行验证：
+
+   ```bash
+   go tool mygo vet .
+   CGO_ENABLED=0 go test ./...
+   ```
+
+3. 构建并签名（私钥只经环境变量传入）：
+
+   ```bash
+   MYGO_UPDATER_PRIVATE_KEY="$(cat <密钥目录>/mygo-update.key)" \
+     go tool mygo build -platform windows/amd64 -o build
+   ```
+
+4. 在 `build/windows-amd64/` 中确认产物：
+   - `MusicForEV.exe`
+   - `musicforev-setup-<version>-amd64.exe`
+   - `musicforev-<version>-windows-amd64.tar.gz`（签名更新包）
+   - `update-windows-amd64.json`（签名清单，`mygo.Updater` 读取）
+5. 提交版本号与 CHANGELOG，打标签并推送：
+
+   ```bash
+   git add mygo.json CHANGELOG.md
+   git commit -m "chore(release): v0.2.1"
+   git tag v0.2.1
+   git push origin main --tags
+   ```
+
+6. 创建 GitHub Release（标签 `v0.2.1`，**不要保持 draft**），上传上述安装包、`*.tar.gz` 与 `update-windows-amd64.json`。可使用 GitHub CLI：
+
+   ```bash
+   gh release create v0.2.1 build/windows-amd64/musicforev-setup-*.exe \
+     build/windows-amd64/*-windows-amd64.tar.gz \
+     build/windows-amd64/update-windows-amd64.json \
+     --title "MusicForEV 0.2.1" --notes-file <(sed -n '/^## 0.2.1/,/^## /p' CHANGELOG.md)
+   ```
+
+   或通过 REST API 以 draft 创建、上传资产后再 `PATCH {"draft": false}` 发布。发布后 `releases/latest` 才会指向该版本。
+7. 验证清单可公开访问：
+
+   ```bash
+   curl -fsSL https://github.com/QWQ123321123/MusicForEV/releases/latest/download/update-windows-amd64.json
+   ```
+
+## 3. 应用内更新与镜像回退
+
+`internal/updater.Source` 实现 MyGo 的 `UpdateSource`：
+
+- 先请求 `https://github.com/QWQ123321123/MusicForEV/releases/latest/download/update-<target>.json`。
+- 直连失败后依次尝试 `https://ghfast.top`、`https://gh-proxy.com`、`https://ghproxy.net`，把原始 GitHub URL 作为路径转发。
+- 一旦直连失败，本次会话后续资产优先走镜像，避免重复等待超时。
+- 镜像只负责传输字节，安装前的 Ed25519 签名校验仍由 `mygo.Updater` 完成，镜像无法伪造可安装的更新。
+- 清单限制 1 MiB，请求带 UA `MusicForEV-updater`，重定向仅允许 HTTPS。
+
+镜像站为公共第三方服务，可能变更或失效；若需要企业内网分发，可在 `updater.Options.Mirrors` 中替换为自建代理（仍需保持 HTTPS 与 GitHub Release 路径结构）。
+
+## 4. 注意事项
+
+- `updates.deltas` 当前为 `0`：只发布完整更新包，构建时不会访问 GitHub 查询旧版本。启用增量更新时需保证之前版本的 Release 资产仍可访问。
+- 应用安装在用户可写目录（Windows 的安装目录、Linux 的 `~/.local`）才能原地更新；只读目录或包管理器安装会提示手动更新。
+- 开发构建（`go run` / `mygo dev`）不检查更新，设置页会显示“开发版”。
