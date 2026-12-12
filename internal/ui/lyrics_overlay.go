@@ -14,6 +14,7 @@ type LyricsOverlayView struct {
 	snapshot func() domain.Snapshot
 	dispatch func(domain.Action)
 	resolver ThemeResolver
+	playhead smoothPlayhead
 }
 
 // NewLyricsOverlayView constructs a pure immediate-mode view for the floating desktop lyrics window.
@@ -34,6 +35,7 @@ func (v *LyricsOverlayView) View(c *mygoui.Context) {
 	c.Root().Background(mygoui.Transparent)
 
 	pb := snap.Playback
+	reduced := snap.Settings.ReducedMotion || c.Preferences().ReduceMotion
 	locked := snap.Settings.LyricOverlayLocked
 	singleLine := snap.Settings.LyricOverlaySingleLine
 	fontSize := float32(snap.Settings.LyricOverlayFontSize)
@@ -41,10 +43,14 @@ func (v *LyricsOverlayView) View(c *mygoui.Context) {
 		fontSize = float32(domain.DefaultLyricOverlayFontSize)
 	}
 	subSize := max(fontSize*0.64, 13)
-	effPosMS := effectiveLyricPosMS(pb, snap.LyricOffsetMS)
+	smoothPosMS := v.playhead.Sample(c.Now(), pb, reduced)
+	effPosMS := effectiveLyricPosMSFrom(smoothPosMS, snap.LyricOffsetMS)
 
 	doc := snap.CurrentLyrics
 	hasLyrics := doc != nil && len(doc.Lines) > 0
+	if hasLyrics && doc.Format != domain.LyricFormatPlain && pb.Status == domain.PlaybackPlaying && !reduced {
+		c.AnimationFrame()
+	}
 	activeIdx := -1
 	primaryText := ""
 	secondaryText := ""
@@ -124,7 +130,7 @@ func (v *LyricsOverlayView) View(c *mygoui.Context) {
 		}
 		stage.Children(func() {
 			if hasLyrics && activeIdx >= 0 && doc.Format != domain.LyricFormatPlain {
-				spans := buildActiveLyricSpans(doc, activeIdx, effPosMS, pb.DurationMS, sungColor, unsungColor)
+				spans := buildActiveLyricSpans(doc, activeIdx, effPosMS, pb.DurationMS, sungColor, unsungColor, reduced)
 				mygoui.RichText(c.Key("overlay-line-primary"), spans...).
 					FillWidth().
 					SingleLine().

@@ -160,7 +160,7 @@ func buildVinylDiscImage(size int) *image.NRGBA {
 	R := float64(size) * 0.492
 
 	// Track band dividers (glossy smooth gaps between songs on an LP side).
-	trackGaps := []float64{0.865, 0.745, 0.625, 0.525}
+	trackGaps := []float64{0.875, 0.765, 0.655, 0.565}
 
 	for y := 0; y < size; y++ {
 		dy := float64(y) + 0.5 - cy
@@ -182,22 +182,22 @@ func buildVinylDiscImage(size int) *image.NRGBA {
 				// Rounded outer beaded lip of a 180g audiophile LP.
 				lip := (rn - 0.975) / 0.025
 				v = 24.0 + math.Sin(lip*math.Pi)*16.0
-			case rn > 0.455:
+			case rn > 0.506:
 				// Grooved music zone + run-out dead wax.
 				inGap := false
 				gapGloss := 0.0
 				for _, g := range trackGaps {
 					d := math.Abs(rn - g)
-					if d < 0.011 {
+					if d < 0.010 {
 						inGap = true
-						gapGloss = 1.0 - d/0.011
+						gapGloss = 1.0 - d/0.010
 						break
 					}
 				}
-				if rn < 0.515 {
+				if rn < 0.552 {
 					// Glossy inner run-out / dead-wax area with a single spiral lock groove.
-					v = 14.5 + 3.0*math.Sin(rn*52.0)
-					if math.Abs(rn-0.468) < 0.004 {
+					v = 14.5 + 3.0*math.Sin(rn*58.0)
+					if math.Abs(rn-0.520) < 0.004 {
 						v += 11.0
 					}
 				} else if inGap {
@@ -207,32 +207,32 @@ func buildVinylDiscImage(size int) *image.NRGBA {
 					// High-density micro-grooves modulated by subtle musical dynamics per band.
 					fine1 := math.Sin(dist * 2.85)
 					fine2 := math.Sin(dist*5.4 + 1.1)
-					bandMod := 0.65 + 0.35*math.Sin(rn*44.0+0.7)
+					bandMod := 0.65 + 0.35*math.Sin(rn*46.0+0.7)
 					groove := (fine1*0.62 + fine2*0.38) * bandMod
 					// Subtle rotating angular modulation so physical spin is unmistakably visible on grooves.
-					spinGrain := math.Sin(angle*3.0+rn*18.0)*1.3 + math.Cos(angle*7.0-rn*9.0)*0.8
-					v = 20.5 + groove*5.8 + spinGrain
+					spinGrain := math.Sin(angle*3.0+rn*18.0)*1.9 + math.Cos(angle*7.0-rn*9.0)*1.1
+					v = 21.0 + groove*6.4 + spinGrain
 				}
 				// Subtle lead-in outer chamfer highlight.
 				if rn > 0.955 && rn <= 0.975 {
 					v += 5.5
 				}
-			case rn > 0.422:
-				// Raised glossy collar right around the paper center label.
-				collar := (rn - 0.422) / 0.033
-				v = 16.0 + math.Sin(collar*math.Pi)*14.0
+			case rn > 0.476:
+				// Raised glossy lacquer collar tightly framing the circular album art.
+				collar := (rn - 0.476) / 0.030
+				v = 16.0 + math.Sin(collar*math.Pi)*15.0
 			default:
-				// Warm matte-cream paper record label base (visible when cover is absent or around cover edge).
+				// Warm matte-cream paper record label base (visible when cover is absent).
 				v = 232.0
 				// Classic vinyl pressing ring indentation on the paper label.
-				if math.Abs(rn-0.295) < 0.010 {
-					v -= 18.0 * (1.0 - math.Abs(rn-0.295)/0.010)
+				if math.Abs(rn-0.320) < 0.010 {
+					v -= 18.0 * (1.0 - math.Abs(rn-0.320)/0.010)
 				}
 				// Subtle concentric editorial rule + orientation marker so coverless records visibly rotate.
-				if math.Abs(rn-0.385) < 0.005 {
+				if math.Abs(rn-0.432) < 0.005 {
 					v -= 28.0
 				}
-				if rn > 0.18 && rn < 0.23 && math.Abs(angle+math.Pi/2) < 0.08 {
+				if rn > 0.20 && rn < 0.25 && math.Abs(angle+math.Pi/2) < 0.08 {
 					v -= 48.0
 				}
 				img.SetNRGBA(x, y, color.NRGBA{
@@ -282,7 +282,7 @@ func buildVinylSheenImage(size int, dark bool) *image.NRGBA {
 			var rCol, gCol, bCol, aCol float64
 
 			// 1. Anisotropic groove butterfly specular sheen (music groove ring only).
-			if rn > 0.43 && rn < 0.975 {
+			if rn > 0.485 && rn < 0.975 {
 				// Conical light falls off smoothly around both opposing lobes.
 				delta := math.Cos(angle - lightAxis)
 				absD := math.Abs(delta)
@@ -290,15 +290,15 @@ func buildVinylSheenImage(size int, dark bool) *image.NRGBA {
 				broad := math.Pow(absD, 5.5)
 				core := math.Pow(absD, 18.0)
 				// Slightly stronger on the top-left key-light side than the bottom-right fill side.
-				sideBoost := 0.72
+				sideBoost := 0.74
 				if delta > 0 {
-					sideBoost = 1.08
+					sideBoost = 1.12
 				}
 				// Soft radial fade near outer rim and label collar.
-				radialMask := smoothstep(0.43, 0.50, rn) * (1.0 - smoothstep(0.92, 0.975, rn))
+				radialMask := smoothstep(0.485, 0.550, rn) * (1.0 - smoothstep(0.92, 0.975, rn))
 				// Fine groove modulation inside the highlight makes individual grooves sparkle!
 				grooveSparkle := 0.78 + 0.22*math.Sin(dist*2.85)
-				intensity := (broad*0.24 + core*0.22) * sideBoost * radialMask * grooveSparkle
+				intensity := (broad*0.24 + core*0.23) * sideBoost * radialMask * grooveSparkle
 				if dark {
 					intensity *= 0.88
 				}
@@ -316,20 +316,24 @@ func buildVinylSheenImage(size int, dark bool) *image.NRGBA {
 				rCol, gCol, bCol, aCol = blendOver(rCol, gCol, bCol, aCol, 255, 252, 248, a)
 			}
 
-			// 3. Subtle circular pressing-ring highlight + inner shadow over the rotating cover artwork.
-			if rn > 0.405 && rn < 0.432 {
-				d := 1.0 - math.Abs(rn-0.418)/0.014
-				light := 0.5 + 0.5*math.Cos(angle-lightAxis)
-				rCol, gCol, bCol, aCol = blendOver(rCol, gCol, bCol, aCol, 255*light, 250*light, 245*light, d*0.20)
-			}
-			if rn > 0.275 && rn < 0.305 {
-				// Authentic 33-1/3 pressing indentation ring subtly visible across the cover label.
-				ring := 1.0 - math.Abs(rn-0.290)/0.015
+			// 3. Subtle recessed border chamfer + soft pressing-ring emboss over the rotating cover artwork.
+			if rn > 0.465 && rn < 0.494 {
+				d := 1.0 - math.Abs(rn-0.479)/0.015
 				light := math.Cos(angle - lightAxis)
 				if light > 0 {
-					rCol, gCol, bCol, aCol = blendOver(rCol, gCol, bCol, aCol, 255, 252, 248, ring*light*0.16)
+					rCol, gCol, bCol, aCol = blendOver(rCol, gCol, bCol, aCol, 255, 250, 244, d*light*0.24)
 				} else {
-					rCol, gCol, bCol, aCol = blendOver(rCol, gCol, bCol, aCol, 0, 0, 0, ring*(-light)*0.22)
+					rCol, gCol, bCol, aCol = blendOver(rCol, gCol, bCol, aCol, 0, 0, 0, d*(-light)*0.26)
+				}
+			}
+			if rn > 0.305 && rn < 0.335 {
+				// Authentic 33-1/3 pressing indentation ring delicately visible across the cover label.
+				ring := 1.0 - math.Abs(rn-0.320)/0.015
+				light := math.Cos(angle - lightAxis)
+				if light > 0 {
+					rCol, gCol, bCol, aCol = blendOver(rCol, gCol, bCol, aCol, 255, 252, 248, ring*light*0.11)
+				} else {
+					rCol, gCol, bCol, aCol = blendOver(rCol, gCol, bCol, aCol, 0, 0, 0, ring*(-light)*0.15)
 				}
 			}
 

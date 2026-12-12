@@ -220,8 +220,10 @@ type Shell struct {
 	npPlaylistPickerOpen      bool
 	npNewPlaylistName         string
 	vinylAngleDeg             float64
+	vinylVelDeg               float64
 	vinylLastFrame            time.Time
 	vinylTrackKey             domain.TrackKey
+	playhead                  smoothPlayhead
 	lyricScrollTrack          domain.TrackKey
 	lyricScrollLine           int
 	npWasOpen                 bool

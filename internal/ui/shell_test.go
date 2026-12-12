@@ -1944,3 +1944,250 @@ func TestShellNowPlayingCollectAndPlaylistPicker(t *testing.T) {
 		t.Fatalf("expected collected badge after collecting track: %q", tt.Texts())
 	}
 }
+
+func TestShellVinylPlatterRendersDiscAndCoverAboveMat(t *testing.T) {
+	coverBmp := solidBitmap(color.RGBA{R: 230, G: 68, B: 56, A: 255})
+	media := stubWallpaperMedia{
+		bitmaps: map[string]*mygoui.Bitmap{
+			"cover-red": coverBmp,
+		},
+	}
+	tr := domain.Track{
+		Key:        "local:vinyl-cover",
+		SourceID:   "local",
+		ItemID:     "vinyl-cover",
+		Title:      "WHITE ALBUM",
+		Artist:     "平野綾",
+		CoverRef:   "cover-red",
+		DurationMS: 279_000,
+		Available:  true,
+	}
+	state, shell, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:        domain.NavHome,
+		Settings:       domain.DefaultSettings(),
+		NowPlayingOpen: true,
+		Playback: domain.PlaybackSnapshot{
+			Status:     domain.PlaybackPlaying,
+			Current:    &tr,
+			Queue:      []domain.Track{tr},
+			QueueIndex: 0,
+			PositionMS: 60_000,
+			DurationMS: tr.DurationMS,
+			Speed:      1.0,
+			Volume:     0.8,
+		},
+	}, media, nil)
+	tt.SetSize(1160, 760)
+	tt.Frame()
+
+	// Locate vinyl center in the left column (stage is centered horizontally inside 388px left col + 48px left pad).
+	// Sample pixels across the cover label ring (radius 30..50px from center, avoiding the 13px spindle pin).
+	img := tt.Image()
+	var redCoverPixels int
+	for y := 80; y < 500; y += 2 {
+		for x := 60; x < 420; x += 2 {
+			px := img.RGBAAt(x, y)
+			if px.R > 180 && px.G < 110 && px.B < 100 {
+				redCoverPixels++
+			}
+		}
+	}
+	if redCoverPixels < 150 {
+		t.Fatalf("expected rotating circular album cover to render visibly above turntable platter mat, found only %d crimson cover pixels", redCoverPixels)
+	}
+
+	// Verify smooth motor inertia: velocity ramps up across frames and angle advances smoothly.
+	tt.Advance(50 * time.Millisecond)
+	vel1 := shell.vinylVelDeg
+	tt.Advance(50 * time.Millisecond)
+	vel2 := shell.vinylVelDeg
+	anglePlaying := shell.vinylAngleDeg
+	if vel1 <= 0 || vel2 <= vel1 || anglePlaying <= 0 {
+		t.Fatalf("expected direct-drive vinyl spin-up inertia, got vel1=%v vel2=%v angle=%v", vel1, vel2, anglePlaying)
+	}
+
+	// Pausing must coast down smoothly and eventually stop requesting animation frames.
+	state.Playback.Status = domain.PlaybackPaused
+	tt.Advance(50 * time.Millisecond)
+	if shell.vinylVelDeg >= vel2 {
+		t.Fatalf("expected vinyl angular velocity to decelerate on pause: before=%v after=%v", vel2, shell.vinylVelDeg)
+	}
+	settleTransitions(tt)
+	if shell.vinylVelDeg != 0 {
+		t.Fatalf("expected vinyl velocity to settle to 0 after pause coast-down, got %v", shell.vinylVelDeg)
+	}
+	if tt.FramePending() {
+		t.Fatal("expected paused vinyl platter to stop scheduling animation frames once settled")
+	}
+
+	// Without cover art, warm cream paper record label must render above the dark rubber platter mat.
+	trNoCover := tr
+	trNoCover.Key = "local:vinyl-nocover"
+	trNoCover.CoverRef = ""
+	state.Playback.Current = &trNoCover
+	tt.Frame()
+	img2 := tt.Image()
+	var creamLabelPixels int
+	// Look specifically inside the center circle area of the disc (avoiding the warm background outside the disc).
+	// Find the dark vinyl disc bounding box first, then sample near its center.
+	minX, maxX, minY, maxY := 9999, 0, 9999, 0
+	for y := 60; y < 520; y += 2 {
+		for x := 40; x < 440; x += 2 {
+			px := img2.RGBAAt(x, y)
+			if px.R < 45 && px.G < 45 && px.B < 45 {
+				if x < minX {
+					minX = x
+				}
+				if x > maxX {
+					maxX = x
+				}
+				if y < minY {
+					minY = y
+				}
+				if y > maxY {
+					maxY = y
+				}
+			}
+		}
+	}
+	if maxX <= minX || maxY <= minY {
+		t.Fatalf("failed to locate dark vinyl disc bounds in rendered frame")
+	}
+	cx, cy := (minX+maxX)/2, (minY+maxY)/2
+	for dy := -45; dy <= 45; dy += 3 {
+		for dx := -45; dx <= 45; dx += 3 {
+			if dx*dx+dy*dy < 20*20 || dx*dx+dy*dy > 45*45 {
+				continue
+			}
+			px := img2.RGBAAt(cx+dx, cy+dy)
+			if px.R > 190 && px.G > 185 && px.B > 175 {
+				creamLabelPixels++
+			}
+		}
+	}
+	if creamLabelPixels < 40 {
+		t.Fatalf("expected warm cream record label visible above platter mat when cover is absent (center=%d,%d), got %d cream pixels", cx, cy, creamLabelPixels)
+	}
+}
+
+func TestSmoothPlayheadMonotonicInterpolation(t *testing.T) {
+	tr := domain.Track{Key: "test:1", Title: "Song", DurationMS: 200_000}
+	pb := domain.PlaybackSnapshot{
+		Status:     domain.PlaybackPlaying,
+		Current:    &tr,
+		PositionMS: 10_000,
+		DurationMS: 200_000,
+		Speed:      1.0,
+	}
+	var ph smoothPlayhead
+	t0 := time.Unix(1_700_000_000, 0)
+
+	// Initial anchor matches backend position.
+	if got := ph.Sample(t0, pb, false); got != 10_000 {
+		t.Fatalf("initial sample = %d, want 10000", got)
+	}
+	// Advance at 60fps (~16ms steps) before next backend tick arrives; must advance smoothly and monotonically.
+	prev := int64(10_000)
+	for step := 1; step <= 5; step++ {
+		got := ph.Sample(t0.Add(time.Duration(step*16)*time.Millisecond), pb, false)
+		if got <= prev {
+			t.Fatalf("step %d: expected monotonic advance, prev=%d got=%d", step, prev, got)
+		}
+		prev = got
+	}
+	// Backend tick arrives slightly behind local interpolation (e.g. 10_060 while display is ~10_080): must NOT snap backwards.
+	pb.PositionMS = 10_060
+	afterJitter := ph.Sample(t0.Add(96*time.Millisecond), pb, false)
+	if afterJitter < prev {
+		t.Fatalf("minor tick lag caused backward snap: prev=%d after=%d", prev, afterJitter)
+	}
+	// If backend stalls for 2 seconds, extrapolation must clamp cleanly near +320ms past last reported anchor.
+	stalled := ph.Sample(t0.Add(2100*time.Millisecond), pb, false)
+	if stalled > pb.PositionMS+380 {
+		t.Fatalf("stalled extrapolation ran away: reported=%d got=%d", pb.PositionMS, stalled)
+	}
+	// Explicit seek backward snaps immediately.
+	pb.PositionMS = 4_000
+	if got := ph.Sample(t0.Add(2116*time.Millisecond), pb, false); got != 4_000 {
+		t.Fatalf("backward seek should snap immediately: got=%d want=4000", got)
+	}
+	// Pause snaps immediately and freezes.
+	pb.Status = domain.PlaybackPaused
+	pb.PositionMS = 4_250
+	if got := ph.Sample(t0.Add(2200*time.Millisecond), pb, false); got != 4_250 {
+		t.Fatalf("paused sample = %d, want 4250", got)
+	}
+}
+
+func TestBuildActiveLyricSpansSmoothTransition(t *testing.T) {
+	bright := mygoui.RGBA(30, 28, 26, 1.0)
+	dim := mygoui.RGBA(30, 28, 26, 0.40)
+
+	// Word-timed YRC-style Japanese line.
+	wordDoc := &domain.LyricDocument{
+		Format: domain.LyricFormatWords,
+		Lines: []domain.LyricLine{
+			{
+				StartMS: 10_000,
+				EndMS:   12_000,
+				Text:    "強がり言う",
+				Words: []domain.LyricWord{
+					{StartMS: 10_000, EndMS: 10_400, Text: "強"},
+					{StartMS: 10_400, EndMS: 10_800, Text: "が"},
+					{StartMS: 10_800, EndMS: 11_200, Text: "り"},
+					{StartMS: 11_200, EndMS: 12_000, Text: "言う"},
+				},
+			},
+		},
+	}
+
+	sStart := buildActiveLyricSpans(wordDoc, 0, 10_000, 180_000, bright, dim, false)
+	sMid := buildActiveLyricSpans(wordDoc, 0, 10_200, 180_000, bright, dim, false)
+	sWord4Mid := buildActiveLyricSpans(wordDoc, 0, 11_600, 180_000, bright, dim, false)
+	sEnd := buildActiveLyricSpans(wordDoc, 0, 12_100, 180_000, bright, dim, false)
+
+	// Stable per-rune span count across frames ensures mygo spanCache never re-shapes DirectWrite layout.
+	if len(sStart) != 5 || len(sMid) != 5 || len(sWord4Mid) != 5 || len(sEnd) != 5 {
+		t.Fatalf("expected fixed 5 per-rune spans across all frames, got %d/%d/%d/%d", len(sStart), len(sMid), len(sWord4Mid), len(sEnd))
+	}
+	// Mid-syllable alpha must be strictly between dim and bright (smooth glide, no hard binary snap).
+	if sMid[0].Color.A <= dim.A || sMid[0].Color.A >= bright.A {
+		t.Fatalf("expected smooth intermediate alpha mid-syllable for rune 0, got A=%d (dim=%d bright=%d)", sMid[0].Color.A, dim.A, bright.A)
+	}
+	// Multi-rune word "言う" at midpoint: first rune brighter than second rune, and both in smooth transition.
+	if sWord4Mid[3].Color.A <= sWord4Mid[4].Color.A {
+		t.Fatalf("expected multi-rune word feathered gradient (rune 3 A=%d > rune 4 A=%d)", sWord4Mid[3].Color.A, sWord4Mid[4].Color.A)
+	}
+	// Completed line reaches full bright alpha.
+	if sEnd[4].Color.A != bright.A {
+		t.Fatalf("expected final rune at line end to reach full bright alpha %d, got %d", bright.A, sEnd[4].Color.A)
+	}
+
+	// Standard line-timed LRC must also emit feathered per-rune transition.
+	lrcDoc := &domain.LyricDocument{
+		Format: domain.LyricFormatLRC,
+		Lines: []domain.LyricLine{
+			{StartMS: 5_000, EndMS: 9_000, Text: "白い雪が街に優しく積もる"},
+		},
+	}
+	lrcSpans := buildActiveLyricSpans(lrcDoc, 0, 7_000, 180_000, bright, dim, false)
+	if len(lrcSpans) != len([]rune(lrcDoc.Lines[0].Text)) {
+		t.Fatalf("expected fixed per-rune LRC spans, got %d", len(lrcSpans))
+	}
+	hasIntermediate := false
+	for _, sp := range lrcSpans {
+		if sp.Color.A > dim.A && sp.Color.A < bright.A {
+			hasIntermediate = true
+			break
+		}
+	}
+	if !hasIntermediate {
+		t.Fatalf("expected feathered intermediate rune alpha in standard LRC sweep, spans=%+v", lrcSpans)
+	}
+
+	// Reduced motion returns single non-animated bright span.
+	reducedSpans := buildActiveLyricSpans(wordDoc, 0, 10_200, 180_000, bright, dim, true)
+	if len(reducedSpans) != 1 || reducedSpans[0].Color != bright {
+		t.Fatalf("reduced motion should return single bright span, got %+v", reducedSpans)
+	}
+}

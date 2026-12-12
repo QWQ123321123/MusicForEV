@@ -25,13 +25,15 @@ type NowPlayingSkinRenderer interface {
 }
 
 type nowPlayingStageState struct {
-	hasTrack  bool
-	isPlaying bool
-	trackKey  domain.TrackKey
-	title     string
-	subtitle  string
-	coverImg  mygoui.ImageSource
-	activeTab string
+	hasTrack    bool
+	isPlaying   bool
+	vinylSpin   bool
+	trackKey    domain.TrackKey
+	title       string
+	subtitle    string
+	coverImg    mygoui.ImageSource
+	activeTab   string
+	smoothPosMS int64
 }
 
 var nowPlayingSkins = []NowPlayingSkinRenderer{
@@ -58,28 +60,51 @@ func NowPlayingSkinOptions() []struct{ ID, Label string } {
 	return out
 }
 
-func (s *Shell) advanceVinylRotation(trackKey domain.TrackKey, playing, reduced bool) {
+const targetVinylVelDegPerSec = 22.0
+
+// advanceVinylRotation integrates physical turntable angular velocity & angle using the coherent
+// frame timestamp now, providing smooth direct-drive spin-up on play and damped coast-down on pause.
+// It returns true while another animation frame is required.
+func (s *Shell) advanceVinylRotation(now time.Time, trackKey domain.TrackKey, playing, reduced bool) bool {
 	if trackKey != s.vinylTrackKey {
 		s.vinylTrackKey = trackKey
 		s.vinylAngleDeg = 0
+		s.vinylVelDeg = 0
 		s.vinylLastFrame = time.Time{}
 	}
-	if !playing || reduced {
+	if reduced {
+		s.vinylVelDeg = 0
 		s.vinylLastFrame = time.Time{}
-		return
+		return false
 	}
-	now := time.Now()
-	if !s.vinylLastFrame.IsZero() {
+	if !playing && s.vinylVelDeg <= 0.15 {
+		s.vinylVelDeg = 0
+		s.vinylLastFrame = time.Time{}
+		return false
+	}
+
+	targetVel := 0.0
+	rate := 6.5 // smooth damped platter coast-down on pause (~0.75s to full stop)
+	if playing {
+		targetVel = targetVinylVelDegPerSec
+		rate = 5.5 // responsive direct-drive spin-up on play
+	}
+	if !s.vinylLastFrame.IsZero() && now.After(s.vinylLastFrame) {
 		dt := now.Sub(s.vinylLastFrame).Seconds()
-		if dt > 0 {
-			if dt > 0.08 {
-				dt = 0.08
-			}
-			// Calm ~20s per full revolution (~18 deg/s) keeps cover artwork and grooves smooth and readable.
-			s.vinylAngleDeg = math.Mod(s.vinylAngleDeg+dt*18.0, 360.0)
+		if dt > 0.06 {
+			dt = 0.06
+		}
+		k := 1.0 - math.Exp(-dt*rate)
+		s.vinylVelDeg += (targetVel - s.vinylVelDeg) * k
+		if !playing && s.vinylVelDeg < 0.15 {
+			s.vinylVelDeg = 0
+		}
+		if s.vinylVelDeg > 0 {
+			s.vinylAngleDeg = math.Mod(s.vinylAngleDeg+dt*s.vinylVelDeg, 360.0)
 		}
 	}
 	s.vinylLastFrame = now
+	return playing || s.vinylVelDeg > 0.15
 }
 
 func (s *Shell) activeNowPlayingTab() string {
@@ -92,7 +117,11 @@ func (s *Shell) activeNowPlayingTab() string {
 }
 
 func effectiveLyricPosMS(pb domain.PlaybackSnapshot, offsetMS int64) int64 {
-	pos := pb.PositionMS + offsetMS
+	return effectiveLyricPosMSFrom(pb.PositionMS, offsetMS)
+}
+
+func effectiveLyricPosMSFrom(posMS, offsetMS int64) int64 {
+	pos := posMS + offsetMS
 	if pos < 0 {
 		return 0
 	}
@@ -124,10 +153,15 @@ func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, pal
 		coverImg = s.coverImage(pb.Current.CoverRef)
 	}
 
+	now := c.Now()
+	smoothPosMS := s.playhead.Sample(now, pb, mp.reduced)
+
 	skin := resolveNowPlayingSkin(snap.Settings.NowPlayingSkin)
+	vinylSpin := false
 	if skin.ID() == domain.NowPlayingSkinVinyl {
-		s.advanceVinylRotation(curKey, isPlaying, mp.reduced)
+		vinylSpin = s.advanceVinylRotation(now, curKey, isPlaying, mp.reduced)
 	} else {
+		s.vinylVelDeg = 0
 		s.vinylLastFrame = time.Time{}
 	}
 
@@ -144,13 +178,15 @@ func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, pal
 	}
 	activeTab := s.activeNowPlayingTab()
 	stageState := nowPlayingStageState{
-		hasTrack:  hasTrack,
-		isPlaying: isPlaying,
-		trackKey:  curKey,
-		title:     title,
-		subtitle:  subtitle,
-		coverImg:  coverImg,
-		activeTab: activeTab,
+		hasTrack:    hasTrack,
+		isPlaying:   isPlaying,
+		vinylSpin:   vinylSpin,
+		trackKey:    curKey,
+		title:       title,
+		subtitle:    subtitle,
+		coverImg:    coverImg,
+		activeTab:   activeTab,
+		smoothPosMS: smoothPosMS,
 	}
 
 	mygoui.Box(c.Key("now-playing-overlay")).
@@ -311,7 +347,7 @@ func (vinylSkinRenderer) Render(s *Shell, c *mygoui.Context, tok theme.Tokens, p
 		Gap(48).
 		AlignItems(mygoui.Stretch).
 		Children(func() {
-			s.renderNowPlayingLeftColumn(c, tok, pal, mp, snap, st.hasTrack, st.isPlaying, st.title, st.subtitle, st.coverImg)
+			s.renderNowPlayingLeftColumn(c, tok, pal, mp, snap, st)
 			mygoui.Column(c.Key("np-right-stage")).
 				Grow(1).
 				Shrink(1).
@@ -325,7 +361,7 @@ func (vinylSkinRenderer) Render(s *Shell, c *mygoui.Context, tok theme.Tokens, p
 					case npTabTuning:
 						s.renderNowPlayingTuningPanel(c, tok, pal, mp, snap, st.hasTrack)
 					default:
-						s.renderNowPlayingLyricsPanel(c, tok, pal, mp, snap, st.trackKey, st.hasTrack, false)
+						s.renderNowPlayingLyricsPanel(c, tok, pal, mp, snap, st.trackKey, st.smoothPosMS, st.hasTrack, false)
 					}
 				})
 		})
@@ -384,7 +420,7 @@ func (lyricFocusSkinRenderer) Render(s *Shell, c *mygoui.Context, tok theme.Toke
 					case npTabTuning:
 						s.renderNowPlayingTuningPanel(c, tok, pal, mp, snap, st.hasTrack)
 					default:
-						s.renderNowPlayingLyricsPanel(c, tok, pal, mp, snap, st.trackKey, st.hasTrack, true)
+						s.renderNowPlayingLyricsPanel(c, tok, pal, mp, snap, st.trackKey, st.smoothPosMS, st.hasTrack, true)
 					}
 				})
 
@@ -399,7 +435,9 @@ func (lyricFocusSkinRenderer) Render(s *Shell, c *mygoui.Context, tok theme.Toke
 				Background(toColor(tok.Colors.OverlayCardBg.WithAlpha(0.72))).
 				Border(1, toColor(pal.border)).
 				Children(func() {
-					s.renderProgressBar(c, pal, mp, &s.npProgressHandle, "np-progress", "播放页进度", pb, 14, 3, false, true)
+					smoothPB := pb
+					smoothPB.PositionMS = st.smoothPosMS
+					s.renderProgressBar(c, pal, mp, &s.npProgressHandle, "np-progress", "播放页进度", smoothPB, 14, 3, false, true)
 					mygoui.Row(c.Key("np-lf-dock-row")).FillWidth().Gap(14).AlignItems(mygoui.Center).Children(func() {
 						// Small cover + elapsed time.
 						mygoui.Row(c.Key("np-lf-dock-left")).Grow(1).MinWidth(0).Gap(10).AlignItems(mygoui.Center).Children(func() {
@@ -494,7 +532,7 @@ func (minimalSkinRenderer) Render(s *Shell, c *mygoui.Context, tok theme.Tokens,
 		shadowCol = theme.Color{R: 0, G: 0, B: 0, A: 0.44}
 	}
 
-	activeLine, activeTrans := currentLyricSnippet(snap.CurrentLyrics, effectiveLyricPosMS(pb, snap.LyricOffsetMS))
+	activeLine, activeTrans := currentLyricSnippet(snap.CurrentLyrics, effectiveLyricPosMSFrom(st.smoothPosMS, snap.LyricOffsetMS))
 
 	mygoui.Column(c.Key("np-minimal-stage")).
 		Fill().
@@ -590,7 +628,9 @@ func (minimalSkinRenderer) Render(s *Shell, c *mygoui.Context, tok theme.Tokens,
 			// Hairline progress bar + centered transport controls.
 			mygoui.Column(c.Key("np-minimal-controls")).MaxWidth(420).FillWidth().Gap(12).AlignItems(mygoui.Stretch).Children(func() {
 				mygoui.Column(c.Key("np-minimal-progress")).FillWidth().Gap(4).Children(func() {
-					s.renderProgressBar(c, pal, mp, &s.npProgressHandle, "np-progress", "播放页进度", pb, 14, 3, false, true)
+					smoothPB := pb
+					smoothPB.PositionMS = st.smoothPosMS
+					s.renderProgressBar(c, pal, mp, &s.npProgressHandle, "np-progress", "播放页进度", smoothPB, 14, 3, false, true)
 					mygoui.Row(c.Key("np-minimal-times")).FillWidth().Children(func() {
 						mygoui.Text(c, formatCompactDurationMS(pb.PositionMS)).FontSize(11.5).TextColor(toColor(pal.textMuted)).NoWrap()
 						mygoui.Spacer(c)
@@ -622,16 +662,21 @@ func currentLyricSnippet(doc *domain.LyricDocument, posMS int64) (line, trans st
 // Shared Now Playing sub-components
 // ---------------------------------------------------------------------------
 
-func (s *Shell) renderNowPlayingLeftColumn(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, hasTrack, isPlaying bool, title, subtitle string, coverImg mygoui.ImageSource) {
+func (s *Shell) renderNowPlayingLeftColumn(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, st nowPlayingStageState) {
 	pb := snap.Playback
+	hasTrack := st.hasTrack
+	isPlaying := st.isPlaying
+	title := st.title
+	subtitle := st.subtitle
+	coverImg := st.coverImg
 	um := domain.TrackUserSummary{}
 	if hasTrack {
 		um = snap.TrackMeta[pb.Current.Key]
 	}
 
 	var progress float32
-	if pb.DurationMS > 0 && pb.PositionMS > 0 {
-		progress = float32(min(max(float64(pb.PositionMS)/float64(pb.DurationMS), 0), 1))
+	if pb.DurationMS > 0 && st.smoothPosMS > 0 {
+		progress = float32(min(max(float64(st.smoothPosMS)/float64(pb.DurationMS), 0), 1))
 	}
 
 	mygoui.Column(c.Key("np-left-col")).
@@ -642,7 +687,7 @@ func (s *Shell) renderNowPlayingLeftColumn(c *mygoui.Context, tok theme.Tokens, 
 		AlignItems(mygoui.Center).
 		Gap(18).
 		Children(func() {
-			s.renderSpinningVinylPlatter(c, tok, pal, mp, coverImg, isPlaying, progress)
+			s.renderSpinningVinylPlatter(c, tok, pal, mp, coverImg, isPlaying, st.vinylSpin, progress)
 
 			// Title + artist + collect/playlist/heart actions aligned cleanly beneath the vinyl platter.
 			mygoui.Column(c.Key("np-left-controls")).FillWidth().MaxWidth(360).Gap(12).AlignItems(mygoui.Stretch).Children(func() {
@@ -678,7 +723,9 @@ func (s *Shell) renderNowPlayingLeftColumn(c *mygoui.Context, tok theme.Tokens, 
 
 				// Progress rail + elapsed / remaining readout.
 				mygoui.Column(c.Key("np-progress-wrap")).FillWidth().Gap(4).Children(func() {
-					s.renderProgressBar(c, pal, mp, &s.npProgressHandle, "np-progress", "播放页进度", pb, 16, 3.5, false, true)
+					smoothPB := pb
+					smoothPB.PositionMS = st.smoothPosMS
+					s.renderProgressBar(c, pal, mp, &s.npProgressHandle, "np-progress", "播放页进度", smoothPB, 16, 3.5, false, true)
 					remainingText := formatCompactDurationMS(pb.DurationMS)
 					if pb.DurationMS > 0 && pb.PositionMS > 0 {
 						rem := max(pb.DurationMS-pb.PositionMS, 0)
@@ -816,9 +863,9 @@ func (s *Shell) renderNowPlayingCollectStrip(c *mygoui.Context, tok theme.Tokens
 	})
 }
 
-func (s *Shell) renderSpinningVinylPlatter(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, coverImg mygoui.ImageSource, isPlaying bool, progress float32) {
-	if isPlaying && !mp.reduced {
-		// The angle is model state advanced during View, so request a rebuilding frame.
+func (s *Shell) renderSpinningVinylPlatter(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, coverImg mygoui.ImageSource, isPlaying, keepSpinning bool, progress float32) {
+	if keepSpinning && !mp.reduced {
+		// Vinyl angle and motor inertia velocity advance smoothly in View using c.Now().
 		c.AnimationFrame()
 	}
 	assets := getVinylAssets()
@@ -832,20 +879,22 @@ func (s *Shell) renderSpinningVinylPlatter(c *mygoui.Context, tok theme.Tokens, 
 	}
 
 	const (
-		stageSize   float32 = 344
-		platterSize float32 = 316
-		discSize    float32 = 286
-		labelSize   float32 = 114
+		stageSize   float32 = 352
+		platterSize float32 = 322
+		discSize    float32 = 292
+		labelSize   float32 = 138
 		spindleSize float32 = 26
-		armW        float32 = 112
-		armH        float32 = 224
+		armW        float32 = 114
+		armH        float32 = 228
 	)
 
 	mygoui.Box(c.Key("np-vinyl-stage")).
 		Width(stageSize).
 		Height(stageSize).
-		Center().
 		Children(func() {
+			// All 4 turntable layers use Absolute() positioning so mygo paints them in strict
+			// declaration order (in-flow children would paint beneath Absolute siblings).
+
 			// Layer 1: Stationary machined brushed-aluminum turntable platter with strobe rim & soft contact shadow.
 			mygoui.Box(c.Key("np-vinyl-platter-base")).
 				Absolute().
@@ -859,27 +908,34 @@ func (s *Shell) renderSpinningVinylPlatter(c *mygoui.Context, tok theme.Tokens, 
 				})
 
 			// Layer 2: Rotating high-DPI obsidian PVC vinyl LP record + center circular album artwork.
+			// Rounded clipping is applied directly via Image.Radius on the GPU (no Box.Clip mask),
+			// keeping 60fps rotation 100% GPU-accelerated with zero per-frame CPU clip-mask rasterization.
 			disc := mygoui.Box(c.Key("np-vinyl-preview")).
+				Absolute().
+				Left((stageSize - discSize) / 2).
+				Top((stageSize - discSize) / 2).
 				Width(discSize).
 				Height(discSize).
-				Radius(discSize / 2).
-				Center().
+				IgnoreInput(true).
+				TransformOrigin(0.5, 0.5).
 				Transform(mygoui.Rotation(float32(s.vinylAngleDeg)))
 			disc.Children(func() {
-				mygoui.Image(c, assets.disc).Fill().Fit(mygoui.Contain)
+				mygoui.Image(c.Key("np-vinyl-disc-img"), assets.disc).
+					Absolute().
+					Left(0).
+					Top(0).
+					Width(discSize).
+					Height(discSize).
+					Fit(mygoui.Contain)
 				if coverImg != nil {
-					mygoui.Box(c.Key("np-vinyl-art")).
+					mygoui.Image(c.Key("np-vinyl-art"), coverImg).
 						Absolute().
 						Left((discSize - labelSize) / 2).
 						Top((discSize - labelSize) / 2).
 						Width(labelSize).
 						Height(labelSize).
 						Radius(labelSize / 2).
-						Clip().
-						Center().
-						Children(func() {
-							mygoui.Image(c, coverImg).Fill().Fit(mygoui.Cover)
-						})
+						Fit(mygoui.Cover)
 				}
 			})
 
@@ -892,18 +948,21 @@ func (s *Shell) renderSpinningVinylPlatter(c *mygoui.Context, tok theme.Tokens, 
 				Width(discSize).
 				Height(discSize).
 				IgnoreInput(true).
-				Center().
 				Children(func() {
-					mygoui.Image(c, sheenImg).Fill().Fit(mygoui.Contain)
-					mygoui.Box(c.Key("np-vinyl-spindle")).
+					mygoui.Image(c, sheenImg).
+						Absolute().
+						Left(0).
+						Top(0).
+						Width(discSize).
+						Height(discSize).
+						Fit(mygoui.Contain)
+					mygoui.Image(c.Key("np-vinyl-spindle"), assets.spindle).
 						Absolute().
 						Left((discSize - spindleSize) / 2).
 						Top((discSize - spindleSize) / 2).
 						Width(spindleSize).
 						Height(spindleSize).
-						Children(func() {
-							mygoui.Image(c, assets.spindle).Fill().Fit(mygoui.Contain)
-						})
+						Fit(mygoui.Contain)
 				})
 
 			// Layer 4: Articulated brushed-aluminum audiophile tonearm.
@@ -931,7 +990,7 @@ func (s *Shell) renderSpinningVinylPlatter(c *mygoui.Context, tok theme.Tokens, 
 		})
 }
 
-func (s *Shell) renderNowPlayingLyricsPanel(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, trackKey domain.TrackKey, hasTrack, centered bool) {
+func (s *Shell) renderNowPlayingLyricsPanel(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, trackKey domain.TrackKey, smoothPosMS int64, hasTrack, centered bool) {
 	pb := snap.Playback
 	if snap.LyricsBusy {
 		mygoui.Column(c.Key("np-lyrics-loading")).Fill().Center().Gap(10).Children(func() {
@@ -968,7 +1027,13 @@ func (s *Shell) renderNowPlayingLyricsPanel(c *mygoui.Context, tok theme.Tokens,
 		return
 	}
 
-	effPosMS := effectiveLyricPosMS(pb, snap.LyricOffsetMS)
+	isTimed := doc.Format != domain.LyricFormatPlain
+	if isTimed && pb.Status == domain.PlaybackPlaying && !mp.reduced {
+		// Drive smooth 60fps interpolated karaoke word/syllable progression while playing.
+		c.AnimationFrame()
+	}
+
+	effPosMS := effectiveLyricPosMSFrom(smoothPosMS, snap.LyricOffsetMS)
 	activeIdx := doc.ActiveLineIndex(effPosMS)
 	if activeIdx < 0 {
 		activeIdx = 0
@@ -980,26 +1045,29 @@ func (s *Shell) renderNowPlayingLyricsPanel(c *mygoui.Context, tok theme.Tokens,
 	}
 
 	brightCol := toColor(pal.textPrimary)
-	activeDimCol := toColor(pal.textPrimary.WithAlpha(0.42))
+	activeDimCol := toColor(pal.textPrimary.WithAlpha(0.40))
 	inactiveCol := toColor(pal.textPrimary.WithAlpha(0.34))
 	inactiveHoverCol := toColor(pal.textPrimary.WithAlpha(0.68))
 	activeTransCol := toColor(pal.textPrimary.WithAlpha(0.68))
 	inactiveTransCol := toColor(pal.textPrimary.WithAlpha(0.26))
-	isTimed := doc.Format != domain.LyricFormatPlain
 
-	activeSize := float32(25)
-	inactiveSize := float32(21)
-	gap := float32(18)
+	// Consistent base typography prevents abrupt line-wrap or vertical height jolts on line switches;
+	// emphasis is driven smoothly via GPU Scaling + color focus transition.
+	baseSize := float32(23)
+	gap := float32(20)
 	if centered {
-		activeSize = 30
-		inactiveSize = 23
-		gap = 22
+		baseSize = 27
+		gap = 24
+	}
+	scaleOriginX := float32(0)
+	if centered {
+		scaleOriginX = 0.5
 	}
 
 	mygoui.Scroll(c.Key("np-lyrics-scroll")).Grow(1).MinHeight(0).FillWidth().Scrollbars(false).Children(func() {
 		mygoui.Column(c.Key("np-lyrics-list")).
 			FillWidth().
-			Padding(110, 24, 160, 8).
+			Padding(110, 44, 160, 12).
 			Gap(gap).
 			AlignItems(mygoui.Stretch).
 			Children(func() {
@@ -1032,6 +1100,23 @@ func (s *Shell) renderNowPlayingLyricsPanel(c *mygoui.Context, tok theme.Tokens,
 					if hovered && isTimed {
 						row.Background(toColor(pal.surfaceHover))
 					}
+
+					targetFocus := float32(0)
+					if isActive {
+						targetFocus = 1
+					}
+					focus := targetFocus
+					if !mp.reduced {
+						focus = row.AnimateTo("focus", targetFocus, mygoui.Animation{
+							Duration: 280 * time.Millisecond,
+							Ease:     mygoui.EaseOut,
+						})
+					}
+					if focus > 0.002 {
+						sc := 1.0 + 0.055*focus
+						row.TransformOrigin(scaleOriginX, 0.5).Transform(mygoui.Scaling(sc, sc))
+					}
+
 					if isActive && shouldAutoScroll {
 						row.ScrollIntoView(mygoui.ScrollIntoViewOptions{
 							Block:     mygoui.ScrollCenter,
@@ -1041,24 +1126,26 @@ func (s *Shell) renderNowPlayingLyricsPanel(c *mygoui.Context, tok theme.Tokens,
 
 					row.Children(func() {
 						if isActive {
-							spans := buildActiveLyricSpans(doc, idx, effPosMS, pb.DurationMS, brightCol, activeDimCol)
-							rt := mygoui.RichText(c, spans...).
+							lineBright := mixUIColor(inactiveCol, brightCol, float64(focus))
+							lineDim := mixUIColor(inactiveCol, activeDimCol, float64(focus))
+							spans := buildActiveLyricSpans(doc, idx, effPosMS, pb.DurationMS, lineBright, lineDim, mp.reduced)
+							rt := mygoui.RichText(c.Key("lyric-text"), spans...).
 								FillWidth().
-								FontSize(activeSize).
-								FontWeight(700).
+								FontSize(baseSize).
+								FontWeight(650).
 								LineHeight(1.42)
 							if centered {
 								rt.TextAlign(mygoui.Center)
 							}
 						} else {
-							col := inactiveCol
+							col := mixUIColor(inactiveCol, brightCol, float64(focus))
 							if hovered {
 								col = inactiveHoverCol
 							}
-							t := mygoui.Text(c, text).
+							t := mygoui.Text(c.Key("lyric-text"), text).
 								FillWidth().
-								FontSize(inactiveSize).
-								FontWeight(600).
+								FontSize(baseSize).
+								FontWeight(650).
 								LineHeight(1.42).
 								TextColor(col)
 							if centered {
@@ -1066,11 +1153,8 @@ func (s *Shell) renderNowPlayingLyricsPanel(c *mygoui.Context, tok theme.Tokens,
 							}
 						}
 						if strings.TrimSpace(ln.Translation) != "" {
-							trCol := inactiveTransCol
-							if isActive {
-								trCol = activeTransCol
-							}
-							tr := mygoui.Text(c, ln.Translation).
+							trCol := mixUIColor(inactiveTransCol, activeTransCol, float64(focus))
+							tr := mygoui.Text(c.Key("lyric-trans"), ln.Translation).
 								FillWidth().
 								FontSize(14.5).
 								FontWeight(400).
@@ -1101,70 +1185,123 @@ func (s *Shell) renderNowPlayingLyricsPanel(c *mygoui.Context, tok theme.Tokens,
 	})
 }
 
-// buildActiveLyricSpans highlights sung syllables in full brightness ahead of remaining text (Apple Music / karaoke style).
-func buildActiveLyricSpans(doc *domain.LyricDocument, idx int, posMS, trackDurMS int64, bright, dim mygoui.Color) []mygoui.Span {
+func mixUIColor(a, b mygoui.Color, t float64) mygoui.Color {
+	t = clamp01(t)
+	if t <= 0 {
+		return a
+	}
+	if t >= 1 {
+		return b
+	}
+	return mygoui.Color{
+		R: clampU8(lerp(float64(a.R), float64(b.R), t)),
+		G: clampU8(lerp(float64(a.G), float64(b.G), t)),
+		B: clampU8(lerp(float64(a.B), float64(b.B), t)),
+		A: clampU8(lerp(float64(a.A), float64(b.A), t)),
+	}
+}
+
+// buildActiveLyricSpans produces smooth, feathered per-rune luminance transitions across the active
+// lyric line for both word-timed (YRC / enhanced LRC) and line-timed (.lrc) lyrics.
+// Emitting stable per-rune span boundaries lets mygo's RichText spanCache reuse the DirectWrite
+// layout every frame with zero re-shaping while updating glyph colors at 60fps.
+func buildActiveLyricSpans(doc *domain.LyricDocument, idx int, posMS, trackDurMS int64, bright, dim mygoui.Color, reduced bool) []mygoui.Span {
 	ln := doc.Lines[idx]
 	text := strings.TrimSpace(ln.Text)
 	if text == "" {
 		text = "· · ·"
 	}
-	// Word-timed enhanced LRC / karaoke words.
-	if len(ln.Words) > 0 {
-		var sung, rest strings.Builder
-		for _, w := range ln.Words {
-			if w.StartMS <= posMS {
-				sung.WriteString(w.Text)
-			} else {
-				rest.WriteString(w.Text)
-			}
-		}
-		if sung.Len() > 0 && rest.Len() > 0 {
-			return []mygoui.Span{
-				{Text: sung.String(), Color: bright},
-				{Text: rest.String(), Color: dim},
-			}
-		}
-		if sung.Len() > 0 {
-			return []mygoui.Span{{Text: sung.String(), Color: bright}}
-		}
-		return []mygoui.Span{{Text: rest.String(), Color: dim}}
-	}
-	if doc.Format == domain.LyricFormatPlain {
+	if doc.Format == domain.LyricFormatPlain || reduced {
 		return []mygoui.Span{{Text: text, Color: bright}}
 	}
-	// Smooth proportional rune sweep across line duration for standard timed .lrc lines.
-	endMS := ln.EndMS
-	if endMS <= ln.StartMS && idx+1 < len(doc.Lines) {
-		endMS = doc.Lines[idx+1].StartMS
+
+	lineEndMS := ln.EndMS
+	if lineEndMS <= ln.StartMS && idx+1 < len(doc.Lines) {
+		lineEndMS = doc.Lines[idx+1].StartMS
 	}
-	if endMS <= ln.StartMS && trackDurMS > ln.StartMS {
-		endMS = trackDurMS
+	if lineEndMS <= ln.StartMS && trackDurMS > ln.StartMS {
+		lineEndMS = trackDurMS
 	}
-	spanMS := endMS - ln.StartMS
+
+	// Word-timed enhanced LRC / YRC / QRC karaoke words with silky eased per-rune progression.
+	if len(ln.Words) > 0 {
+		totalRunes := 0
+		for _, w := range ln.Words {
+			totalRunes += len([]rune(w.Text))
+		}
+		if totalRunes == 0 {
+			return []mygoui.Span{{Text: text, Color: bright}}
+		}
+		spans := make([]mygoui.Span, 0, totalRunes)
+		const (
+			minFadeMS = 160.0 // smooth ~10-frame luminance ramp even on crisp short syllables
+			leadInMS  = 24.0  // subtle perceptual onset anticipation
+			wordFeath = 1.25  // feathered rune width across multi-rune words
+		)
+		for i, w := range ln.Words {
+			wRunes := []rune(w.Text)
+			n := len(wRunes)
+			if n == 0 {
+				continue
+			}
+			wStart := w.StartMS
+			wEnd := w.EndMS
+			if wEnd <= wStart {
+				if i+1 < len(ln.Words) && ln.Words[i+1].StartMS > wStart {
+					wEnd = ln.Words[i+1].StartMS
+				} else if lineEndMS > wStart {
+					wEnd = lineEndMS
+				} else {
+					wEnd = wStart + 260
+				}
+			}
+			fadeDur := max(float64(wEnd-wStart), minFadeMS)
+			prog := (float64(posMS) - (float64(wStart) - leadInMS)) / fadeDur
+
+			if n == 1 {
+				eased := smoothstep(0, 1, prog)
+				spans = append(spans, mygoui.Span{
+					Text:  string(wRunes[0]),
+					Color: mixUIColor(dim, bright, eased),
+				})
+				continue
+			}
+			waveFront := prog * (float64(n-1) + wordFeath)
+			for k, r := range wRunes {
+				eased := smoothstep(0, 1, (waveFront-float64(k))/wordFeath)
+				spans = append(spans, mygoui.Span{
+					Text:  string(r),
+					Color: mixUIColor(dim, bright, eased),
+				})
+			}
+		}
+		return spans
+	}
+
+	// Smooth feathered rune sweep across line duration for standard timed .lrc lines.
+	spanMS := lineEndMS - ln.StartMS
 	if spanMS < 800 {
 		spanMS = 3200
 	} else if spanMS > 12000 {
 		spanMS = 12000
 	}
-	ratio := float64(posMS-ln.StartMS) / float64(spanMS)
-	if ratio <= 0 {
-		return []mygoui.Span{{Text: text, Color: bright}}
-	}
-	if ratio >= 1 {
-		return []mygoui.Span{{Text: text, Color: bright}}
-	}
 	runes := []rune(text)
-	cut := int(math.Ceil(ratio * float64(len(runes))))
-	if cut < 1 {
-		cut = 1
-	}
-	if cut >= len(runes) {
+	n := len(runes)
+	if n == 0 {
 		return []mygoui.Span{{Text: text, Color: bright}}
 	}
-	return []mygoui.Span{
-		{Text: string(runes[:cut]), Color: bright},
-		{Text: string(runes[cut:]), Color: dim},
+	ratio := clamp01(float64(posMS-ln.StartMS) / float64(spanMS))
+	const lineFeather = 2.4
+	waveFront := ratio * (float64(max(n-1, 0)) + lineFeather)
+	spans := make([]mygoui.Span, n)
+	for k, r := range runes {
+		eased := smoothstep(0, 1, (waveFront-float64(k))/lineFeather)
+		spans[k] = mygoui.Span{
+			Text:  string(r),
+			Color: mixUIColor(dim, bright, eased),
+		}
 	}
+	return spans
 }
 
 func (s *Shell) renderNowPlayingQueuePanel(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, pb domain.PlaybackSnapshot) {

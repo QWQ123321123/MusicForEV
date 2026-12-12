@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	defaultTickInterval   = 200 * time.Millisecond
+	defaultTickInterval   = 100 * time.Millisecond
 	defaultFadeStep       = 25 * time.Millisecond
 	manualSwitchFadeOut   = 120 * time.Millisecond
 	prevRestartThreshold  = 3000 // ms
