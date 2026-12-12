@@ -206,16 +206,23 @@ func (v *LyricsOverlayView) renderToolbar(c *mygoui.Context, snap domain.Snapsho
 
 			mygoui.Box(c).Width(1).Height(12).Margin(0, 3, 0, 3).Background(mygoui.RGBA(255, 255, 255, 0.16))
 
-			// Font size controls.
-			v.renderOverlayTextBtn(c, "ov-font-dec", "A−", "减小悬浮歌词字号", false, func() {
-				v.dispatch(domain.Action{Kind: domain.ActionSetLyricOverlayFontSize, Index: fontSize - 2})
-			})
-			v.renderOverlayTextBtn(c, "ov-font-inc", "A+", "增大悬浮歌词字号", false, func() {
-				v.dispatch(domain.Action{Kind: domain.ActionSetLyricOverlayFontSize, Index: fontSize + 2})
-			})
+			// Font size controls (disabled at the 16–44 px host clamp).
+			var fontDec, fontInc func()
+			if fontSize > 16 {
+				fontDec = func() {
+					v.dispatch(domain.Action{Kind: domain.ActionSetLyricOverlayFontSize, Index: fontSize - 2})
+				}
+			}
+			if fontSize < 44 {
+				fontInc = func() {
+					v.dispatch(domain.Action{Kind: domain.ActionSetLyricOverlayFontSize, Index: fontSize + 2})
+				}
+			}
+			v.renderOverlayTextBtn(c, "ov-font-dec", "A−", "减小悬浮歌词字号", false, fontDec)
+			v.renderOverlayTextBtn(c, "ov-font-inc", "A+", "增大悬浮歌词字号", false, fontInc)
 
 			// Per-track lyric offset micro-adjust.
-			v.renderOverlayTextBtn(c, "ov-off-dec", "-0.25s", "歌词提前 0.25 秒", false, func() {
+			v.renderOverlayTextBtn(c, "ov-off-dec", "-0.25s", "歌词延后 0.25 秒", false, func() {
 				v.dispatch(domain.Action{Kind: domain.ActionAdjustLyricOffset, Int64Value: -250})
 			})
 			if snap.LyricOffsetMS != 0 {
@@ -223,7 +230,7 @@ func (v *LyricsOverlayView) renderToolbar(c *mygoui.Context, snap domain.Snapsho
 					v.dispatch(domain.Action{Kind: domain.ActionResetLyricOffset})
 				})
 			}
-			v.renderOverlayTextBtn(c, "ov-off-inc", "+0.25s", "歌词延后 0.25 秒", false, func() {
+			v.renderOverlayTextBtn(c, "ov-off-inc", "+0.25s", "歌词提前 0.25 秒", false, func() {
 				v.dispatch(domain.Action{Kind: domain.ActionAdjustLyricOffset, Int64Value: 250})
 			})
 
@@ -283,6 +290,9 @@ func (v *LyricsOverlayView) renderOverlayTextBtn(c *mygoui.Context, key, text, l
 		Label(label).
 		Focusable().
 		Center()
+	if onClick == nil {
+		btn.Disabled(true)
+	}
 	fg := mygoui.RGBA(246, 244, 239, 0.82)
 	if active {
 		btn.Background(mygoui.RGBA(255, 255, 255, 0.18))

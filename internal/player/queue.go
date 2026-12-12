@@ -255,6 +255,31 @@ func (q *queueState) AdvanceNext(manual bool) (domain.Track, bool) {
 	return domain.Track{}, false
 }
 
+// PeekNext reports the track AdvanceNext would select without mutating order or index.
+// At the end of a shuffled RepeatAll cycle the next order is only known after rebuilding,
+// so it reports false instead of guessing.
+func (q *queueState) PeekNext(manual bool) (domain.Track, bool) {
+	if len(q.items) == 0 || q.index < 0 {
+		return domain.Track{}, false
+	}
+	if !manual && q.repeat == domain.RepeatOne {
+		return q.items[q.index], true
+	}
+	if q.shuffle {
+		if q.orderPos+1 < len(q.order) {
+			return q.items[q.order[q.orderPos+1]], true
+		}
+		return domain.Track{}, false
+	}
+	if q.index+1 < len(q.items) {
+		return q.items[q.index+1], true
+	}
+	if q.repeat == domain.RepeatAll {
+		return q.items[0], true
+	}
+	return domain.Track{}, false
+}
+
 func (q *queueState) AdvancePrev() (domain.Track, bool) {
 	if len(q.items) == 0 || q.index < 0 {
 		return domain.Track{}, false
@@ -288,6 +313,21 @@ func (q *queueState) Current() (domain.Track, bool) {
 		return domain.Track{}, false
 	}
 	return q.items[q.index], true
+}
+
+// UpdateTrackCover patches the cached cover reference for every queued copy of key.
+func (q *queueState) UpdateTrackCover(key domain.TrackKey, coverRef string) bool {
+	if key == "" || coverRef == "" {
+		return false
+	}
+	changed := false
+	for i := range q.items {
+		if q.items[i].Key == key && q.items[i].CoverRef != coverRef {
+			q.items[i].CoverRef = coverRef
+			changed = true
+		}
+	}
+	return changed
 }
 
 func (q *queueState) Keys() []domain.TrackKey {

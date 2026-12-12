@@ -132,6 +132,7 @@ func (s PlaybackSession) Normalize() PlaybackSession {
 type PlaybackSnapshot struct {
 	Status           PlaybackStatus
 	Current          *Track
+	NextTrack        *Track // what auto-advance would select next, nil when the queue ends
 	Queue            []Track
 	QueueIndex       int
 	PositionMS       int64
@@ -149,6 +150,7 @@ type PlaybackSnapshot struct {
 	PluginGainDB     float64
 	LoopStartMS      int64
 	LoopEndMS        int64
+	LoopASet         bool // A explicitly marked, so A at 0:00 is distinguishable from "unset"
 	LoopActive       bool
 	Energy           float32
 	AACSupported     bool
@@ -160,6 +162,10 @@ func (p PlaybackSnapshot) Clone() PlaybackSnapshot {
 	if p.Current != nil {
 		cp := *p.Current
 		out.Current = &cp
+	}
+	if p.NextTrack != nil {
+		cp := *p.NextTrack
+		out.NextTrack = &cp
 	}
 	out.Queue = slices.Clone(p.Queue)
 	return out

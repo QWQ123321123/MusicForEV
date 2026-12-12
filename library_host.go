@@ -228,6 +228,18 @@ func (h *libraryHost) RefreshAll() {
 			h.ctrl.SetStats(report)
 			if h.audHost != nil {
 				h.audHost.prefetchTrackCovers(libTracks, initialCoverPrefetch)
+				// Personal collections render their own cover rows; warm the
+				// liked subset, playlist cards/entries, and smart playlist rows.
+				liked := make([]domain.Track, 0, initialCoverPrefetch)
+				for _, tr := range allLibTracks {
+					if meta[tr.Key].Liked {
+						liked = append(liked, tr)
+					}
+				}
+				h.audHost.prefetchTrackCovers(liked, initialCoverPrefetch)
+				h.audHost.prefetchPlaylistCovers(playlists)
+				h.audHost.prefetchTrackCovers(playlistEntryTracks(plEntries), initialCoverPrefetch)
+				h.audHost.prefetchTrackCovers(smartState.Tracks, initialCoverPrefetch)
 			}
 		})
 	}()
@@ -295,6 +307,9 @@ func (h *libraryHost) reloadTagTracks(filter domain.LibraryFilter) {
 				return
 			}
 			h.ctrl.SetTagsState(allTags, clean, tracks)
+			if h.audHost != nil {
+				h.audHost.prefetchTrackCovers(tracks, initialCoverPrefetch)
+			}
 		})
 	}()
 }
@@ -322,6 +337,10 @@ func (h *libraryHost) reloadPlaylistItems(playlistID int64) {
 				return
 			}
 			h.ctrl.SetPlaylists(playlists, sel, entries)
+			if h.audHost != nil {
+				h.audHost.prefetchPlaylistCovers(playlists)
+				h.audHost.prefetchTrackCovers(playlistEntryTracks(entries), initialCoverPrefetch)
+			}
 		})
 	}()
 }
@@ -340,6 +359,9 @@ func (h *libraryHost) evaluateSmartDraft(sp domain.SmartPlaylist) {
 				return
 			}
 			h.ctrl.SetSmartPreview(count, "", tracks)
+			if h.audHost != nil {
+				h.audHost.prefetchTrackCovers(tracks, initialCoverPrefetch)
+			}
 		})
 	}()
 }
@@ -478,20 +500,33 @@ func (h *libraryHost) HandleAction(action domain.Action) {
 		h.reloadTagTracks(domain.LibraryFilter{})
 	case domain.ActionCreatePlaylist:
 		name := action.StringValue
+		var track *domain.Track
+		if action.Track != nil {
+			tr := *action.Track
+			track = &tr
+		}
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
 			pl, err := h.st.CreatePlaylist(ctx, name, "")
-			cancel()
 			if err != nil {
 				h.postNotice("创建歌单失败：" + err.Error())
 				return
+			}
+			msg := fmt.Sprintf("已创建歌单“%s”", pl.Name)
+			if track != nil {
+				if _, err := h.st.AddTracksToPlaylist(ctx, pl.ID, []domain.Track{*track}); err != nil {
+					msg = fmt.Sprintf("已创建歌单“%s”，但加入曲目失败：%v", pl.Name, err)
+				} else {
+					msg = fmt.Sprintf("已创建歌单“%s”并加入 1 首曲目", pl.Name)
+				}
 			}
 			h.win.Update(func() {
 				if h.isClosed() {
 					return
 				}
 				h.ctrl.SetPlaylists(h.ctrl.Snapshot().Playlists.Items, pl.ID, nil)
-				h.ctrl.SetNotice(fmt.Sprintf("已创建歌单“%s”", pl.Name))
+				h.ctrl.SetNotice(msg)
 			})
 			h.reloadPlaylistItems(pl.ID)
 		}()
@@ -526,10 +561,18 @@ func (h *libraryHost) HandleAction(action domain.Action) {
 			return
 		}
 		h.runMutation(func(ctx context.Context) (string, error) {
-			if err := h.st.AddTracksToPlaylist(ctx, playlistID, tracks); err != nil {
+			added, err := h.st.AddTracksToPlaylist(ctx, playlistID, tracks)
+			if err != nil {
 				return "", err
 			}
-			return fmt.Sprintf("已加入歌单（%d 首）", len(tracks)), nil
+			switch {
+			case added == 0:
+				return "曲目已在歌单中", nil
+			case added < len(tracks):
+				return fmt.Sprintf("已加入歌单（新增 %d 首，%d 首已在歌单中）", added, len(tracks)-added), nil
+			default:
+				return fmt.Sprintf("已加入歌单（%d 首）", added), nil
+			}
 		})
 	case domain.ActionRemovePlaylistItem:
 		playlistID := action.Int64Value

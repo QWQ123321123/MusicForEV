@@ -23,7 +23,10 @@ func (s *Shell) renderDiscoverPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 				TextColor(toColor(pal.textSecondary)).
 				LineHeight(1.7)
 			mygoui.Row(c.Key("discover-empty-actions")).Padding(6, 0, 0, 0).Children(func() {
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-goto-plugins", "前往插件管理", true, func() {
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-goto-plugins", "前往插件市场", true, func() {
+					// Land on the market tab the copy above points at, not the
+					// default "已安装" tab.
+					s.dispatch(domain.Action{Kind: domain.ActionSetPluginsTab, PluginsTab: domain.PluginsTabMarket})
 					s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavPlugins})
 				})
 			})
@@ -466,7 +469,11 @@ func (s *Shell) renderCatalogTrackList(c *mygoui.Context, tok theme.Tokens, pal 
 					heart = "♥"
 				}
 				mygoui.Text(c, formatDurationMS(item.DurationMS)).Shrink(0).Width(48).TextAlign(mygoui.End).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
-				s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("%s-like-%d", prefix, idx), heart, "红心并收藏 "+title, func() {
+				likeLabel := "红心并收藏 " + title
+				if um.Liked {
+					likeLabel = "取消红心 " + title
+				}
+				s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("%s-like-%d", prefix, idx), heart, likeLabel, func() {
 					cp := item
 					s.dispatch(domain.Action{Kind: domain.ActionSetTrackLiked, Track: &cp, BoolValue: !um.Liked})
 				})

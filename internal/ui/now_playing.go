@@ -153,6 +153,14 @@ func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, pal
 		coverImg = s.coverImage(pb.Current.CoverRef)
 	}
 
+	// Playback may advance (or the queue may change) while the picker is open.
+	// The picker belongs to the track it was opened for, so do not let it apply
+	// a half-typed playlist name to a different track.
+	if s.npPlaylistPickerOpen && s.npPickerTrackKey != curKey {
+		s.npPlaylistPickerOpen = false
+		s.npNewPlaylistName = ""
+	}
+
 	now := c.Now()
 	smoothPosMS := s.playhead.Sample(now, pb, mp.reduced)
 
@@ -233,33 +241,10 @@ func (s *Shell) renderNowPlayingOverlay(c *mygoui.Context, tok theme.Tokens, pal
 								}
 							})
 
-							mygoui.Column(c.Key("np-header-center")).Shrink(0).Gap(2).AlignItems(mygoui.Center).Children(func() {
-								grabber := mygoui.Box(c.Key("np-grabber")).
-									Width(64).
-									Height(10).
-									Cursor(mygoui.CursorPointer).
-									Role(mygoui.RoleButton).
-									Label("下拉收起正在播放").
-									Focusable().
-									Center()
-								grabHovered := grabber.Hovered()
-								grabPressed := grabber.Pressed()
-								grabColor := pal.borderStrong
-								if grabHovered || grabPressed {
-									grabColor = pal.accent
-								}
-								grabber.OnClick(dismiss)
-								applyButtonPose(grabber, mp, grabHovered, grabPressed, mygoui.Pose{Scale: 1.06}, mygoui.Pose{Y: 2, Scale: 0.94})
-								grabber.Children(func() {
-									mygoui.Box(c.Key("np-grabber-pill")).
-										Width(40).
-										Height(3).
-										Radius(tok.Metrics.RadiusPill).
-										IgnoreInput(true).
-										Background(toColor(grabColor)).
-										Transition(mp.hoverColors)
-								})
-
+							// One dismiss control only: the drawer-handle pill used to sit
+							// above this chevron and performed the same dismissal, which
+							// read as two duplicate drop-down buttons stacked together.
+							mygoui.Column(c.Key("np-header-center")).Shrink(0).AlignItems(mygoui.Center).Children(func() {
 								closeBtn := mygoui.Box(c.Key("close-now-playing")).
 									Bind(&s.closeOverlayHandle).
 									Width(44).
@@ -464,16 +449,18 @@ func (lyricFocusSkinRenderer) Render(s *Shell, c *mygoui.Context, tok theme.Toke
 								trCopy := *pb.Current
 								inLib := um.InLibrary || trCopy.SourceID == "local"
 								if inLib {
-									s.renderGhostButton(c, tok, pal, mp, "np-lf-collected", "已入库", "该曲目已收藏在个人曲库中", func() {
-										s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: false})
+									s.renderGhostButton(c, tok, pal, mp, "np-lf-collected", "已入库 · 查看", "该曲目已收藏在个人曲库中，点击前往歌曲页查看", func() {
 										s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavLibrary})
+										if snap.InspectedKey != st.trackKey {
+											s.dispatch(domain.Action{Kind: domain.ActionInspectTrack, TrackKey: st.trackKey})
+										}
 									})
 								} else {
 									s.renderChoiceChip(c, tok, pal, mp, "", "np-lf-collect", "+ 收藏", false, func() {
 										s.dispatch(domain.Action{Kind: domain.ActionCollectTrack, Track: &trCopy})
 									})
 								}
-								s.renderGhostButton(c, tok, pal, mp, "np-lf-off-dec", "-0.25s", "歌词提前 0.25 秒", func() {
+								s.renderGhostButton(c, tok, pal, mp, "np-lf-off-dec", "-0.25s", "歌词延后 0.25 秒", func() {
 									s.dispatch(domain.Action{Kind: domain.ActionAdjustLyricOffset, Int64Value: -250})
 								})
 								if snap.LyricOffsetMS != 0 {
@@ -481,7 +468,7 @@ func (lyricFocusSkinRenderer) Render(s *Shell, c *mygoui.Context, tok theme.Toke
 										s.dispatch(domain.Action{Kind: domain.ActionResetLyricOffset})
 									})
 								}
-								s.renderGhostButton(c, tok, pal, mp, "np-lf-off-inc", "+0.25s", "歌词延后 0.25 秒", func() {
+								s.renderGhostButton(c, tok, pal, mp, "np-lf-off-inc", "+0.25s", "歌词提前 0.25 秒", func() {
 									s.dispatch(domain.Action{Kind: domain.ActionAdjustLyricOffset, Int64Value: 250})
 								})
 								heartIcon := iconHeart
@@ -740,7 +727,7 @@ func (s *Shell) renderNowPlayingLeftColumn(c *mygoui.Context, tok theme.Tokens, 
 								TextColor(toColor(pal.accent)).
 								NoWrap()
 							mygoui.Spacer(c)
-						} else if pb.LoopStartMS > 0 {
+						} else if pb.LoopASet {
 							mygoui.Textf(c, "A %s", formatCompactDurationMS(pb.LoopStartMS)).
 								FontSize(11.5).
 								TextColor(toColor(pal.accent)).
@@ -761,7 +748,7 @@ func (s *Shell) renderNowPlayingLeftColumn(c *mygoui.Context, tok theme.Tokens, 
 					volIcon := iconVolume
 					volKey := "on"
 					muteLabel := "播放页静音"
-					if pb.Muted || pb.Volume <= 0.001 {
+					if pb.Muted {
 						volIcon = iconVolumeMute
 						volKey = "muted"
 						muteLabel = "播放页取消静音"
@@ -794,9 +781,13 @@ func (s *Shell) renderNowPlayingCollectStrip(c *mygoui.Context, tok theme.Tokens
 	mygoui.Column(c.Key("np-collect-wrap")).FillWidth().Gap(8).AlignItems(mygoui.Stretch).Children(func() {
 		mygoui.Row(c.Key("np-collect-row")).FillWidth().Gap(6).Wrap().Justify(align).AlignItems(mygoui.Center).Children(func() {
 			if inLib {
-				s.renderChoiceChip(c, tok, pal, mp, "", "np-btn-collected", "已收藏到曲库", true, func() {
-					s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: false})
+				s.renderChoiceChip(c, tok, pal, mp, "", "np-btn-collected", "已收藏到曲库 · 查看", true, func() {
 					s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavLibrary})
+					// Actually reveal the track instead of dropping the user at the top of the
+					// library list. ActionInspectTrack toggles, so only ask when it is not open.
+					if snap.InspectedKey != tr.Key {
+						s.dispatch(domain.Action{Kind: domain.ActionInspectTrack, TrackKey: tr.Key})
+					}
 				})
 			} else {
 				s.renderChoiceChip(c, tok, pal, mp, "", "np-btn-collect", "+ 收藏到曲库", false, func() {
@@ -809,6 +800,9 @@ func (s *Shell) renderNowPlayingCollectStrip(c *mygoui.Context, tok theme.Tokens
 			}
 			s.renderChoiceChip(c, tok, pal, mp, "", "np-btn-playlist-picker", plLabel, s.npPlaylistPickerOpen, func() {
 				s.npPlaylistPickerOpen = !s.npPlaylistPickerOpen
+				if s.npPlaylistPickerOpen {
+					s.npPickerTrackKey = tr.Key
+				}
 			})
 		})
 
@@ -819,7 +813,10 @@ func (s *Shell) renderNowPlayingCollectStrip(c *mygoui.Context, tok theme.Tokens
 					return
 				}
 				s.npNewPlaylistName = ""
-				s.dispatch(domain.Action{Kind: domain.ActionCreatePlaylist, StringValue: name})
+				s.npPlaylistPickerOpen = false
+				// Carry the current track so "新建" also adds it (and collects it),
+				// matching the picker's "加入后自动收藏入库" promise.
+				s.dispatch(domain.Action{Kind: domain.ActionCreatePlaylist, StringValue: name, Track: &trCopy})
 			}
 			mygoui.Column(c.Key("np-pl-picker")).
 				FillWidth().
@@ -856,7 +853,11 @@ func (s *Shell) renderNowPlayingCollectStrip(c *mygoui.Context, tok theme.Tokens
 							Placeholder("新建歌单名称…").
 							Label("新建歌单").
 							OnSubmit(createSubmit)
-						s.renderChoiceChip(c, tok, pal, mp, "", "np-pl-create-btn", "新建", false, createSubmit)
+						var createAction func()
+						if strings.TrimSpace(s.npNewPlaylistName) != "" {
+							createAction = createSubmit
+						}
+						s.renderChoiceChip(c, tok, pal, mp, "", "np-pl-create-btn", "新建", false, createAction)
 					})
 				})
 		}
@@ -912,8 +913,8 @@ func (s *Shell) renderSpinningVinylPlatter(c *mygoui.Context, tok theme.Tokens, 
 			// keeping 60fps rotation 100% GPU-accelerated with zero per-frame CPU clip-mask rasterization.
 			disc := mygoui.Box(c.Key("np-vinyl-preview")).
 				Absolute().
-				Left((stageSize - discSize) / 2).
-				Top((stageSize - discSize) / 2).
+				Left((stageSize-discSize)/2).
+				Top((stageSize-discSize)/2).
 				Width(discSize).
 				Height(discSize).
 				IgnoreInput(true).
@@ -1312,7 +1313,7 @@ func (s *Shell) renderNowPlayingQueuePanel(c *mygoui.Context, tok theme.Tokens, 
 			mygoui.Textf(c, "待播清单（%d 首）", len(queue)).FontSize(16).FontWeight(600).TextColor(toColor(pal.textPrimary))
 			mygoui.Spacer(c)
 			if len(queue) > 0 {
-				s.renderGhostButton(c, tok, pal, mp, "np-queue-clear", "清空队列", "清空待播清单", func() {
+				s.renderConfirmDangerButton(c, tok, pal, mp, "np-queue-clear", "清空队列", "确认清空？", "清空待播清单", func() {
 					s.dispatch(domain.Action{Kind: domain.ActionClearQueue})
 				})
 			}
@@ -1366,8 +1367,23 @@ func (s *Shell) renderNowPlayingQueuePanel(c *mygoui.Context, tok theme.Tokens, 
 							})
 						})
 						mygoui.Text(c, formatCompactDurationMS(item.DurationMS)).Shrink(0).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted)).NoWrap()
-						s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("np-q-rm-%d", idx), "×", "移除队列 "+title, func() {
-							s.dispatch(domain.Action{Kind: domain.ActionRemoveQueueIndex, Index: idx})
+						rmKey := fmt.Sprintf("np-q-rm-%d-%s", idx, item.Key)
+						armed := s.confirmActionKey == rmKey && time.Now().Before(s.confirmActionUntil)
+						rmText := "×"
+						rmAria := "移除队列 " + title
+						if armed {
+							rmText = "确认?"
+							rmAria = "再次点击确认移除队列 " + title
+						}
+						s.renderGhostButton(c, tok, pal, mp, rmKey, rmText, rmAria, func() {
+							if s.confirmActionKey == rmKey && time.Now().Before(s.confirmActionUntil) {
+								s.confirmActionKey = ""
+								s.confirmActionUntil = time.Time{}
+								s.dispatch(domain.Action{Kind: domain.ActionRemoveQueueIndex, Index: idx})
+								return
+							}
+							s.confirmActionKey = rmKey
+							s.confirmActionUntil = time.Now().Add(confirmActionWindow)
 						})
 					})
 				}
@@ -1403,17 +1419,31 @@ func (s *Shell) renderNowPlayingTuningPanel(c *mygoui.Context, tok theme.Tokens,
 
 			mygoui.Row(c.Key("np-ab-row")).FillWidth().Gap(8).AlignItems(mygoui.Center).Wrap().Children(func() {
 				mygoui.Text(c, "复读").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted)).Width(54)
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-loop-a", "设 A", pb.LoopStartMS > 0, func() {
-					if hasTrack {
+				var setA func()
+				if hasTrack {
+					setA = func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSetLoopPointA})
 					}
-				})
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-loop-b", "设 B", pb.LoopActive, func() {
-					if hasTrack {
+				}
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-loop-a", "设 A", pb.LoopASet, setA)
+				bCanSet := hasTrack && pb.LoopASet && pb.PositionMS > pb.LoopStartMS
+				var setB func()
+				if bCanSet {
+					setB = func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSetLoopPointB})
 					}
-				})
-				if pb.LoopStartMS > 0 || pb.LoopActive {
+				}
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-loop-b", "设 B", pb.LoopActive, setB)
+				if hasTrack && !bCanSet {
+					hint := "B 需晚于 A，请先播放到 A 之后"
+					if !pb.LoopASet {
+						hint = "请先设置 A 点，B 需晚于 A"
+					}
+					mygoui.Text(c, hint).
+						FontSize(tok.Metrics.FontXS).
+						TextColor(toColor(pal.textMuted))
+				}
+				if pb.LoopASet || pb.LoopActive {
 					s.renderGhostButton(c, tok, pal, mp, "btn-loop-clear", "清除 AB", "清除 AB 复读", func() {
 						s.dispatch(domain.Action{Kind: domain.ActionClearLoopRange})
 					})
@@ -1425,47 +1455,56 @@ func (s *Shell) renderNowPlayingTuningPanel(c *mygoui.Context, tok theme.Tokens,
 			mygoui.Row(c.Key("np-gain-row")).FillWidth().Gap(8).AlignItems(mygoui.Center).Wrap().Children(func() {
 				mygoui.Text(c, "增益").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted)).Width(54)
 				curGain := pb.TrackGainDB
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-gain-dec", "−", false, func() {
-					if hasTrack {
+				var gainDec, gainReset, gainInc func()
+				if hasTrack {
+					gainDec = func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSetTrackGainDB, FloatValue: curGain - 0.5})
 					}
-				})
+					gainReset = func() {
+						s.dispatch(domain.Action{Kind: domain.ActionSetTrackGainDB, FloatValue: 0})
+					}
+					gainInc = func() {
+						s.dispatch(domain.Action{Kind: domain.ActionSetTrackGainDB, FloatValue: curGain + 0.5})
+					}
+				}
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-gain-dec", "−", false, gainDec)
 				gainText := fmt.Sprintf("%+.1f dB", curGain)
 				if math.Abs(curGain) < 0.05 {
 					gainText = "0.0 dB"
 				}
-				s.renderGhostButton(c, tok, pal, mp, "btn-gain-reset", gainText, "重置单曲增益", func() {
-					if hasTrack {
-						s.dispatch(domain.Action{Kind: domain.ActionSetTrackGainDB, FloatValue: 0})
-					}
-				})
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-gain-inc", "+", false, func() {
-					if hasTrack {
-						s.dispatch(domain.Action{Kind: domain.ActionSetTrackGainDB, FloatValue: curGain + 0.5})
-					}
-				})
+				s.renderGhostButton(c, tok, pal, mp, "btn-gain-reset", gainText, "重置单曲增益", gainReset)
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-gain-inc", "+", false, gainInc)
 			})
 
 			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider))
 
 			mygoui.Row(c.Key("np-lyric-offset-row")).FillWidth().Gap(8).AlignItems(mygoui.Center).Wrap().Children(func() {
 				mygoui.Text(c, "歌词偏移").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted)).Width(54)
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-lyric-off-dec", "-0.25s", false, func() {
-					if hasTrack {
-						s.dispatch(domain.Action{Kind: domain.ActionAdjustLyricOffset, Int64Value: -250})
-					}
-				})
-				s.renderGhostButton(c, tok, pal, mp, "btn-lyric-off-reset", formatLyricOffset(snap.LyricOffsetMS), "重置歌词时间偏移", func() {
-					if hasTrack {
-						s.dispatch(domain.Action{Kind: domain.ActionResetLyricOffset})
-					}
-				})
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-lyric-off-inc", "+0.25s", false, func() {
-					if hasTrack {
+				var offAdvance, offReset, offDelay func()
+				if hasTrack {
+					offAdvance = func() {
 						s.dispatch(domain.Action{Kind: domain.ActionAdjustLyricOffset, Int64Value: 250})
 					}
-				})
+					offReset = func() {
+						s.dispatch(domain.Action{Kind: domain.ActionResetLyricOffset})
+					}
+					offDelay = func() {
+						s.dispatch(domain.Action{Kind: domain.ActionAdjustLyricOffset, Int64Value: -250})
+					}
+				}
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-lyric-off-advance", "提前", false, offAdvance)
+				if snap.LyricOffsetMS != 0 {
+					s.renderGhostButton(c, tok, pal, mp, "btn-lyric-off-reset", formatLyricOffset(snap.LyricOffsetMS), "重置歌词时间偏移", offReset)
+				} else {
+					mygoui.Text(c, "0.00 s").Width(46).TextAlign(mygoui.Center).FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textMuted)).NoWrap()
+				}
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-lyric-off-delay", "延后", false, offDelay)
 			})
+			if !hasTrack {
+				mygoui.Text(c, "播放任意曲目后可调整单曲增益与歌词偏移。").
+					FontSize(tok.Metrics.FontXS).
+					TextColor(toColor(pal.textMuted))
+			}
 		})
 	})
 }

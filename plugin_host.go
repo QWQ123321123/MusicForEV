@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -1040,6 +1041,109 @@ func (h *pluginHost) loadCollection(col domain.CatalogCollection) {
 	}()
 }
 
+const (
+	// searchOverallTimeout bounds one search generation across all sources.
+	searchOverallTimeout = 12 * time.Second
+	// searchProviderTimeout keeps one slow online source from holding back the whole page.
+	searchProviderTimeout = 10 * time.Second
+)
+
+var errSearchProviderTimeout = errors.New("搜索超时")
+
+// searchTask is one independently runnable local or plugin search job.
+type searchTask struct {
+	name string
+	run  func(context.Context) ([]domain.Track, []domain.CatalogCollection, error)
+}
+
+// searchBatch is one incremental merge of all tasks that have returned so far.
+type searchBatch struct {
+	Busy        bool
+	Tracks      []domain.Track
+	Collections []domain.CatalogCollection
+	Error       string
+}
+
+// runSearchTasks fans tasks out concurrently and publishes a merged snapshot as soon as each
+// one returns, so fast sources render while slow ones are still running. Results are merged
+// in task order to keep the list stable across incremental updates. publish is serialized
+// and must not block; it is always called once more with Busy=false when the search settles.
+func runSearchTasks(ctx context.Context, perTaskTimeout time.Duration, tasks []searchTask, publish func(searchBatch)) {
+	if len(tasks) == 0 {
+		publish(searchBatch{Busy: false})
+		return
+	}
+	type outcome struct {
+		tracks      []domain.Track
+		collections []domain.CatalogCollection
+		err         string
+	}
+	outcomes := make([]outcome, len(tasks))
+	var (
+		mu     sync.Mutex
+		closed bool
+	)
+	snapshot := func(busy bool) searchBatch {
+		batch := searchBatch{Busy: busy}
+		var errs []string
+		for idx := range outcomes {
+			batch.Tracks = append(batch.Tracks, outcomes[idx].tracks...)
+			batch.Collections = append(batch.Collections, outcomes[idx].collections...)
+			if outcomes[idx].err != "" {
+				errs = append(errs, tasks[idx].name+"："+outcomes[idx].err)
+			}
+		}
+		batch.Error = strings.Join(errs, "；")
+		return batch
+	}
+
+	var wg sync.WaitGroup
+	for idx := range tasks {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			task := tasks[idx]
+			taskCtx, cancel := context.WithTimeout(ctx, perTaskTimeout)
+			defer cancel()
+			tracks, collections, err := task.run(taskCtx)
+			if ctx.Err() != nil {
+				return
+			}
+			msg := ""
+			if err != nil {
+				if errors.Is(err, context.DeadlineExceeded) || errors.Is(taskCtx.Err(), context.DeadlineExceeded) {
+					msg = errSearchProviderTimeout.Error()
+				} else {
+					msg = err.Error()
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if closed {
+				return
+			}
+			outcomes[idx] = outcome{tracks: tracks, collections: collections, err: msg}
+			publish(snapshot(true))
+		}(idx)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		// A straggler ignoring cancellation must not hold the settled page hostage.
+	}
+	mu.Lock()
+	closed = true
+	batch := snapshot(false)
+	publish(batch)
+	mu.Unlock()
+}
+
 func (h *pluginHost) runSearch(rawQuery, sourceID string, kind domain.CatalogKind) {
 	q := strings.TrimSpace(rawQuery)
 	if !kind.Valid() {
@@ -1050,7 +1154,7 @@ func (h *pluginHost) runSearch(rawQuery, sourceID string, kind domain.CatalogKin
 		h.ctrl.SetSearch(domain.SearchState{SourceID: sourceID, Kind: kind, Page: 1})
 		return
 	}
-	gen, ctx, cancel := h.searchGate.next(context.Background(), 15*time.Second)
+	gen, ctx, cancel := h.searchGate.next(context.Background(), searchOverallTimeout)
 	h.ctrl.SetSearch(domain.SearchState{
 		Query:    q,
 		SourceID: sourceID,
@@ -1059,53 +1163,58 @@ func (h *pluginHost) runSearch(rawQuery, sourceID string, kind domain.CatalogKin
 		Busy:     true,
 	})
 	providers := h.mgr.SearchProviders()
+	tasks := make([]searchTask, 0, len(providers)+1)
+	if (sourceID == "" || sourceID == source.LocalSourceID) && kind == domain.CatalogTrack {
+		tasks = append(tasks, searchTask{
+			name: "本地曲库",
+			run: func(ctx context.Context) ([]domain.Track, []domain.CatalogCollection, error) {
+				hits, err := h.st.SearchLibraryTracks(ctx, q, 50)
+				return hits, nil, err
+			},
+		})
+	}
+	if sourceID != source.LocalSourceID {
+		for _, p := range providers {
+			if sourceID != "" && p.ID() != sourceID {
+				continue
+			}
+			p := p
+			tasks = append(tasks, searchTask{
+				name: p.Name(),
+				run: func(ctx context.Context) ([]domain.Track, []domain.CatalogCollection, error) {
+					page, err := p.Search(ctx, q, kind, 1)
+					if err != nil {
+						return nil, nil, err
+					}
+					return page.Tracks, page.Collections, nil
+				},
+			})
+		}
+	}
 	go func() {
 		defer cancel()
-		var (
-			tracks      []domain.Track
-			collections []domain.CatalogCollection
-			errs        []string
-		)
-		if (sourceID == "" || sourceID == source.LocalSourceID) && kind == domain.CatalogTrack {
-			localHits, err := h.st.SearchLibraryTracks(ctx, q, 50)
-			if err != nil {
-				errs = append(errs, "本地曲库："+err.Error())
-			} else {
-				tracks = append(tracks, localHits...)
-			}
-		}
-		if sourceID != source.LocalSourceID {
-			for _, p := range providers {
-				if sourceID != "" && p.ID() != sourceID {
-					continue
-				}
-				if ctx.Err() != nil {
-					return
-				}
-				page, err := p.Search(ctx, q, kind, 1)
-				if err != nil {
-					errs = append(errs, fmt.Sprintf("%s：%v", p.Name(), err))
-					continue
-				}
-				tracks = append(tracks, page.Tracks...)
-				collections = append(collections, page.Collections...)
-			}
-		}
-		h.win.Update(func() {
+		runSearchTasks(ctx, searchProviderTimeout, tasks, func(batch searchBatch) {
 			if h.closed || !h.searchGate.isCurrent(gen) {
 				return
 			}
-			h.ctrl.SetSearch(domain.SearchState{
-				Query:       q,
-				SourceID:    sourceID,
-				Kind:        kind,
-				Page:        1,
-				Busy:        false,
-				Error:       strings.Join(errs, "；"),
-				Tracks:      tracks,
-				Collections: collections,
+			h.win.Update(func() {
+				if h.closed || !h.searchGate.isCurrent(gen) {
+					return
+				}
+				h.ctrl.SetSearch(domain.SearchState{
+					Query:       q,
+					SourceID:    sourceID,
+					Kind:        kind,
+					Page:        1,
+					Busy:        batch.Busy,
+					Error:       batch.Error,
+					Tracks:      batch.Tracks,
+					Collections: batch.Collections,
+				})
+				if len(batch.Tracks) > 0 || len(batch.Collections) > 0 {
+					h.prefetchPageCovers(sourceID, batch.Collections, batch.Tracks)
+				}
 			})
-			h.prefetchPageCovers(sourceID, collections, tracks)
 		})
 	}()
 }

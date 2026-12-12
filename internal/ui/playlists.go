@@ -4,11 +4,16 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 	"musicforev/internal/theme"
 )
+
+// confirmActionWindow is how long an armed destructive button waits for its
+// second click before reverting to its neutral label.
+const confirmActionWindow = 4 * time.Second
 
 func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	st := snap.Playlists
@@ -59,7 +64,11 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 					Placeholder("输入歌单名称").
 					Label("新歌单名称").
 					OnSubmit(submitCreate)
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-create-playlist", "创建", true, submitCreate)
+				var createAction func()
+				if strings.TrimSpace(s.playlistNewName) != "" {
+					createAction = submitCreate
+				}
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-create-playlist", "创建", true, createAction)
 			})
 			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider))
 
@@ -73,12 +82,12 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 			for _, item := range st.Items {
 				pl := item
 				isSel := selected != nil && selected.Playlist.ID == pl.Playlist.ID
-				row := mygoui.Column(c.Key(fmt.Sprintf("pl-nav-%d", pl.Playlist.ID))).
+				row := mygoui.Row(c.Key(fmt.Sprintf("pl-nav-%d", pl.Playlist.ID))).
 					FillWidth().
 					ClipX().
-					AlignItems(mygoui.Stretch).
+					AlignItems(mygoui.Center).
 					Padding(10, 12, 10, 12).
-					Gap(2).
+					Gap(10).
 					Radius(tok.Metrics.RadiusSM).
 					Cursor(mygoui.CursorPointer).
 					Role(mygoui.RoleButton).
@@ -100,14 +109,21 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 					s.dispatch(domain.Action{Kind: domain.ActionSelectPlaylist, Int64Value: pl.Playlist.ID})
 				})
 				row.Children(func() {
-					mygoui.Text(c, pl.Playlist.Name).
-						FillWidth().SingleLine().
-						FontSize(tok.Metrics.FontBody).
-						FontWeight(500).
-						TextColor(toColor(pal.textPrimary))
-					mygoui.Textf(c, "%d 首 · %s", pl.TrackCount, formatStatsDuration(pl.TotalDurationMS)).
-						FontSize(tok.Metrics.FontXS).
-						TextColor(toColor(pal.textMuted))
+					s.renderCoverThumb(c, fmt.Sprintf("pl-nav-cover-%d", pl.Playlist.ID), tok, pal, pl.CoverRef, 38)
+					mygoui.Column(c.Key(fmt.Sprintf("pl-nav-meta-%d", pl.Playlist.ID))).
+						Grow(1).Shrink(1).MinWidth(0).ClipX().
+						AlignItems(mygoui.Stretch).
+						Gap(2).
+						Children(func() {
+							mygoui.Text(c, pl.Playlist.Name).
+								FillWidth().SingleLine().
+								FontSize(tok.Metrics.FontBody).
+								FontWeight(500).
+								TextColor(toColor(pal.textPrimary))
+							mygoui.Textf(c, "%d 首 · %s", pl.TrackCount, formatStatsDuration(pl.TotalDurationMS)).
+								FontSize(tok.Metrics.FontXS).
+								TextColor(toColor(pal.textMuted))
+						})
 				})
 			}
 		})
@@ -121,39 +137,53 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 			}
 			selID := selected.Playlist.ID
 			var playable []domain.Track
+			playIdxByItem := make(map[int64]int, len(st.Entries))
 			for _, e := range st.Entries {
 				if e.Available {
+					playIdxByItem[e.Item.ID] = len(playable)
 					playable = append(playable, e.DisplayTrack())
 				}
 			}
 
 			head := s.newSurfaceCard(c.Key(fmt.Sprintf("pl-head-%d", selID)), tok, pal, mp)
+			submitRename := func() {
+				name := strings.TrimSpace(s.playlistRenameText)
+				if name == "" {
+					return
+				}
+				s.dispatch(domain.Action{Kind: domain.ActionRenamePlaylist, Int64Value: selID, StringValue: name})
+			}
 			head.Children(func() {
-				mygoui.Row(c.Key("pl-rename-row")).FillWidth().Gap(8).AlignItems(mygoui.Center).Wrap().Children(func() {
-					mygoui.TextInput(c.Key("pl-rename-input"), &s.playlistRenameText).
-						Grow(1).
-						MinWidth(180).
-						Label("重命名歌单").
-						OnSubmit(func() {
-							s.dispatch(domain.Action{Kind: domain.ActionRenamePlaylist, Int64Value: selID, StringValue: s.playlistRenameText})
+				mygoui.Row(c.Key("pl-head-hero")).FillWidth().Gap(14).AlignItems(mygoui.Center).Children(func() {
+					s.renderCoverThumb(c, "pl-head-cover", tok, pal, playlistCoverRef(selected, st.Entries), 64)
+					mygoui.Column(c.Key("pl-head-body")).Grow(1).Shrink(1).MinWidth(0).Gap(8).Children(func() {
+						mygoui.Row(c.Key("pl-rename-row")).FillWidth().Gap(8).AlignItems(mygoui.Center).Wrap().Children(func() {
+							mygoui.TextInput(c.Key("pl-rename-input"), &s.playlistRenameText).
+								Grow(1).
+								MinWidth(180).
+								Label("重命名歌单").
+								OnSubmit(submitRename)
+							var renameAction func()
+							if name := strings.TrimSpace(s.playlistRenameText); name != "" && name != selected.Playlist.Name {
+								renameAction = submitRename
+							}
+							s.renderGhostButton(c, tok, pal, mp, "btn-pl-rename", "重命名", "保存歌单名称", renameAction)
+							if len(playable) > 0 {
+								list := playable
+								s.renderChoiceChip(c, tok, pal, mp, "", "btn-pl-play-all", "播放全部", true, func() {
+									s.dispatch(domain.Action{Kind: domain.ActionPlayTrackList, Tracks: list, Index: 0, SecondaryText: "playlist"})
+								})
+							}
+							s.renderConfirmDangerButton(c, tok, pal, mp, fmt.Sprintf("btn-pl-delete-%d", selected.Playlist.ID), "删除歌单", "确认删除歌单？", "删除歌单 "+selected.Playlist.Name, func() {
+								s.dispatch(domain.Action{Kind: domain.ActionDeletePlaylist, Int64Value: selID})
+							})
 						})
-					s.renderGhostButton(c, tok, pal, mp, "btn-pl-rename", "重命名", "保存歌单名称", func() {
-						s.dispatch(domain.Action{Kind: domain.ActionRenamePlaylist, Int64Value: selID, StringValue: s.playlistRenameText})
-					})
-					if len(playable) > 0 {
-						list := playable
-						s.renderChoiceChip(c, tok, pal, mp, "", "btn-pl-play-all", "播放全部", true, func() {
-							s.dispatch(domain.Action{Kind: domain.ActionPlayTrackList, Tracks: list, Index: 0, SecondaryText: "playlist"})
-						})
-					}
-					s.renderDangerGhostButton(c, tok, pal, mp, "btn-pl-delete", "删除歌单", "删除歌单 "+selected.Playlist.Name, func() {
-						s.dispatch(domain.Action{Kind: domain.ActionDeletePlaylist, Int64Value: selID})
+						mygoui.Textf(c, "共 %d 首（可播放 %d 首）· 总时长 %s · 失效曲目将保留快照以便手动换源",
+							len(st.Entries), len(playable), formatStatsDuration(selected.TotalDurationMS)).
+							FontSize(tok.Metrics.FontXS).
+							TextColor(toColor(pal.textMuted))
 					})
 				})
-				mygoui.Textf(c, "共 %d 首（可播放 %d 首）· 总时长 %s · 失效曲目将保留快照以便手动换源",
-					len(st.Entries), len(playable), formatStatsDuration(selected.TotalDurationMS)).
-					FontSize(tok.Metrics.FontXS).
-					TextColor(toColor(pal.textMuted))
 			})
 
 			if len(st.Entries) == 0 {
@@ -203,6 +233,8 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 							FontSize(tok.Metrics.FontXS).
 							TextColor(toColor(pal.textMuted))
 
+						s.renderCoverThumb(c, fmt.Sprintf("pl-cover-%d", ent.Item.ID), tok, pal, disp.CoverRef, 38)
+
 						main := mygoui.Row(c.Key(fmt.Sprintf("pl-item-main-%d", ent.Item.ID))).
 							Grow(1).
 							Shrink(1).
@@ -214,13 +246,10 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 						if ent.Available {
 							main.Cursor(mygoui.CursorPointer).Role(mygoui.RoleButton).Label("播放 " + title).Focusable()
 							main.OnClick(func() {
-								playIdx := 0
-								for pi, pt := range playable {
-									if pt.Key == disp.Key {
-										playIdx = pi
-										break
-									}
-								}
+								// Address the entry by its row ID: the playable slice skips
+								// unavailable entries, and matching Track.Key could resolve to
+								// a different row than the one the user clicked.
+								playIdx := playIdxByItem[ent.Item.ID]
 								s.dispatch(domain.Action{Kind: domain.ActionPlayTrackList, Tracks: playable, Index: playIdx, SecondaryText: "playlist"})
 							})
 						}
@@ -272,7 +301,7 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 								s.dispatch(domain.Action{Kind: domain.ActionMovePlaylistItem, Int64Value: selID, SecondaryID: ent.Item.ID, Index: 1})
 							})
 						}
-						s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("pl-rm-%d", ent.Item.ID), "移除", "从歌单移除 "+title, func() {
+						s.renderConfirmDangerButton(c, tok, pal, mp, fmt.Sprintf("pl-rm-%d", ent.Item.ID), "移除", "确认移除？", "从歌单移除 "+title, func() {
 							s.dispatch(domain.Action{Kind: domain.ActionRemovePlaylistItem, Int64Value: selID, SecondaryID: ent.Item.ID})
 						})
 
@@ -339,7 +368,7 @@ func (s *Shell) renderTrackInspector(c *mygoui.Context, tok theme.Tokens, pal ui
 				cp := tr
 				s.dispatch(domain.Action{Kind: domain.ActionOpenRelink, Track: &cp})
 			})
-			s.renderDangerGhostButton(c, tok, pal, mp, "insp-remove", "移出曲库", "将 "+title+" 移出个人曲库", func() {
+			s.renderConfirmDangerButton(c, tok, pal, mp, "insp-remove-"+string(tr.Key), "移出曲库", "确认移出？", "将 "+title+" 移出个人曲库", func() {
 				s.dispatch(domain.Action{Kind: domain.ActionRemoveFromLibrary, TrackKey: tr.Key})
 				s.dispatch(domain.Action{Kind: domain.ActionInspectTrack, TrackKey: ""})
 			})
@@ -401,6 +430,7 @@ func (s *Shell) renderRelinkOverlay(c *mygoui.Context, tok theme.Tokens, pal uiP
 	if s.relinkQueryKey != relink.OldTrack.Key {
 		s.relinkQueryKey = relink.OldTrack.Key
 		s.relinkQueryDraft = relink.Query
+		s.relinkFocus = true
 	}
 	runSearch := func() {
 		s.dispatch(domain.Action{Kind: domain.ActionSearchRelink, StringValue: s.relinkQueryDraft})
@@ -450,6 +480,7 @@ func (s *Shell) renderRelinkOverlay(c *mygoui.Context, tok theme.Tokens, pal uiP
 				mygoui.SearchField(c.Key("relink-search-input"), &s.relinkQueryDraft).
 					Grow(1).
 					MinWidth(0).
+					FocusBind(&s.relinkFocus, true).
 					Placeholder("输入曲名、艺人或音源 ID 筛选可用缓存曲目").
 					Label("搜索换源候选曲目").
 					OnChange(runSearch).
@@ -503,6 +534,9 @@ func (s *Shell) renderDangerGhostButton(c *mygoui.Context, tok theme.Tokens, pal
 		Role(mygoui.RoleButton).
 		Label(label).
 		Focusable()
+	if onClick == nil {
+		btn.Disabled(true)
+	}
 	hovered := btn.Hovered()
 	pressed := btn.Pressed()
 	bg := mygoui.Transparent
@@ -520,6 +554,43 @@ func (s *Shell) renderDangerGhostButton(c *mygoui.Context, tok theme.Tokens, pal
 	btn.Children(func() {
 		mygoui.Text(c, text).FontSize(tok.Metrics.FontSM).TextColor(toColor(fg)).NoWrap()
 	})
+}
+
+// renderConfirmDangerButton guards a destructive action behind a second click:
+// the first click arms the button for confirmActionWindow, the second executes.
+// This keeps one stray click from deleting user data while avoiding a modal.
+// The armed state is re-checked inside the click handler so an expired arm never
+// executes just because no frame was rendered since the timeout.
+func (s *Shell) renderConfirmDangerButton(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, key, text, confirmText, label string, onClick func()) {
+	armed := s.confirmActionKey == key && time.Now().Before(s.confirmActionUntil)
+	if armed {
+		text = confirmText
+		label = "再次点击确认：" + label
+	}
+	s.renderDangerGhostButton(c, tok, pal, mp, key, text, label, func() {
+		if s.confirmActionKey == key && time.Now().Before(s.confirmActionUntil) {
+			s.confirmActionKey = ""
+			s.confirmActionUntil = time.Time{}
+			onClick()
+			return
+		}
+		s.confirmActionKey = key
+		s.confirmActionUntil = time.Now().Add(confirmActionWindow)
+	})
+}
+
+// playlistCoverRef prefers the summary's stored artwork and falls back to the
+// first loaded entry that has a cached cover.
+func playlistCoverRef(summary *domain.PlaylistSummary, entries []domain.PlaylistEntry) string {
+	if summary != nil && summary.CoverRef != "" {
+		return summary.CoverRef
+	}
+	for _, e := range entries {
+		if ref := e.DisplayTrack().CoverRef; ref != "" {
+			return ref
+		}
+	}
+	return ""
 }
 
 func formatStatsDuration(ms int64) string {

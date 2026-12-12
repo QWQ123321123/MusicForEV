@@ -135,6 +135,9 @@ type Instance struct {
 	exports *goja.Object
 	rtDirty bool
 
+	moeMu sync.Mutex
+	mygo  *moeRuntime
+
 	timersMu    sync.Mutex
 	nextTimerID int64
 	timers      map[int64]*time.Timer
@@ -200,7 +203,7 @@ func NewInstance(opts InstanceOptions) (*Instance, error) {
 		mediaGuard:     mediaGuard,
 		procs:          procs,
 		fetchClient:    guard.NewHTTPClient(defaultFetchTimeout),
-		streamClient:   mediaGuard.NewHTTPClient(0),
+		streamClient:   mediaGuard.NewStreamingHTTPClient(),
 		loopbackClient: newLoopbackProxyClient(procs),
 		kv:             opts.KV,
 		kvQuota:        quota,
@@ -304,6 +307,7 @@ func (i *Instance) Close() {
 			i.procs.CloseAll()
 		}
 		i.interruptActive(errPluginClosed)
+		i.closeMoeRuntime()
 		<-i.doneCh
 		i.fetchClient.CloseIdleConnections()
 		i.streamClient.CloseIdleConnections()
@@ -345,10 +349,12 @@ func newLoopbackProxyClient(procs *ProcessManager) *http.Client {
 			}
 			return dialer.DialContext(ctx, network, addr)
 		},
-		MaxIdleConns:        4,
+		MaxIdleConns:        8,
+		MaxIdleConnsPerHost: 4,
 		IdleConnTimeout:     30 * time.Second,
 		DisableCompression:  true,
 		ForceAttemptHTTP2:   false,
+		ReadBufferSize:      64 * 1024,
 	}
 	return &http.Client{
 		Transport: tr,
@@ -359,6 +365,12 @@ func newLoopbackProxyClient(procs *ProcessManager) *http.Client {
 }
 
 func (i *Instance) interruptActive(reason error) {
+	i.moeMu.Lock()
+	mygo := i.mygo
+	i.moeMu.Unlock()
+	if mygo != nil {
+		mygo.interrupt(reason)
+	}
 	i.rtMu.Lock()
 	rt := i.rt
 	i.rtMu.Unlock()
@@ -480,6 +492,9 @@ func (i *Instance) submit(ctx context.Context, fn func(context.Context) (any, er
 }
 
 func (i *Instance) ensureRuntimeOnWorker(ctx context.Context) error {
+	if i.isMyGo() {
+		return i.ensureMoeRuntimeOnWorker(ctx)
+	}
 	i.rtMu.Lock()
 	clean := i.rt != nil && !i.rtDirty
 	i.rtMu.Unlock()
@@ -637,6 +652,9 @@ func (i *Instance) callHook(ctx context.Context, name string, args ...any) (any,
 	return i.submit(ctx, func(runCtx context.Context) (any, error) {
 		if err := i.ensureRuntimeOnWorker(runCtx); err != nil {
 			return nil, err
+		}
+		if i.isMyGo() {
+			return i.callMoeHook(runCtx, name, args...)
 		}
 		fnVal := i.exports.Get(name)
 		if fnVal == nil || goja.IsUndefined(fnVal) || goja.IsNull(fnVal) {

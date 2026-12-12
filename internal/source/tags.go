@@ -70,7 +70,9 @@ func readAudioTags(path, ext string, size int64) parsedTags {
 	return out
 }
 
-func persistCoverBytes(coversDir string, data []byte, ext string) string {
+// PersistCoverBytes atomically stores cover bytes in coversDir and returns the cache filename.
+// Identical bytes deduplicate to the same content-addressed name.
+func PersistCoverBytes(coversDir string, data []byte, ext string) string {
 	if len(data) == 0 || len(data) > 16*1024*1024 || coversDir == "" {
 		return ""
 	}

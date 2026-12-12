@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -195,8 +196,8 @@ func TestPlaylistSnapshotSurvivesPluginUninstallAndRelinkMigratesAtomically(t *t
 		t.Fatalf("CreatePlaylist: %v", err)
 	}
 	other := makeTrack("local", "keep", "Fireplace", "Ken", 150_000)
-	if err := st.AddTracksToPlaylist(ctx, pl.ID, []domain.Track{oldTr, other}); err != nil {
-		t.Fatalf("AddTracksToPlaylist: %v", err)
+	if added, err := st.AddTracksToPlaylist(ctx, pl.ID, []domain.Track{oldTr, other}); err != nil || added != 2 {
+		t.Fatalf("AddTracksToPlaylist: added=%d err=%v", added, err)
 	}
 
 	// Uninstall plugA -> personal metadata and playlist snapshot survive, row marked unavailable.
@@ -249,6 +250,153 @@ func TestPlaylistSnapshotSurvivesPluginUninstallAndRelinkMigratesAtomically(t *t
 	rows, err := st.db.Query(ctx, `SELECT source_id FROM play_events WHERE track_key = ? ORDER BY started_at ASC`, string(newTr.Key))
 	if err != nil || len(rows.Values) != 2 || asString(rows.Values[0][0]) != "plugA" || asString(rows.Values[1][0]) != "plugB" {
 		t.Fatalf("unexpected migrated play_events source_ids: %+v err=%v", rows.Values, err)
+	}
+}
+
+func TestPlaylistAddSkipsDuplicateTracks(t *testing.T) {
+	ctx := context.Background()
+	st := openMemoryStore(t)
+	pl, err := st.CreatePlaylist(ctx, "No Repeats", "")
+	if err != nil {
+		t.Fatalf("CreatePlaylist: %v", err)
+	}
+	tr := makeTrack("local", "dup", "Only Once", "Mio", 180_000)
+	other := makeTrack("local", "other", "Second", "Mio", 190_000)
+
+	if added, err := st.AddTracksToPlaylist(ctx, pl.ID, []domain.Track{tr}); err != nil || added != 1 {
+		t.Fatalf("first add: added=%d err=%v", added, err)
+	}
+	if added, err := st.AddTracksToPlaylist(ctx, pl.ID, []domain.Track{tr}); err != nil || added != 0 {
+		t.Fatalf("duplicate add must be a no-op: added=%d err=%v", added, err)
+	}
+	// A batch mixing a duplicate and a new track inserts only the new one.
+	if added, err := st.AddTracksToPlaylist(ctx, pl.ID, []domain.Track{tr, other}); err != nil || added != 1 {
+		t.Fatalf("mixed batch: added=%d err=%v", added, err)
+	}
+	entries, err := st.ListPlaylistItems(ctx, pl.ID)
+	if err != nil {
+		t.Fatalf("ListPlaylistItems: %v", err)
+	}
+	if len(entries) != 2 || entries[0].Item.TrackKey != tr.Key || entries[1].Item.TrackKey != other.Key {
+		t.Fatalf("expected exactly two unique playlist entries, got %+v", entries)
+	}
+	// Duplicate adds still keep the track enrolled in the personal library.
+	rows, err := st.db.Query(ctx, `SELECT in_library FROM track_user_meta WHERE track_key = ?`, string(tr.Key))
+	if err != nil || len(rows.Values) != 1 || len(rows.Values[0]) != 1 || asInt64(rows.Values[0][0]) != 1 {
+		t.Fatalf("expected duplicate add to keep in_library, rows=%+v err=%v", rows.Values, err)
+	}
+}
+
+func TestListPlaylistsPicksFirstItemArtwork(t *testing.T) {
+	ctx := context.Background()
+	st := openMemoryStore(t)
+
+	noCover := makeTrack("local", "artless", "No Art", "Mio", 100_000)
+	covered := makeTrack("demo", "art-1", "With Art", "Aoi", 120_000)
+	laterCover := makeTrack("demo", "art-2", "Later Art", "Aoi", 130_000)
+	for _, tr := range []domain.Track{noCover, covered, laterCover} {
+		if err := st.CollectTrack(ctx, tr); err != nil {
+			t.Fatalf("CollectTrack(%s): %v", tr.Key, err)
+		}
+	}
+	if err := st.UpdateTrackCoverRef(ctx, covered.Key, "cover-demo-art-1.jpg"); err != nil {
+		t.Fatalf("UpdateTrackCoverRef(covered): %v", err)
+	}
+	if err := st.UpdateTrackCoverRef(ctx, laterCover.Key, "cover-demo-art-2.jpg"); err != nil {
+		t.Fatalf("UpdateTrackCoverRef(later): %v", err)
+	}
+
+	mixed, err := st.CreatePlaylist(ctx, "Mixed", "")
+	if err != nil {
+		t.Fatalf("CreatePlaylist(Mixed): %v", err)
+	}
+	if _, err := st.AddTracksToPlaylist(ctx, mixed.ID, []domain.Track{noCover, covered, laterCover}); err != nil {
+		t.Fatalf("AddTracksToPlaylist(Mixed): %v", err)
+	}
+	artless, err := st.CreatePlaylist(ctx, "Artless", "")
+	if err != nil {
+		t.Fatalf("CreatePlaylist(Artless): %v", err)
+	}
+	if _, err := st.AddTracksToPlaylist(ctx, artless.ID, []domain.Track{noCover}); err != nil {
+		t.Fatalf("AddTracksToPlaylist(Artless): %v", err)
+	}
+
+	summaries, err := st.ListPlaylists(ctx)
+	if err != nil {
+		t.Fatalf("ListPlaylists: %v", err)
+	}
+	byName := make(map[string]domain.PlaylistSummary, len(summaries))
+	for _, summary := range summaries {
+		byName[summary.Playlist.Name] = summary
+	}
+	got, ok := byName["Mixed"]
+	if !ok {
+		t.Fatalf("expected Mixed playlist summary, got %+v", summaries)
+	}
+	// The first item with artwork wins, and its owning source travels with it so
+	// remote artwork can be fetched through the right plugin whitelist.
+	if got.CoverRef != "cover-demo-art-1.jpg" || got.CoverSourceID != "demo" {
+		t.Fatalf("expected first covered item artwork, got ref=%q source=%q", got.CoverRef, got.CoverSourceID)
+	}
+	if got.TrackCount != 3 {
+		t.Fatalf("expected 3 counted tracks, got %d", got.TrackCount)
+	}
+	if summary, ok := byName["Artless"]; !ok {
+		t.Fatalf("expected Artless playlist summary, got %+v", summaries)
+	} else if summary.CoverRef != "" || summary.CoverSourceID != "" {
+		t.Fatalf("expected no artwork for artless playlist, got ref=%q source=%q", summary.CoverRef, summary.CoverSourceID)
+	}
+}
+
+func TestPlaylistDedupeMigrationCollapsesLegacyDuplicates(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "legacy-playlists.db")
+	st, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	pl, err := st.CreatePlaylist(ctx, "Legacy Mix", "")
+	if err != nil {
+		t.Fatalf("CreatePlaylist: %v", err)
+	}
+	// Roll the database back to the pre-v4 shape: no unique backstop, no v4 marker,
+	// and duplicate rows that the old append-only insert could produce.
+	if _, err := st.db.Execute(ctx, `DROP INDEX IF EXISTS idx_playlist_items_unique_track`); err != nil {
+		t.Fatalf("drop unique index: %v", err)
+	}
+	if _, err := st.db.Execute(ctx, `DELETE FROM schema_migrations WHERE version = 4`); err != nil {
+		t.Fatalf("forget migration v4: %v", err)
+	}
+	for pos := 0; pos < 2; pos++ {
+		_, err := st.db.Execute(ctx, `INSERT INTO playlist_items (
+			playlist_id, position, track_key, snap_title, snap_artist, snap_album, snap_duration_ms, added_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			pl.ID, int64(pos), "local:dup", "Duplicate", "Mio", "Album", int64(120_000), int64(1_700_000_000))
+		if err != nil {
+			t.Fatalf("plant legacy duplicate %d: %v", pos, err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	s2, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("re-Open: %v", err)
+	}
+	defer s2.Close()
+	entries, err := s2.ListPlaylistItems(ctx, pl.ID)
+	if err != nil || len(entries) != 1 || entries[0].Item.TrackKey != "local:dup" {
+		t.Fatalf("expected legacy duplicates collapsed to one entry, entries=%+v err=%v", entries, err)
+	}
+	if ver, err := s2.SchemaVersion(ctx); err != nil || ver != 4 {
+		t.Fatalf("SchemaVersion = (%d, %v), want (4, nil)", ver, err)
+	}
+	if _, err := s2.db.Execute(ctx, `INSERT INTO playlist_items (
+		playlist_id, position, track_key, snap_title, snap_artist, snap_album, snap_duration_ms, added_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		pl.ID, int64(9), "local:dup", "Duplicate", "Mio", "Album", int64(120_000), int64(1_700_000_001)); err == nil {
+		t.Fatal("unique index must reject duplicate (playlist_id, track_key) rows")
 	}
 }
 
@@ -316,7 +464,7 @@ func TestSanitizedBackupRoundTripExcludesSecretsAndIsIdempotent(t *testing.T) {
 	tg, _ := src.CreateTag(ctx, "mood/warm", "")
 	_, _ = src.ToggleTrackTag(ctx, tr, tg.ID)
 	pl, _ := src.CreatePlaylist(ctx, "Desk", "calm work")
-	_ = src.AddTracksToPlaylist(ctx, pl.ID, []domain.Track{tr})
+	_, _ = src.AddTracksToPlaylist(ctx, pl.ID, []domain.Track{tr})
 	_ = src.EnsureDefaultSmartPlaylists(ctx)
 	_ = src.SaveCachedLyrics(ctx, domain.LyricDocument{
 		TrackKey: tr.Key, SourceID: "manual", Format: domain.LyricFormatPlain, SelectedManually: true,
@@ -393,6 +541,30 @@ func TestStoreTrackLyricOffsetPersistence(t *testing.T) {
 	meta, err := st.LoadTrackUserSummaries(ctx)
 	if err != nil || !meta[tr.Key].Liked || !meta[tr.Key].InLibrary {
 		t.Fatalf("updating lyric offset should preserve liked/in_library flags: %+v err=%v", meta[tr.Key], err)
+	}
+}
+
+func TestUpdateTrackCoverRefPersistsResolvedCacheName(t *testing.T) {
+	ctx := context.Background()
+	st := openMemoryStore(t)
+	tr := makeTrack("local", "auto-cover", "No Art", "Mio", 180_000)
+	if err := st.UpsertCachedTracks(ctx, []domain.Track{tr}); err != nil {
+		t.Fatalf("UpsertCachedTracks: %v", err)
+	}
+	if err := st.UpdateTrackCoverRef(ctx, tr.Key, "abc123.jpg"); err != nil {
+		t.Fatalf("UpdateTrackCoverRef: %v", err)
+	}
+	got, err := st.GetTracksByKeys(ctx, []domain.TrackKey{tr.Key})
+	if err != nil || got[tr.Key].CoverRef != "abc123.jpg" {
+		t.Fatalf("expected resolved cover persisted, got %+v err=%v", got[tr.Key], err)
+	}
+	// A failed later lookup must never erase the resolved reference.
+	if err := st.UpdateTrackCoverRef(ctx, tr.Key, "  "); err != nil {
+		t.Fatalf("empty UpdateTrackCoverRef: %v", err)
+	}
+	got, _ = st.GetTracksByKeys(ctx, []domain.TrackKey{tr.Key})
+	if got[tr.Key].CoverRef != "abc123.jpg" {
+		t.Fatalf("empty ref cleared persisted cover: %+v", got[tr.Key])
 	}
 }
 

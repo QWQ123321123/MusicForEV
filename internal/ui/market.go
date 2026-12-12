@@ -85,7 +85,18 @@ func filterMarketEntries(m domain.MarketState) []domain.MarketEntry {
 	return out
 }
 
+// renderMarketTab merges the subscription marketplace and GitHub community
+// discovery into one 插件市场 tab: marketplace feeds first, then live community
+// plugin discovery.
 func (s *Shell) renderMarketTab(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+	mygoui.Column(c.Key("market-tab-root")).FillWidth().Gap(tok.Metrics.SpaceXL).Children(func() {
+		s.renderMarketCatalog(c, tok, pal, mp, snap)
+		mygoui.Box(c.Key("market-community-divider")).FillWidth().Height(1).Background(toColor(pal.divider))
+		s.renderCommunitySection(c, tok, pal, mp, snap)
+	})
+}
+
+func (s *Shell) renderMarketCatalog(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	mk := snap.Market
 	if len(mk.Sources) == 0 {
 		card := s.newSurfaceCard(c.Key("market-empty-sources"), tok, pal, mp)
@@ -98,7 +109,7 @@ func (s *Shell) renderMarketTab(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 				FontSize(tok.Metrics.FontBody).
 				TextColor(toColor(pal.textSecondary)).
 				LineHeight(1.7)
-			mygoui.Text(c, "所有下载包均在宿主侧强制校验文件大小与 SHA-256（支持可选 Ed25519 发布者签名），安装与更新前会比对真实权限并弹出预览确认。").
+			mygoui.Text(c, "尚未添加订阅源时，可直接使用下方 GitHub 社区发现检索并安装公开插件仓库；所有下载包均在宿主侧强制校验文件大小与 SHA-256（支持可选 Ed25519 发布者签名），安装与更新前会比对真实权限并弹出预览确认。").
 				FontSize(tok.Metrics.FontXS).
 				TextColor(toColor(pal.textMuted)).
 				LineHeight(1.6)
@@ -122,7 +133,7 @@ func (s *Shell) renderMarketTab(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 	filtered := filterMarketEntries(mk)
 	allTags := collectMarketTags(mk.Entries)
 
-	mygoui.Column(c.Key("market-tab-root")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
+	mygoui.Column(c.Key("market-catalog-root")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
 		mygoui.Row(c.Key("market-search-row")).FillWidth().Gap(8).AlignItems(mygoui.Center).Children(func() {
 			mygoui.SearchField(c.Key("market-search-input"), &s.marketQuery).
 				Grow(1).
@@ -224,7 +235,7 @@ func (s *Shell) renderMarketTab(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 				for _, e := range filtered {
 					entry := e
 					active := entry.Key == selected.Key
-					card := mygoui.Column(c.Key("mk-item-" + entry.Key)).
+					card := mygoui.Column(c.Key("mk-item-"+entry.Key)).
 						FillWidth().
 						Padding(12, 14, 12, 14).
 						Gap(4).
@@ -301,7 +312,7 @@ func (s *Shell) renderMarketTab(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 func (s *Shell) renderMarketDetailCard(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, e domain.MarketEntry, downloadingID string) {
 	card := s.newSurfaceCard(c.Key("mk-detail-"+e.Key), tok, pal, mp)
 	card.Children(func() {
-		mygoui.Row(c.Key("mkd-head-"+e.ID)).FillWidth().Gap(10).AlignItems(mygoui.Center).Wrap().Children(func() {
+		mygoui.Row(c.Key("mkd-head-" + e.ID)).FillWidth().Gap(10).AlignItems(mygoui.Center).Wrap().Children(func() {
 			mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
 				mygoui.Text(c, e.Name).FontSize(tok.Metrics.FontHeading).FontWeight(600).TextColor(toColor(pal.textPrimary))
 				meta := fmt.Sprintf("%s · v%s", e.ID, e.Version)
@@ -376,7 +387,7 @@ func (s *Shell) renderMarketDetailCard(c *mygoui.Context, tok theme.Tokens, pal 
 
 		if e.Changelog != "" {
 			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider))
-			mygoui.Column(c.Key("mkd-log-"+e.ID)).FillWidth().Gap(4).Children(func() {
+			mygoui.Column(c.Key("mkd-log-" + e.ID)).FillWidth().Gap(4).Children(func() {
 				mygoui.Text(c, "更新日志").FontSize(tok.Metrics.FontXS).FontWeight(600).TextColor(toColor(pal.textPrimary))
 				mygoui.Text(c, e.Changelog).FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary)).LineHeight(1.55)
 			})
@@ -409,6 +420,17 @@ func (s *Shell) renderMarketSourcesTab(c *mygoui.Context, tok theme.Tokens, pal 
 			SecondaryText: name,
 		})
 	}
+	canAddSource := strings.TrimSpace(s.marketURLDraft) != ""
+	addSource := submitAdd
+	if !canAddSource {
+		// Keep the primary action disabled until there is a URL; previously the
+		// button stayed enabled and silently ignored the click.
+		addSource = nil
+	}
+	var refreshAll func()
+	if !snap.Market.Busy {
+		refreshAll = func() { s.dispatch(domain.Action{Kind: domain.ActionRefreshMarket}) }
+	}
 
 	mygoui.Column(c.Key("market-sources-root")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
 		addCard := s.newSurfaceCard(c.Key("market-add-source-card"), tok, pal, mp)
@@ -433,7 +455,7 @@ func (s *Shell) renderMarketSourcesTab(c *mygoui.Context, tok theme.Tokens, pal 
 					OnSubmit(submitAdd)
 			})
 			mygoui.Row(c.Key("ms-add-actions")).Wrap().Gap(8).AlignItems(mygoui.Center).Children(func() {
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-add-market-source", "添加订阅源", true, submitAdd)
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-add-market-source", "添加订阅源", true, addSource)
 				s.renderGhostButton(c, tok, pal, mp, "btn-add-demo-source", "一键载入本地示例源", "载入离线 Mock Catalog 示例源", func() {
 					s.dispatch(domain.Action{Kind: domain.ActionAddDemoMarketSource})
 				})
@@ -443,11 +465,7 @@ func (s *Shell) renderMarketSourcesTab(c *mygoui.Context, tok theme.Tokens, pal 
 					if snap.Market.Busy {
 						lbl = "同步中…"
 					}
-					s.renderGhostButton(c, tok, pal, mp, "btn-refresh-all-sources", lbl, "刷新全部已启用订阅源", func() {
-						if !snap.Market.Busy {
-							s.dispatch(domain.Action{Kind: domain.ActionRefreshMarket})
-						}
-					})
+					s.renderGhostButton(c, tok, pal, mp, "btn-refresh-all-sources", lbl, "刷新全部已启用订阅源", refreshAll)
 				}
 			})
 		})
@@ -463,7 +481,7 @@ func (s *Shell) renderMarketSourcesTab(c *mygoui.Context, tok theme.Tokens, pal 
 			sid := item.ID
 			card := s.newSurfaceCard(c.Key("ms-card-"+sid), tok, pal, mp)
 			card.Children(func() {
-				mygoui.Row(c.Key("ms-head-"+sid)).FillWidth().Gap(8).AlignItems(mygoui.Center).Wrap().Children(func() {
+				mygoui.Row(c.Key("ms-head-" + sid)).FillWidth().Gap(8).AlignItems(mygoui.Center).Wrap().Children(func() {
 					mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(2).Children(func() {
 						title := item.Name
 						if title == "" {
@@ -497,12 +515,14 @@ func (s *Shell) renderMarketSourcesTab(c *mygoui.Context, tok theme.Tokens, pal 
 							s.dispatch(domain.Action{Kind: domain.ActionMoveMarketSource, StringValue: sid, Index: 1})
 						})
 					}
-					s.renderGhostButton(c, tok, pal, mp, "ms-sync-"+sid, "刷新", "刷新订阅源 "+item.Name, func() {
-						if !snap.Market.Busy {
+					var refreshOne func()
+					if !snap.Market.Busy {
+						refreshOne = func() {
 							s.dispatch(domain.Action{Kind: domain.ActionRefreshMarket, StringValue: sid})
 						}
-					})
-					s.renderGhostButton(c, tok, pal, mp, "ms-del-"+sid, "删除", "删除订阅源 "+item.Name, func() {
+					}
+					s.renderGhostButton(c, tok, pal, mp, "ms-sync-"+sid, "刷新", "刷新订阅源 "+item.Name, refreshOne)
+					s.renderConfirmDangerButton(c, tok, pal, mp, "ms-del-"+sid, "删除", "确认删除？", "删除订阅源 "+item.Name, func() {
 						s.dispatch(domain.Action{Kind: domain.ActionRemoveMarketSource, StringValue: sid})
 					})
 				})
@@ -522,7 +542,9 @@ func (s *Shell) renderMarketSourcesTab(c *mygoui.Context, tok theme.Tokens, pal 
 	})
 }
 
-func (s *Shell) renderCommunityTab(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+// renderCommunitySection renders GitHub topic discovery and direct repository
+// installs. It is embedded at the bottom of the merged 插件市场 tab.
+func (s *Shell) renderCommunitySection(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	comm := snap.Market.Community
 	submitInstall := func() {
 		raw := strings.TrimSpace(s.githubRepoDraft)
@@ -536,8 +558,28 @@ func (s *Shell) renderCommunityTab(c *mygoui.Context, tok theme.Tokens, pal uiPa
 			s.dispatch(domain.Action{Kind: domain.ActionRefreshCommunityPlugins, StringValue: s.communityQuery})
 		}
 	}
+	canInstall := strings.TrimSpace(s.githubRepoDraft) != "" && comm.InstallingRef == ""
+	installBtn := submitInstall
+	if !canInstall {
+		installBtn = nil
+	}
+	var refreshCommunity func()
+	if !comm.Busy {
+		refreshCommunity = submitSearch
+	}
 
-	mygoui.Column(c.Key("community-tab-root")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
+	mygoui.Column(c.Key("community-section-root")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
+		mygoui.Column(c.Key("community-section-head")).FillWidth().Gap(3).Children(func() {
+			mygoui.Text(c, "GITHUB 社区发现").
+				FontSize(tok.Metrics.FontXS).
+				FontWeight(600).
+				TextColor(toColor(pal.accent))
+			mygoui.Text(c, "订阅源之外，也可以直接检索 GitHub topic:mygo-music-plugin 的公开插件仓库，或粘贴任意仓库地址 / 协议链接安装。").
+				FontSize(tok.Metrics.FontXS).
+				TextColor(toColor(pal.textMuted)).
+				LineHeight(1.5)
+		})
+
 		// Direct GitHub repository / deep-link paste installer card.
 		installCard := s.newSurfaceCard(c.Key("community-install-card"), tok, pal, mp)
 		installCard.Children(func() {
@@ -560,7 +602,7 @@ func (s *Shell) renderCommunityTab(c *mygoui.Context, tok theme.Tokens, pal uiPa
 				if comm.InstallingRef != "" {
 					btnLabel = "下载校验中…"
 				}
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-github-install", btnLabel, true, submitInstall)
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-github-install", btnLabel, true, installBtn)
 			})
 			mygoui.Text(c, "兼容与安全说明：支持单文件 playback: \"stream\" 的 MyGo Music 社区插件（含 requestHeaders、扫码登录与受控白名单子进程如 ffmpeg / yt-dlp）；子进程权限安装后默认关闭，需在插件详情中手动授权后才允许执行，始终禁止 cmd/pwsh/sh 等系统 Shell。").
 				FontSize(tok.Metrics.FontXS).
@@ -580,7 +622,7 @@ func (s *Shell) renderCommunityTab(c *mygoui.Context, tok theme.Tokens, pal uiPa
 			if comm.Busy {
 				refLabel = "查询中…"
 			}
-			s.renderChoiceChip(c, tok, pal, mp, "", "btn-community-refresh", refLabel, false, submitSearch)
+			s.renderChoiceChip(c, tok, pal, mp, "", "btn-community-refresh", refLabel, false, refreshCommunity)
 		})
 
 		if comm.Error != "" {
@@ -610,7 +652,7 @@ func (s *Shell) renderCommunityTab(c *mygoui.Context, tok theme.Tokens, pal uiPa
 				fullName := item.FullName
 				card := s.newSurfaceCard(c.Key(fmt.Sprintf("comm-repo-%d-%s", i, fullName)), tok, pal, mp)
 				card.Children(func() {
-					mygoui.Row(c.Key("comm-head-"+fullName)).FillWidth().Gap(10).AlignItems(mygoui.Center).Wrap().Children(func() {
+					mygoui.Row(c.Key("comm-head-" + fullName)).FillWidth().Gap(10).AlignItems(mygoui.Center).Wrap().Children(func() {
 						mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(3).Children(func() {
 							mygoui.Text(c, item.Name).
 								FillWidth().
@@ -659,7 +701,7 @@ func (s *Shell) renderCommunityTab(c *mygoui.Context, tok theme.Tokens, pal uiPa
 					}
 
 					if len(item.Topics) > 0 {
-						mygoui.Row(c.Key("comm-topics-"+fullName)).FillWidth().Wrap().Gap(6).Children(func() {
+						mygoui.Row(c.Key("comm-topics-" + fullName)).FillWidth().Wrap().Gap(6).Children(func() {
 							limit := min(len(item.Topics), 6)
 							for ti := range limit {
 								topic := item.Topics[ti]

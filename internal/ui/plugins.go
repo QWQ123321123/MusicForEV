@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
@@ -52,8 +53,17 @@ func (s *Shell) syncPluginDraft(info domain.PluginInfo) {
 	}
 }
 
+// legacyCommunityTab is the retired standalone tab ID still found in snapshots
+// created by older builds; it now maps onto the merged market tab.
+const legacyCommunityTab domain.PluginsTab = "community"
+
 func (s *Shell) renderPluginsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	activeTab := snap.Market.Tab
+	if activeTab == legacyCommunityTab {
+		// Community discovery used to be a separate tab; keep legacy snapshots
+		// on the merged marketplace tab instead of falling back to "installed".
+		activeTab = domain.PluginsTabMarket
+	}
 	if !activeTab.Valid() {
 		activeTab = domain.PluginsTabInstalled
 	}
@@ -62,13 +72,9 @@ func (s *Shell) renderPluginsPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 	if updateCount > 0 {
 		installedLabel = fmt.Sprintf("已安装（%d · %d 更新）", len(snap.Plugins), updateCount)
 	}
-	communityLabel := "社区发现"
-	if len(snap.Market.Community.Repos) > 0 {
-		communityLabel = fmt.Sprintf("社区发现（%d）", len(snap.Market.Community.Repos))
-	}
 	marketLabel := "插件市场"
-	if len(snap.Market.Entries) > 0 {
-		marketLabel = fmt.Sprintf("插件市场（%d）", len(snap.Market.Entries))
+	if n := len(snap.Market.Entries) + len(snap.Market.Community.Repos); n > 0 {
+		marketLabel = fmt.Sprintf("插件市场（%d）", n)
 	}
 	sourcesLabel := "订阅源"
 	if len(snap.Market.Sources) > 0 {
@@ -79,9 +85,6 @@ func (s *Shell) renderPluginsPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 		mygoui.Row(c.Key("plugins-tabs")).FillWidth().Wrap().Gap(6).AlignItems(mygoui.Center).Children(func() {
 			s.renderChoiceChip(c, tok, pal, mp, "plugins-tab", "ptab-installed", installedLabel, activeTab == domain.PluginsTabInstalled, func() {
 				s.dispatch(domain.Action{Kind: domain.ActionSetPluginsTab, PluginsTab: domain.PluginsTabInstalled})
-			})
-			s.renderChoiceChip(c, tok, pal, mp, "plugins-tab", "ptab-community", communityLabel, activeTab == domain.PluginsTabCommunity, func() {
-				s.dispatch(domain.Action{Kind: domain.ActionSetPluginsTab, PluginsTab: domain.PluginsTabCommunity})
 			})
 			s.renderChoiceChip(c, tok, pal, mp, "plugins-tab", "ptab-market", marketLabel, activeTab == domain.PluginsTabMarket, func() {
 				s.dispatch(domain.Action{Kind: domain.ActionSetPluginsTab, PluginsTab: domain.PluginsTabMarket})
@@ -96,9 +99,6 @@ func (s *Shell) renderPluginsPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 		}
 
 		switch activeTab {
-		case domain.PluginsTabCommunity:
-			s.renderCommunityTab(c, tok, pal, mp, snap)
-			return
 		case domain.PluginsTabMarket:
 			s.renderMarketTab(c, tok, pal, mp, snap)
 			return
@@ -156,7 +156,7 @@ func (s *Shell) renderPluginsPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 				for _, p := range snap.Plugins {
 					pid := p.Manifest.ID
 					active := pid == selected.Manifest.ID
-					item := mygoui.Column(c.Key("plugin-item-" + pid)).
+					item := mygoui.Column(c.Key("plugin-item-"+pid)).
 						FillWidth().
 						Padding(12, 14, 12, 14).
 						Gap(4).
@@ -365,7 +365,7 @@ func (s *Shell) renderPluginDetailCard(c *mygoui.Context, tok theme.Tokens, pal 
 
 	card := s.newSurfaceCard(c.Key("plugin-detail-"+pid), tok, pal, mp)
 	card.Children(func() {
-		mygoui.Row(c.Key("pd-head-"+pid)).FillWidth().Gap(10).AlignItems(mygoui.Center).Wrap().Children(func() {
+		mygoui.Row(c.Key("pd-head-" + pid)).FillWidth().Gap(10).AlignItems(mygoui.Center).Wrap().Children(func() {
 			mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
 				mygoui.Text(c, mf.Name).FontSize(tok.Metrics.FontHeading).FontWeight(600).TextColor(toColor(pal.textPrimary))
 				sub := pid
@@ -403,7 +403,7 @@ func (s *Shell) renderPluginDetailCard(c *mygoui.Context, tok theme.Tokens, pal 
 			s.renderGhostButton(c, tok, pal, mp, "btn-plugin-reload-"+pid, "重载", "重载插件 "+mf.Name, func() {
 				s.dispatch(domain.Action{Kind: domain.ActionReloadPlugin, PluginID: pid})
 			})
-			s.renderGhostButton(c, tok, pal, mp, "btn-plugin-uninstall-"+pid, "卸载", "卸载插件 "+mf.Name, func() {
+			s.renderConfirmDangerButton(c, tok, pal, mp, "btn-plugin-uninstall-"+pid, "卸载", "确认卸载？", "卸载插件 "+mf.Name, func() {
 				s.dispatch(domain.Action{Kind: domain.ActionUninstallPlugin, PluginID: pid})
 			})
 		})
@@ -436,7 +436,7 @@ func (s *Shell) renderPluginDetailCard(c *mygoui.Context, tok theme.Tokens, pal 
 
 		// Per-source loudness offset control.
 		mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider))
-		mygoui.Row(c.Key("pd-gain-"+pid)).FillWidth().AlignItems(mygoui.Center).Gap(8).Children(func() {
+		mygoui.Row(c.Key("pd-gain-" + pid)).FillWidth().AlignItems(mygoui.Center).Gap(8).Children(func() {
 			mygoui.Column(c).Grow(1).Gap(2).Children(func() {
 				mygoui.Text(c, "音源响度微调").FontSize(tok.Metrics.FontSM).FontWeight(500).TextColor(toColor(pal.textPrimary))
 				mygoui.Text(c, "与曲目 ReplayGain 和单曲偏移叠加，用于平衡不同在线插件音量差异。").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
@@ -534,13 +534,13 @@ func (s *Shell) hasUnsavedPluginDraft(info domain.PluginInfo) bool {
 func (s *Shell) renderPluginSettingsForm(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, info domain.PluginInfo) {
 	pid := info.Manifest.ID
 	fields := info.Manifest.Settings
-	mygoui.Column(c.Key("pd-settings-"+pid)).FillWidth().Gap(12).Children(func() {
+	mygoui.Column(c.Key("pd-settings-" + pid)).FillWidth().Gap(12).Children(func() {
 		mygoui.Text(c, "插件配置").FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
 		for i, f := range fields {
 			idx := i
 			field := f
 			fieldKey := field.Key
-			mygoui.Column(c.Key("pf-"+pid+"-"+fieldKey)).FillWidth().Gap(5).Children(func() {
+			mygoui.Column(c.Key("pf-" + pid + "-" + fieldKey)).FillWidth().Gap(5).Children(func() {
 				labelText := field.Label
 				if field.Required {
 					labelText += " *"
@@ -557,7 +557,7 @@ func (s *Shell) renderPluginSettingsForm(c *mygoui.Context, tok theme.Tokens, pa
 					} else if ph == "" {
 						ph = "输入敏感凭据（存入系统密钥环）"
 					}
-					mygoui.Row(c.Key("pf-sec-row-"+pid+"-"+fieldKey)).FillWidth().Gap(8).AlignItems(mygoui.Center).Children(func() {
+					mygoui.Row(c.Key("pf-sec-row-" + pid + "-" + fieldKey)).FillWidth().Gap(8).AlignItems(mygoui.Center).Children(func() {
 						mygoui.TextInput(c.Key("pf-sec-"+pid+"-"+fieldKey), &s.pluginDraftSecs[idx]).
 							Password().
 							Grow(1).
@@ -573,7 +573,7 @@ func (s *Shell) renderPluginSettingsForm(c *mygoui.Context, tok theme.Tokens, pa
 					})
 				case domain.SettingSelect:
 					if len(field.Options) <= 4 {
-						mygoui.Row(c.Key("pf-sel-"+pid+"-"+fieldKey)).Wrap().Gap(6).Children(func() {
+						mygoui.Row(c.Key("pf-sel-" + pid + "-" + fieldKey)).Wrap().Gap(6).Children(func() {
 							for _, opt := range field.Options {
 								val := opt
 								s.renderChoiceChip(c, tok, pal, mp, "pf-"+pid+"-"+fieldKey, "pf-opt-"+pid+"-"+fieldKey+"-"+val, val, s.pluginDraftVals[idx] == val, func() {
@@ -650,16 +650,29 @@ func (s *Shell) renderProcessGrants(c *mygoui.Context, tok theme.Tokens, pal uiP
 		}
 	}
 
-	mygoui.Column(c.Key("pd-proc-"+pid)).FillWidth().Gap(8).Children(func() {
-		mygoui.Row(c.Key("pd-proc-head-"+pid)).FillWidth().AlignItems(mygoui.Center).Gap(8).Wrap().Children(func() {
+	mygoui.Column(c.Key("pd-proc-" + pid)).FillWidth().Gap(8).Children(func() {
+		mygoui.Row(c.Key("pd-proc-head-" + pid)).FillWidth().AlignItems(mygoui.Center).Gap(8).Wrap().Children(func() {
 			mygoui.Text(c, "外部程序授权（受控子进程）").
 				FontSize(tok.Metrics.FontSM).
 				FontWeight(600).
 				TextColor(toColor(pal.textPrimary))
 			mygoui.Box(c).Grow(1)
 			if !allGranted {
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-proc-grant-all-"+pid, "一键授权全部声明程序", true, func() {
-					s.dispatch(domain.Action{Kind: domain.ActionGrantPluginProcess, PluginID: pid, StringValue: "*"})
+				grantKey := "btn-proc-grant-all-" + pid
+				armed := s.confirmActionKey == grantKey && time.Now().Before(s.confirmActionUntil)
+				grantLabel := "一键授权全部声明程序"
+				if armed {
+					grantLabel = "确认授权全部程序？"
+				}
+				s.renderChoiceChip(c, tok, pal, mp, "", grantKey, grantLabel, armed, func() {
+					if s.confirmActionKey == grantKey && time.Now().Before(s.confirmActionUntil) {
+						s.confirmActionKey = ""
+						s.confirmActionUntil = time.Time{}
+						s.dispatch(domain.Action{Kind: domain.ActionGrantPluginProcess, PluginID: pid, StringValue: "*"})
+						return
+					}
+					s.confirmActionKey = grantKey
+					s.confirmActionUntil = time.Now().Add(confirmActionWindow)
 				})
 			} else if len(info.ProcessGrants) > 0 {
 				s.renderGhostButton(c, tok, pal, mp, "btn-proc-revoke-all-"+pid, "全部撤销", "撤销该插件的全部外部程序权限", func() {
@@ -731,7 +744,12 @@ func (s *Shell) renderLocalNetworkGrants(c *mygoui.Context, tok theme.Tokens, pa
 		s.localHostDraft = ""
 		s.dispatch(domain.Action{Kind: domain.ActionGrantLocalNetwork, PluginID: pid, StringValue: val})
 	}
-	mygoui.Column(c.Key("pd-local-"+pid)).FillWidth().Gap(8).Children(func() {
+	canGrant := strings.TrimSpace(s.localHostDraft) != ""
+	grantHost := grantSubmit
+	if !canGrant {
+		grantHost = nil
+	}
+	mygoui.Column(c.Key("pd-local-" + pid)).FillWidth().Gap(8).Children(func() {
 		mygoui.Text(c, "自定义主机授权（本机 / 局域网 / 自建服务器）").FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
 		mygoui.Text(c, "默认阻止访问回环地址与内网 IP；仅放行下方已显式授权的主机或 host:port。自建 Subsonic / Navidrome 等服务器也需在此逐项放行。").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 		if len(suggested) > 0 {
@@ -747,7 +765,7 @@ func (s *Shell) renderLocalNetworkGrants(c *mygoui.Context, tok theme.Tokens, pa
 						FontSize(tok.Metrics.FontXS).
 						FontWeight(500).
 						TextColor(toColor(pal.textPrimary))
-					mygoui.Row(c.Key("pd-local-suggest-chips-"+pid)).FillWidth().Wrap().Gap(6).Children(func() {
+					mygoui.Row(c.Key("pd-local-suggest-chips-" + pid)).FillWidth().Wrap().Gap(6).Children(func() {
 						for i, h := range suggested {
 							target := h
 							s.renderChoiceChip(c, tok, pal, mp, "", fmt.Sprintf("btn-suggest-grant-%s-%d", pid, i), "一键授权 "+target, true, func() {
@@ -761,7 +779,7 @@ func (s *Shell) renderLocalNetworkGrants(c *mygoui.Context, tok theme.Tokens, pa
 				})
 		}
 		if len(info.LocalHosts) > 0 {
-			mygoui.Row(c.Key("pd-local-chips-"+pid)).FillWidth().Wrap().Gap(6).Children(func() {
+			mygoui.Row(c.Key("pd-local-chips-" + pid)).FillWidth().Wrap().Gap(6).Children(func() {
 				for i, h := range info.LocalHosts {
 					host := h
 					mygoui.Row(c.Key(fmt.Sprintf("lg-%s-%d", pid, i))).
@@ -790,14 +808,14 @@ func (s *Shell) renderLocalNetworkGrants(c *mygoui.Context, tok theme.Tokens, pa
 				}
 			})
 		}
-		mygoui.Row(c.Key("pd-local-add-"+pid)).FillWidth().Gap(8).AlignItems(mygoui.Center).Children(func() {
+		mygoui.Row(c.Key("pd-local-add-" + pid)).FillWidth().Gap(8).AlignItems(mygoui.Center).Children(func() {
 			mygoui.TextInput(c.Key("input-local-grant-"+pid), &s.localHostDraft).
 				Grow(1).
 				MinWidth(0).
 				Placeholder("例如 127.0.0.1:8787、192.168.1.20:4533 或 music.example.com").
 				Label("新增授权主机").
 				OnSubmit(grantSubmit)
-			s.renderChoiceChip(c, tok, pal, mp, "", "btn-grant-local-"+pid, "授权主机", false, grantSubmit)
+			s.renderChoiceChip(c, tok, pal, mp, "", "btn-grant-local-"+pid, "授权主机", false, grantHost)
 		})
 	})
 }
@@ -805,8 +823,8 @@ func (s *Shell) renderLocalNetworkGrants(c *mygoui.Context, tok theme.Tokens, pa
 func (s *Shell) renderPluginAuthSection(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, info domain.PluginInfo) {
 	pid := info.Manifest.ID
 	auth := info.Auth
-	mygoui.Column(c.Key("pd-auth-"+pid)).FillWidth().Gap(10).Children(func() {
-		mygoui.Row(c.Key("pd-auth-head-"+pid)).FillWidth().Gap(8).AlignItems(mygoui.Center).Wrap().Children(func() {
+	mygoui.Column(c.Key("pd-auth-" + pid)).FillWidth().Gap(10).Children(func() {
+		mygoui.Row(c.Key("pd-auth-head-" + pid)).FillWidth().Gap(8).AlignItems(mygoui.Center).Wrap().Children(func() {
 			mygoui.Text(c, "账号登录（扫码 / 设备码）").FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
 			mygoui.Spacer(c)
 			if auth.Status == domain.AuthPending {

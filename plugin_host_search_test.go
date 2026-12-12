@@ -1,0 +1,168 @@
+package main
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"musicforev/internal/domain"
+)
+
+func hasTrackKey(tracks []domain.Track, key domain.TrackKey) bool {
+	for _, tr := range tracks {
+		if tr.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRunSearchTasksPublishesIncrementalResultsInTaskOrder(t *testing.T) {
+	releaseSlow := make(chan struct{})
+	slowStarted := make(chan struct{})
+	fastDone := make(chan struct{})
+	tasks := []searchTask{
+		{
+			name: "慢源",
+			run: func(context.Context) ([]domain.Track, []domain.CatalogCollection, error) {
+				close(slowStarted)
+				<-releaseSlow
+				return []domain.Track{{Key: "slow", Title: "Slow"}}, nil, nil
+			},
+		},
+		{
+			name: "快源",
+			run: func(context.Context) ([]domain.Track, []domain.CatalogCollection, error) {
+				close(fastDone)
+				return []domain.Track{{Key: "fast", Title: "Fast"}}, nil, nil
+			},
+		},
+	}
+
+	var (
+		mu      sync.Mutex
+		batches []searchBatch
+	)
+	done := make(chan struct{})
+	go func() {
+		runSearchTasks(context.Background(), 2*time.Second, tasks, func(batch searchBatch) {
+			mu.Lock()
+			batches = append(batches, batch)
+			mu.Unlock()
+		})
+		close(done)
+	}()
+
+	<-slowStarted
+	<-fastDone
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		incremental := false
+		for _, batch := range batches {
+			if batch.Busy && hasTrackKey(batch.Tracks, "fast") {
+				incremental = true
+				break
+			}
+		}
+		mu.Unlock()
+		if incremental {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fast source result was not published before the slow source finished")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	close(releaseSlow)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("search did not settle after all sources finished")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	final := batches[len(batches)-1]
+	if final.Busy {
+		t.Fatal("final batch must not be busy")
+	}
+	if len(final.Tracks) != 2 || final.Tracks[0].Key != "slow" || final.Tracks[1].Key != "fast" {
+		t.Fatalf("final tracks not merged in task order: %+v", final.Tracks)
+	}
+}
+
+func TestRunSearchTasksStartsEveryTaskConcurrently(t *testing.T) {
+	const taskCount = 3
+	started := make(chan struct{}, taskCount)
+	release := make(chan struct{})
+	tasks := make([]searchTask, 0, taskCount)
+	for idx := 0; idx < taskCount; idx++ {
+		tasks = append(tasks, searchTask{
+			name: "源",
+			run: func(context.Context) ([]domain.Track, []domain.CatalogCollection, error) {
+				started <- struct{}{}
+				<-release
+				return nil, nil, nil
+			},
+		})
+	}
+
+	done := make(chan struct{})
+	go func() {
+		runSearchTasks(context.Background(), 2*time.Second, tasks, func(searchBatch) {})
+		close(done)
+	}()
+	for idx := 0; idx < taskCount; idx++ {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("only %d of %d search tasks started; provider fan-out is not concurrent", idx, taskCount)
+		}
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("search did not finish after all tasks returned")
+	}
+}
+
+func TestRunSearchTasksReportsProviderTimeout(t *testing.T) {
+	tasks := []searchTask{
+		{
+			name: "慢源",
+			run: func(ctx context.Context) ([]domain.Track, []domain.CatalogCollection, error) {
+				<-ctx.Done()
+				return nil, nil, ctx.Err()
+			},
+		},
+		{
+			name: "快源",
+			run: func(context.Context) ([]domain.Track, []domain.CatalogCollection, error) {
+				return []domain.Track{{Key: "fast", Title: "Fast"}}, nil, nil
+			},
+		},
+	}
+
+	var final searchBatch
+	start := time.Now()
+	runSearchTasks(context.Background(), 40*time.Millisecond, tasks, func(batch searchBatch) {
+		final = batch
+	})
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("per-provider timeout was not enforced, took %v", elapsed)
+	}
+	if final.Busy {
+		t.Fatal("final batch must not be busy")
+	}
+	if !strings.Contains(final.Error, "慢源：搜索超时") {
+		t.Fatalf("expected timeout error, got %q", final.Error)
+	}
+	if len(final.Tracks) != 1 || final.Tracks[0].Key != "fast" {
+		t.Fatalf("fast source results missing after peer timeout: %+v", final.Tracks)
+	}
+}

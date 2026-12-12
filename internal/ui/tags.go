@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
@@ -56,6 +57,13 @@ func (s *Shell) renderTagsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 	}
 
 	hasFilter := len(st.Filter.AllTagIDs) > 0 || len(st.Filter.AnyTagIDs) > 0 || len(st.Filter.ExcludeTagIDs) > 0
+	canCreate := strings.TrimSpace(s.tagNewName) != ""
+	createTag := submitCreate
+	if !canCreate {
+		// An enabled primary button that silently does nothing on empty input reads
+		// as a broken control; disable it until there is a name to submit.
+		createTag = nil
+	}
 
 	mygoui.Column(c.Key("tags-root")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
 		createCard := s.newSurfaceCard(c.Key("tags-create-card"), tok, pal, mp)
@@ -66,8 +74,8 @@ func (s *Shell) renderTagsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 					MinWidth(0).
 					Placeholder("输入新标签，支持命名空间（如 mood/night、lang/jp、scene/focus）").
 					Label("新标签名称").
-					OnSubmit(submitCreate)
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-create-tag", "新建标签", true, submitCreate)
+					OnSubmit(createTag)
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-create-tag", "新建标签", true, createTag)
 			})
 			mygoui.Text(c, "点击下方标签可在“未启用 → 且 (必须包含) → 或 (任一命中) → 非 (排除)”之间循环组合筛选。").
 				FontSize(tok.Metrics.FontXS).
@@ -84,12 +92,12 @@ func (s *Shell) renderTagsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 		catalog.Children(func() {
 			for _, g := range groups {
 				grp := g
-				mygoui.Column(c.Key("tag-ns-"+grp.label)).FillWidth().Gap(8).Children(func() {
+				mygoui.Column(c.Key("tag-ns-" + grp.label)).FillWidth().Gap(8).Children(func() {
 					mygoui.Text(c, grp.label).
 						FontSize(tok.Metrics.FontXS).
 						FontWeight(600).
 						TextColor(toColor(pal.textMuted))
-					mygoui.Row(c.Key("tag-ns-row-"+grp.label)).FillWidth().Wrap().Gap(8).Children(func() {
+					mygoui.Row(c.Key("tag-ns-row-" + grp.label)).FillWidth().Wrap().Gap(8).Children(func() {
 						for _, item := range grp.items {
 							tg := item
 							mode := st.Filter.ModeFor(tg.Tag.ID)
@@ -143,23 +151,38 @@ func (s *Shell) renderTagsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 										TextColor(toColor(pal.textMuted)).
 										NoWrap()
 								})
-								rm := mygoui.Box(c.Key(fmt.Sprintf("tag-del-%d", tg.Tag.ID))).
+								rmKey := fmt.Sprintf("tag-del-%d", tg.Tag.ID)
+								armed := s.confirmActionKey == rmKey && time.Now().Before(s.confirmActionUntil)
+								rmLabel := "×"
+								rmAria := "删除标签 " + tg.Tag.Name
+								if armed {
+									rmLabel = "确认?"
+									rmAria = "再次点击确认删除标签 " + tg.Tag.Name
+								}
+								rm := mygoui.Box(c.Key(rmKey)).
 									Padding(1, 5, 1, 5).
 									Radius(tok.Metrics.RadiusPill).
 									Cursor(mygoui.CursorPointer).
 									Role(mygoui.RoleButton).
-									Label("删除标签 " + tg.Tag.Name).
+									Label(rmAria).
 									Focusable()
 								rmCol := pal.textMuted
-								if rm.Hovered() {
+								if armed || rm.Hovered() {
 									rm.Background(toColor(pal.controlHoverBg))
 									rmCol = tok.Colors.Danger
 								}
 								rm.OnClick(func() {
-									s.dispatch(domain.Action{Kind: domain.ActionDeleteTag, Int64Value: tg.Tag.ID})
+									if s.confirmActionKey == rmKey && time.Now().Before(s.confirmActionUntil) {
+										s.confirmActionKey = ""
+										s.confirmActionUntil = time.Time{}
+										s.dispatch(domain.Action{Kind: domain.ActionDeleteTag, Int64Value: tg.Tag.ID})
+										return
+									}
+									s.confirmActionKey = rmKey
+									s.confirmActionUntil = time.Now().Add(confirmActionWindow)
 								})
 								rm.Children(func() {
-									mygoui.Text(c, "×").FontSize(12).TextColor(toColor(rmCol))
+									mygoui.Text(c, rmLabel).FontSize(12).TextColor(toColor(rmCol))
 								})
 							})
 						}
@@ -233,7 +256,7 @@ func (s *Shell) renderBatchTagStrip(c *mygoui.Context, tok theme.Tokens, pal uiP
 				s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("%s-add-%d", key, tg.Tag.ID), "+#"+tg.ShortName, "批量添加标签 "+tg.Tag.Name, func() {
 					s.dispatch(domain.Action{Kind: domain.ActionBatchApplyTag, Int64Value: tg.Tag.ID, Tracks: tracks, BoolValue: true})
 				})
-				s.renderDangerGhostButton(c, tok, pal, mp, fmt.Sprintf("%s-rm-%d", key, tg.Tag.ID), "-#"+tg.ShortName, "批量移除标签 "+tg.Tag.Name, func() {
+				s.renderConfirmDangerButton(c, tok, pal, mp, fmt.Sprintf("%s-rm-%d", key, tg.Tag.ID), "-#"+tg.ShortName, "确认移除？", "批量移除标签 "+tg.Tag.Name, func() {
 					s.dispatch(domain.Action{Kind: domain.ActionBatchApplyTag, Int64Value: tg.Tag.ID, Tracks: tracks, BoolValue: false})
 				})
 			}
@@ -249,7 +272,7 @@ func (s *Shell) renderCollectionTrackRows(c *mygoui.Context, tok theme.Tokens, p
 	if snap.Playback.Current != nil {
 		activeKey = snap.Playback.Current.Key
 	}
-	card := mygoui.Column(c.Key(prefix + "-card")).
+	card := mygoui.Column(c.Key(prefix+"-card")).
 		FillWidth().
 		Background(toColor(pal.cardBg)).
 		Border(1, toColor(pal.border)).
@@ -286,6 +309,7 @@ func (s *Shell) renderCollectionTrackRows(c *mygoui.Context, tok theme.Tokens, p
 					s.dispatch(domain.Action{Kind: domain.ActionPlayTrackList, Tracks: tracks, Index: idx, SecondaryText: playCtx})
 				})
 				playBtn.Children(func() {
+					s.renderCoverThumb(c, fmt.Sprintf("%s-cover-%d", prefix, idx), tok, pal, tr.CoverRef, 34)
 					mygoui.Column(c).Grow(2).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(2).Children(func() {
 						mygoui.Text(c, title).FillWidth().SingleLine().FontSize(tok.Metrics.FontBody).FontWeight(450).TextColor(toColor(pal.textPrimary))
 						mygoui.Text(c, artist).FillWidth().SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))

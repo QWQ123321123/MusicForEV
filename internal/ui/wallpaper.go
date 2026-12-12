@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
@@ -259,14 +260,15 @@ func (s *Shell) renderWallpaperSettingsCard(c *mygoui.Context, tok theme.Tokens,
 		s.renderSettingRow(c, tok, pal, "row-wp-actions", "壁纸文件", "支持 PNG / JPG / WebP / BMP、GIF / APNG 动图与 MP4 / MOV / MKV / WebM 静音循环视频（导入后复制到数据目录）。", func() {
 			mygoui.Row(c.Key("wp-action-buttons")).Gap(8).AlignItems(mygoui.Center).Children(func() {
 				pickLabel := "选择并导入"
+				var pickWallpaper func()
 				if snap.WallpaperBusy {
 					pickLabel = "处理中…"
-				}
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-pick-wallpaper", pickLabel, true, func() {
-					if !snap.WallpaperBusy {
+				} else {
+					pickWallpaper = func() {
 						s.dispatch(domain.Action{Kind: domain.ActionPickWallpaper, WallpaperSlot: slot})
 					}
-				})
+				}
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-pick-wallpaper", pickLabel, true, pickWallpaper)
 				if slotID != "" {
 					s.renderGhostButton(c, tok, pal, mp, "btn-sync-both-wallpaper", "双主题共用", "将该壁纸同时用于浅色和深色", func() {
 						s.dispatch(domain.Action{Kind: domain.ActionApplyWallpaperBoth, StringValue: slotID})
@@ -472,7 +474,7 @@ func (s *Shell) renderWallpaperCard(c *mygoui.Context, tok theme.Tokens, pal uiP
 		slotBadge = "深"
 	}
 
-	mygoui.Column(c.Key("wp-card-" + itemID)).
+	mygoui.Column(c.Key("wp-card-"+itemID)).
 		Width(160).
 		Radius(tok.Metrics.RadiusMD).
 		Background(toColor(pal.controlBg)).
@@ -553,26 +555,43 @@ func (s *Shell) renderWallpaperCard(c *mygoui.Context, tok theme.Tokens, pal uiP
 							FontSize(tok.Metrics.FontXS).
 							TextColor(toColor(pal.textSecondary))
 					})
-					delBtn := mygoui.Box(c.Key("wp-card-del-" + itemID)).
+					delKey := "wp-card-del-" + itemID
+					armed := s.confirmActionKey == delKey && time.Now().Before(s.confirmActionUntil)
+					delText := "删"
+					delAria := "删除壁纸 " + itemName
+					if armed {
+						delText = "确认"
+						delAria = "再次点击确认删除壁纸 " + itemName
+					}
+					delBtn := mygoui.Box(c.Key(delKey)).
 						Shrink(0).
 						Padding(2, 6, 2, 6).
 						Radius(4).
 						Cursor(mygoui.CursorPointer).
 						Role(mygoui.RoleButton).
-						Label("删除壁纸 " + itemName).
-						Focusable()
+						Label(delAria).
+						Focusable().
+						Disabled(busy)
 					delColor := pal.textMuted
-					if delBtn.Hovered() {
+					if armed || delBtn.Hovered() {
 						delBtn.Background(toColor(pal.controlHoverBg))
 						delColor = tok.Colors.Danger
 					}
 					delBtn.OnClick(func() {
-						if !busy {
-							s.dispatch(domain.Action{Kind: domain.ActionDeleteWallpaper, StringValue: itemID})
+						if busy {
+							return
 						}
+						if s.confirmActionKey == delKey && time.Now().Before(s.confirmActionUntil) {
+							s.confirmActionKey = ""
+							s.confirmActionUntil = time.Time{}
+							s.dispatch(domain.Action{Kind: domain.ActionDeleteWallpaper, StringValue: itemID})
+							return
+						}
+						s.confirmActionKey = delKey
+						s.confirmActionUntil = time.Now().Add(confirmActionWindow)
 					})
 					delBtn.Children(func() {
-						mygoui.Text(c, "删").FontSize(11.5).TextColor(toColor(delColor))
+						mygoui.Text(c, delText).FontSize(11.5).TextColor(toColor(delColor))
 					})
 				})
 		})

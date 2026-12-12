@@ -311,7 +311,7 @@ func (s *Shell) renderHomePage(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 			card := s.newSurfaceCard(c.Key("home-digest-card"), tok, pal, mp)
 			card.Children(func() {
 				mygoui.Row(c.Key("home-digest-metrics")).FillWidth().Gap(24).Wrap().AlignItems(mygoui.Center).Children(func() {
-					renderDigestMetric(c, tok, pal, "近 7 天收听", formatStatsDuration(snap.Stats.TotalListenMS))
+					renderDigestMetric(c, tok, pal, statsWindowDigestLabel(snap.Stats.Window), formatStatsDuration(snap.Stats.TotalListenMS))
 					renderDigestMetric(c, tok, pal, "已收录歌曲", fmt.Sprintf("%d 首", len(tracks)))
 					renderDigestMetric(c, tok, pal, "红心收藏", fmt.Sprintf("%d 首", likedCount))
 					renderDigestMetric(c, tok, pal, "个人标签", fmt.Sprintf("%d 个", len(snap.Tags.All)))

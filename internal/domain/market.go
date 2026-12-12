@@ -16,14 +16,13 @@ type PluginsTab string
 
 const (
 	PluginsTabInstalled PluginsTab = "installed"
-	PluginsTabCommunity PluginsTab = "community"
 	PluginsTabMarket    PluginsTab = "market"
 	PluginsTabSources   PluginsTab = "sources"
 )
 
 // Valid reports whether t is a known Plugins page tab.
 func (t PluginsTab) Valid() bool {
-	return t == PluginsTabInstalled || t == PluginsTabCommunity || t == PluginsTabMarket || t == PluginsTabSources
+	return t == PluginsTabInstalled || t == PluginsTabMarket || t == PluginsTabSources
 }
 
 // MarketSource represents one user-subscribed remote HTTPS feed (or the optional offline builtin demo feed).
@@ -150,7 +149,8 @@ func (c CommunityState) Clone() CommunityState {
 	return out
 }
 
-// MarketState captures the immutable snapshot state for the Community, Market, and Sources tabs inside NavPlugins.
+// MarketState captures the immutable snapshot state for the Market and Sources tabs inside NavPlugins; the
+// Market tab also embeds GitHub community discovery.
 type MarketState struct {
 	Tab           PluginsTab
 	Sources       []MarketSource

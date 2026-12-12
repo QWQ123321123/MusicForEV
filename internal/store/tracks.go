@@ -175,6 +175,20 @@ func (s *Store) UpdateTrackAudioPrefs(ctx context.Context, key domain.TrackKey, 
 	return nil
 }
 
+// UpdateTrackCoverRef persists a resolved local cover cache filename for track key.
+// Empty refs are ignored so a failed lookup never clears existing artwork.
+func (s *Store) UpdateTrackCoverRef(ctx context.Context, key domain.TrackKey, coverRef string) error {
+	ref := sanitizePersistableCoverRef(coverRef)
+	if key == "" || ref == "" {
+		return nil
+	}
+	_, err := s.db.Execute(ctx, `UPDATE tracks SET cover_ref = ? WHERE track_key = ?`, ref, string(key))
+	if err != nil {
+		return fmt.Errorf("store: update track cover: %w", err)
+	}
+	return nil
+}
+
 // GetTrackLyricOffsetMS loads the user-owned per-track lyric time offset (milliseconds).
 func (s *Store) GetTrackLyricOffsetMS(ctx context.Context, key domain.TrackKey) (int64, error) {
 	if key == "" {

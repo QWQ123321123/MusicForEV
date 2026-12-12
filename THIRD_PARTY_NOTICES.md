@@ -25,7 +25,7 @@ MusicForEV 的主仓库源代码采用 **MIT** 协议（见 [LICENSE](LICENSE)�
     CGO_ENABLED=0 go build -tags noaac .
     ```
 
-> 注：随着后续阶段新增直接依赖（如 `github.com/dop251/goja` 或标签解析库），须同步更新本文件。
+> 注：随着后续阶段新增直接依赖或标签解析库，须同步更新本文件。
 
 ## 4. `golang.org/x/image`
 - **协议**：BSD-3-Clause License
@@ -47,3 +47,9 @@ MusicForEV 的主仓库源代码采用 **MIT** 协议（见 [LICENSE](LICENSE)�
 - **协议**：MIT License
 - **仓库**：https://github.com/skip2/go-qrcode
 - **用途**：纯 Go 二维码矩阵生成，供插件可选扫码/设备码登录流程由宿主原生绘制二维码。
+
+## 8. moejs (`github.com/MoeForge/moejs v0.1.0-alpha.11`)
+- **协议**：Apache License 2.0
+- **仓库**：https://github.com/MoeForge/moejs
+- **用途**：纯 Go JavaScript 引擎，为 `runtime: "mygo-music"` 兼容插件提供原生 ESM/TypeScript 编译、事件循环、Promise、Node 风格 timers 与 `fetch`/Streams/Headers/URL 等 Web API；与上游 MyGo Music v0.1.26 使用的运行时版本一致，零 CGO。
+- **说明**：该版本仅依赖 Go 标准库（测试依赖除外），不引入 Node/Bun 或 WebView 运行时。

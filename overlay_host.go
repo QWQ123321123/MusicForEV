@@ -47,7 +47,7 @@ func (h *overlayHost) ensureWindow(locked bool) {
 		Title:             domain.AppName + " 桌面歌词",
 		Width:             760,
 		Height:            152,
-		MinWidth:          380,
+		MinWidth:          520,
 		MinHeight:         88,
 		StateKey:          "lyrics-overlay",
 		Frameless:         true,

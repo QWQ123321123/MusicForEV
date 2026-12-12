@@ -528,13 +528,12 @@ func (s *Store) ImportBackupJSON(ctx context.Context, r io.Reader) (domain.Backu
 				WHERE p.name = ? AND p.created_at = ?
 					AND NOT EXISTS (
 						SELECT 1 FROM playlist_items pi
-						WHERE pi.playlist_id = p.id AND pi.position = ? AND pi.track_key = ? AND pi.added_at = ?
+						WHERE pi.playlist_id = p.id AND pi.track_key = ?
 					)
 				LIMIT 1`,
 				Args: []any{
 					int64(it.Position), it.TrackKey, it.SnapTitle, it.SnapArtist, it.SnapAlbum, it.SnapDurationMS, it.AddedAt,
-					name, pl.CreatedAt,
-					int64(it.Position), it.TrackKey, it.AddedAt,
+					name, pl.CreatedAt, it.TrackKey,
 				},
 			})
 			summary.PlaylistItems++

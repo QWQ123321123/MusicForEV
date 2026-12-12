@@ -238,6 +238,48 @@ func TestQueueOrderRepeatShufflePlayNextAndRemove(t *testing.T) {
 	}
 }
 
+func TestQueuePeekNextMatchesAdvanceWithoutMutation(t *testing.T) {
+	q := newQueueState()
+	t1, t2, t3 := sampleTrack("1", 1000), sampleTrack("2", 1000), sampleTrack("3", 1000)
+	if cur, ok := q.Set([]domain.Track{t1, t2, t3}, 0); !ok || cur.Key != t1.Key {
+		t.Fatalf("unexpected initial current: %+v %v", cur, ok)
+	}
+
+	peek, ok := q.PeekNext(false)
+	if !ok || peek.Key != t2.Key {
+		t.Fatalf("PeekNext = %+v %v, want track 2", peek, ok)
+	}
+	if q.index != 0 {
+		t.Fatalf("PeekNext mutated queue index: %d", q.index)
+	}
+	if next, advanced := q.AdvanceNext(false); !advanced || next.Key != peek.Key {
+		t.Fatalf("AdvanceNext = %+v %v, want peeked %+v", next, advanced, peek)
+	}
+
+	q.SetShuffle(true)
+	peek, ok = q.PeekNext(false)
+	if !ok {
+		t.Fatal("PeekNext should predict the next shuffled track")
+	}
+	orderBefore := make([]int, len(q.order))
+	copy(orderBefore, q.order)
+	next, advanced := q.AdvanceNext(false)
+	if !advanced || next.Key != peek.Key {
+		t.Fatalf("shuffled AdvanceNext = %+v %v, want peeked %+v", next, advanced, peek)
+	}
+	for idx := range orderBefore {
+		if q.order[idx] != orderBefore[idx] {
+			t.Fatal("peeking mutated the shuffle order")
+		}
+	}
+
+	q.SetRepeat(domain.RepeatOne)
+	cur, _ := q.Current()
+	if peek, ok := q.PeekNext(false); !ok || peek.Key != cur.Key {
+		t.Fatalf("repeat-one PeekNext = %+v %v, want current", peek, ok)
+	}
+}
+
 func TestEngineStaleGenerationDiscardedAndClosed(t *testing.T) {
 	firstGate := make(chan struct{})
 	firstCloser := &trackingCloser{}
@@ -483,4 +525,54 @@ func TestEngineStreamContextOutlivesLoadAndCancelsOnStop(t *testing.T) {
 	waitFor(t, time.Second, func() bool {
 		return gotCtx.Err() != nil
 	}, "expected Stop() to cancel active stream context")
+}
+
+func TestEngineMarksLoopAPointAtZero(t *testing.T) {
+	track := sampleTrack("loop-a-zero", 60_000)
+	eng := New(Options{})
+	defer eng.Close()
+	eng.RestoreSession(
+		map[domain.TrackKey]domain.Track{track.Key: track},
+		domain.PlaybackSession{QueueKeys: []domain.TrackKey{track.Key}, CurrentIndex: 0},
+	)
+
+	eng.SetLoopPointA()
+	snap := eng.Snapshot()
+	if !snap.LoopASet || snap.LoopStartMS != 0 || snap.LoopActive {
+		t.Fatalf("A at 0:00 must be marked as set but not yet active, got %+v", snap)
+	}
+
+	eng.SetLoopPointB() // same playhead: B must be rejected
+	if snap := eng.Snapshot(); snap.LoopActive || snap.LoopEndMS != 0 {
+		t.Fatalf("B must not activate at the same position as A, got %+v", snap)
+	}
+
+	eng.ClearLoopRange()
+	if snap := eng.Snapshot(); snap.LoopASet || snap.LoopStartMS != 0 {
+		t.Fatalf("clearing the loop must unset A, got %+v", snap)
+	}
+}
+
+func TestEngineUpdateTrackCoverPatchesQueueAndSnapshot(t *testing.T) {
+	track := sampleTrack("cover", 60_000)
+	eng := New(Options{})
+	defer eng.Close()
+	eng.RestoreSession(
+		map[domain.TrackKey]domain.Track{track.Key: track},
+		domain.PlaybackSession{QueueKeys: []domain.TrackKey{track.Key}, CurrentIndex: 0},
+	)
+
+	eng.UpdateTrackCover(track.Key, "resolved-cover.jpg")
+	if snap := eng.Snapshot(); snap.Current == nil || snap.Current.CoverRef != "resolved-cover.jpg" {
+		t.Fatalf("expected queue and snapshot cover patched, got %+v", snap.Current)
+	}
+	// Empty refs must never clear a resolved cover.
+	eng.UpdateTrackCover(track.Key, "")
+	if snap := eng.Snapshot(); snap.Current == nil || snap.Current.CoverRef != "resolved-cover.jpg" {
+		t.Fatalf("empty cover ref must be ignored, got %+v", snap.Current)
+	}
+	eng.UpdateTrackCover("local:missing", "other.jpg")
+	if snap := eng.Snapshot(); snap.Current.CoverRef != "resolved-cover.jpg" {
+		t.Fatalf("unknown key must not touch current cover, got %+v", snap.Current)
+	}
 }

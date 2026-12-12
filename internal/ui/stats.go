@@ -8,6 +8,20 @@ import (
 	"musicforev/internal/theme"
 )
 
+// statsWindowDigestLabel describes the active statistics horizon for the home digest.
+func statsWindowDigestLabel(w domain.StatsWindow) string {
+	switch w {
+	case domain.StatsWindow30Days:
+		return "近 30 天收听"
+	case domain.StatsWindowYear:
+		return "今年收听"
+	case domain.StatsWindowAll:
+		return "全部时间收听"
+	default:
+		return "近 7 天收听"
+	}
+}
+
 func (s *Shell) renderStatsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	rep := snap.Stats
 	win := rep.Window

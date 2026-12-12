@@ -193,12 +193,23 @@ func (s *Store) BatchApplyTag(ctx context.Context, tracks []domain.Track, tagID 
 	return nil
 }
 
-// ListPlaylists returns every cross-source standard playlist along with its track count and total duration.
+// ListPlaylists returns every cross-source standard playlist along with its track count,
+// total duration, and the artwork of the first item that has a cached cover.
 func (s *Store) ListPlaylists(ctx context.Context) ([]domain.PlaylistSummary, error) {
 	rows, err := s.db.Query(ctx, `SELECT
 		p.id, p.name, p.note, p.created_at, p.updated_at,
 		COUNT(pi.id) AS track_count,
-		COALESCE(SUM(COALESCE(NULLIF(t.duration_ms, 0), pi.snap_duration_ms)), 0) AS total_ms
+		COALESCE(SUM(COALESCE(NULLIF(t.duration_ms, 0), pi.snap_duration_ms)), 0) AS total_ms,
+		COALESCE((SELECT t2.cover_ref
+			FROM playlist_items pi2
+			JOIN tracks t2 ON t2.track_key = pi2.track_key
+			WHERE pi2.playlist_id = p.id AND t2.cover_ref != ''
+			ORDER BY pi2.position ASC, pi2.id ASC LIMIT 1), '') AS cover_ref,
+		COALESCE((SELECT t2.source_id
+			FROM playlist_items pi2
+			JOIN tracks t2 ON t2.track_key = pi2.track_key
+			WHERE pi2.playlist_id = p.id AND t2.cover_ref != ''
+			ORDER BY pi2.position ASC, pi2.id ASC LIMIT 1), '') AS cover_source_id
 		FROM playlists p
 		LEFT JOIN playlist_items pi ON pi.playlist_id = p.id
 		LEFT JOIN tracks t ON t.track_key = pi.track_key
@@ -209,7 +220,7 @@ func (s *Store) ListPlaylists(ctx context.Context) ([]domain.PlaylistSummary, er
 	}
 	out := make([]domain.PlaylistSummary, 0, len(rows.Values))
 	for _, r := range rows.Values {
-		if len(r) < 7 {
+		if len(r) < 9 {
 			continue
 		}
 		out = append(out, domain.PlaylistSummary{
@@ -222,6 +233,8 @@ func (s *Store) ListPlaylists(ctx context.Context) ([]domain.PlaylistSummary, er
 			},
 			TrackCount:      int(asInt64(r[5])),
 			TotalDurationMS: asInt64(r[6]),
+			CoverRef:        asString(r[7]),
+			CoverSourceID:   asString(r[8]),
 		})
 	}
 	return out, nil
@@ -330,14 +343,16 @@ func (s *Store) ListPlaylistItems(ctx context.Context, playlistID int64) ([]doma
 	return out, nil
 }
 
-// AddTracksToPlaylist appends tracks (with snapshot copies) to playlistID and enrolls each track into in_library = 1.
-func (s *Store) AddTracksToPlaylist(ctx context.Context, playlistID int64, tracks []domain.Track) error {
+// AddTracksToPlaylist appends tracks (with snapshot copies) that playlistID does not already contain,
+// enrolls every supplied track into in_library = 1, and returns how many new playlist entries were created.
+// Re-adding an existing track is a no-op for the entry, so one playlist can never show the same track twice.
+func (s *Store) AddTracksToPlaylist(ctx context.Context, playlistID int64, tracks []domain.Track) (int, error) {
 	if playlistID <= 0 || len(tracks) == 0 {
-		return nil
+		return 0, nil
 	}
 	posRows, err := s.db.Query(ctx, `SELECT COALESCE(MAX(position), -1) FROM playlist_items WHERE playlist_id = ?`, playlistID)
 	if err != nil {
-		return fmt.Errorf("store: query playlist tail position: %w", err)
+		return 0, fmt.Errorf("store: query playlist tail position: %w", err)
 	}
 	nextPos := int64(0)
 	if len(posRows.Values) > 0 && len(posRows.Values[0]) > 0 {
@@ -345,34 +360,47 @@ func (s *Store) AddTracksToPlaylist(ctx context.Context, playlistID int64, track
 	}
 	now := time.Now().Unix()
 	batch := make([]sqlite.Statement, 0, len(tracks)*3+1)
+	insertResults := make([]int, 0, len(tracks))
 	for _, tr := range tracks {
 		upStmt, norm, err := upsertTrackStmt(tr, trackAvailInt(tr), now)
 		if err != nil {
 			continue
 		}
+		insertResults = append(insertResults, len(batch)+2)
 		batch = append(batch,
 			upStmt,
 			markInLibraryStmt(norm.Key, now),
 			sqlite.Statement{
 				SQL: `INSERT INTO playlist_items (
 					playlist_id, position, track_key, snap_title, snap_artist, snap_album, snap_duration_ms, added_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-				Args: []any{playlistID, nextPos, string(norm.Key), norm.Title, norm.Artist, norm.Album, norm.DurationMS, now},
+				)
+				SELECT ?, ?, ?, ?, ?, ?, ?, ?
+				WHERE NOT EXISTS (
+					SELECT 1 FROM playlist_items WHERE playlist_id = ? AND track_key = ?
+				)`,
+				Args: []any{playlistID, nextPos, string(norm.Key), norm.Title, norm.Artist, norm.Album, norm.DurationMS, now, playlistID, string(norm.Key)},
 			},
 		)
 		nextPos++
 	}
 	if len(batch) == 0 {
-		return nil
+		return 0, nil
 	}
 	batch = append(batch, sqlite.Statement{
 		SQL:  `UPDATE playlists SET updated_at = ? WHERE id = ?`,
 		Args: []any{now, playlistID},
 	})
-	if _, err := s.db.Transaction(ctx, batch); err != nil {
-		return fmt.Errorf("store: add tracks to playlist: %w", err)
+	results, err := s.db.Transaction(ctx, batch)
+	if err != nil {
+		return 0, fmt.Errorf("store: add tracks to playlist: %w", err)
 	}
-	return nil
+	added := 0
+	for _, idx := range insertResults {
+		if idx < len(results) {
+			added += int(results[idx].Changes)
+		}
+	}
+	return added, nil
 }
 
 // RemovePlaylistItem deletes one entry from playlistID and touches playlists.updated_at.

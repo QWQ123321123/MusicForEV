@@ -61,9 +61,11 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 	rgb := (C0.rgb*w0 + C1.rgb*w1 + C2.rgb*w2 + C3.rgb*w3) / wSum
 
-	// Very soft diagonal paper sheen + fine anti-banding film grain.
+	// Very soft diagonal paper sheen + a fine anti-banding dither. The dither is
+	// pinned to the canvas instead of the clock so a repaint never makes the
+	// backdrop shimmer.
 	sheen := (uv.x*0.35 + (1.0-uv.y)*0.65 - 0.5) * 0.032
-	noise := (hash12(dst.xy + vec2(fract(t)*17.0, fract(t*0.7)*29.0)) - 0.5) * Grain
+	noise := (hash12(dst.xy) - 0.5) * Grain
 	rgb = clamp(rgb + vec3(sheen + noise), 0.0, 1.0)
 
 	a := clamp(Alpha, 0.0, 1.0)
@@ -229,9 +231,9 @@ func (s *Shell) renderFluidBackdrop(c *mygoui.Context, key string, tok theme.Tok
 	if s.fluidVals == nil {
 		s.fluidVals = prog.sh.NewValues()
 	}
-	grain := float32(0.016)
+	grain := float32(0.004)
 	if tok.IsDark() {
-		grain = 0.022
+		grain = 0.005
 	}
 	c0 := s.fluid.colors[0]
 	c1 := s.fluid.colors[1]

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"net/url"
@@ -31,6 +32,12 @@ const (
 	initialCoverPrefetch   = 48
 	nowPlayingDriftMS      = 1500
 	nowPlayingSupportedCmd = mygo.MediaPlay | mygo.MediaPause | mygo.MediaStop | mygo.MediaNext | mygo.MediaPrevious | mygo.MediaSeek
+
+	// prewarmNextBytes fills a couple of cache chunks of the upcoming remote track so the
+	// next natural advance can start decoding from disk while resolveStream is still running.
+	prewarmNextBytes = 128 * 1024
+	prewarmNextDelay = 1500 * time.Millisecond
+	prewarmTimeout   = 10 * time.Second
 )
 
 type cachedCover struct {
@@ -74,22 +81,30 @@ type audioHost struct {
 	scanGen    uint64
 	scanCancel context.CancelFunc
 
+	// prewarmMu guards the best-effort warm-up of the next queue track's first cache chunks.
+	prewarmMu     sync.Mutex
+	prewarmCancel context.CancelFunc
+	prewarmKey    domain.TrackKey
+
 	// Cover map and nowPlaying diff state are read/written exclusively on the UI main thread.
-	covers              map[string]*cachedCover
-	coverOrder          []string
-	coverInFlight       map[string]bool
-	remoteCoverSem      chan struct{}
-	remoteCoverFetcher  func(ctx context.Context, pluginID, rawURL string) ([]byte, error)
-	lastNP              nowPlayingState
-	lastTrackKey        domain.TrackKey
-	lyricOffsetGen      uint64
-	onTrackChanged      func(*domain.Track)
-	onPlaybackSnapshot  func(domain.PlaybackSnapshot)
-	onPlaybackContext   func(string)
-	onLibraryScanned    func()
-	onOverlayInvalidate func()
-	offNowPlaying       func()
-	closed              bool
+	covers               map[string]*cachedCover
+	coverOrder           []string
+	coverInFlight        map[string]bool
+	coverResolveInFlight map[domain.TrackKey]bool
+	coverResolveMisses   map[domain.TrackKey]bool
+	coverProviders       func() []source.SearchProvider
+	remoteCoverSem       chan struct{}
+	remoteCoverFetcher   func(ctx context.Context, pluginID, rawURL string) ([]byte, error)
+	lastNP               nowPlayingState
+	lastTrackKey         domain.TrackKey
+	lyricOffsetGen       uint64
+	onTrackChanged       func(*domain.Track)
+	onPlaybackSnapshot   func(domain.PlaybackSnapshot)
+	onPlaybackContext    func(string)
+	onLibraryScanned     func()
+	onOverlayInvalidate  func()
+	offNowPlaying        func()
+	closed               bool
 }
 
 func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths store.Paths, settings domain.AppSettings, cacheMgr *cache.Manager) *audioHost {
@@ -98,16 +113,18 @@ func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths
 	reg.Register(local)
 
 	h := &audioHost{
-		win:            win,
-		st:             st,
-		ctrl:           ctrl,
-		cacheMgr:       cacheMgr,
-		local:          local,
-		registry:       reg,
-		paths:          paths,
-		covers:         map[string]*cachedCover{},
-		coverInFlight:  map[string]bool{},
-		remoteCoverSem: make(chan struct{}, 4),
+		win:                  win,
+		st:                   st,
+		ctrl:                 ctrl,
+		cacheMgr:             cacheMgr,
+		local:                local,
+		registry:             reg,
+		paths:                paths,
+		covers:               map[string]*cachedCover{},
+		coverInFlight:        map[string]bool{},
+		coverResolveInFlight: map[domain.TrackKey]bool{},
+		coverResolveMisses:   map[domain.TrackKey]bool{},
+		remoteCoverSem:       make(chan struct{}, 4),
 	}
 
 	h.engine = player.New(player.Options{
@@ -119,6 +136,7 @@ func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths
 		CrossfadeSec:   settings.CrossfadeSec,
 		PluginGains:    settings.PluginGainDB,
 		OnChange: func(pb domain.PlaybackSnapshot) {
+			h.maybePrewarmNextStream(pb)
 			if h.onPlaybackSnapshot != nil {
 				h.onPlaybackSnapshot(pb)
 			}
@@ -127,8 +145,12 @@ func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths
 					return
 				}
 				h.ctrl.SetPlayback(pb)
-				if pb.Current != nil && pb.Current.CoverRef != "" {
-					h.prefetchTrackCoverRef(pb.Current.SourceID, pb.Current.CoverRef)
+				if pb.Current != nil {
+					if pb.Current.CoverRef != "" {
+						h.prefetchTrackCoverRef(pb.Current.SourceID, pb.Current.CoverRef)
+					} else {
+						h.ensureLocalCover(*pb.Current)
+					}
 				}
 				h.syncNowPlaying(pb)
 				var curKey domain.TrackKey
@@ -197,8 +219,12 @@ func (h *audioHost) RestoreInitialState(tracks []domain.Track, byKey map[domain.
 	h.engine.RestoreSession(byKey, session)
 	pb := h.engine.Snapshot()
 	h.ctrl.SetPlayback(pb)
-	if pb.Current != nil && pb.Current.CoverRef != "" {
-		h.prefetchTrackCoverRef(pb.Current.SourceID, pb.Current.CoverRef)
+	if pb.Current != nil {
+		if pb.Current.CoverRef != "" {
+			h.prefetchTrackCoverRef(pb.Current.SourceID, pb.Current.CoverRef)
+		} else {
+			h.ensureLocalCover(*pb.Current)
+		}
 	}
 	h.syncNowPlaying(pb)
 	if pb.Current != nil {
@@ -236,6 +262,66 @@ func (h *audioHost) cacheRemoteTracksAsync(tracks []domain.Track) {
 			log.Printf("cache audition tracks: %v", err)
 		}
 	}()
+}
+
+// maybePrewarmNextStream warms the first cache chunks of the next remote queue track while
+// the current one plays. It runs off the UI thread and is a no-op for local files, paused
+// playback, repeat-one, and shuffled cycle boundaries where the next order is unknown.
+func (h *audioHost) maybePrewarmNextStream(pb domain.PlaybackSnapshot) {
+	if h == nil || h.registry == nil {
+		return
+	}
+	if pb.Status != domain.PlaybackPlaying || pb.Current == nil || pb.NextTrack == nil {
+		h.cancelPrewarm()
+		return
+	}
+	next := *pb.NextTrack
+	if next.Key == "" || next.Key == pb.Current.Key || next.SourceID == "" || next.SourceID == source.LocalSourceID {
+		h.cancelPrewarm()
+		return
+	}
+
+	h.prewarmMu.Lock()
+	if h.prewarmKey == next.Key {
+		h.prewarmMu.Unlock()
+		return
+	}
+	if h.prewarmCancel != nil {
+		h.prewarmCancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), prewarmTimeout)
+	h.prewarmKey = next.Key
+	h.prewarmCancel = cancel
+	h.prewarmMu.Unlock()
+
+	go func() {
+		defer cancel()
+		timer := time.NewTimer(prewarmNextDelay)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		}
+		stream, err := h.registry.OpenStream(ctx, next)
+		if err != nil {
+			return
+		}
+		// Reading through the cache stream also keeps its worker fetching ahead of the
+		// current want chunk; Close then stops the worker, leaving the warm bytes on disk.
+		_, _ = io.CopyN(io.Discard, stream.Reader, prewarmNextBytes)
+		_ = stream.Close()
+	}()
+}
+
+func (h *audioHost) cancelPrewarm() {
+	h.prewarmMu.Lock()
+	if h.prewarmCancel != nil {
+		h.prewarmCancel()
+		h.prewarmCancel = nil
+	}
+	h.prewarmKey = ""
+	h.prewarmMu.Unlock()
 }
 
 // Cover performs a pure main-thread lookup for a previously prefetched album cover bitmap.
@@ -554,6 +640,8 @@ func (h *audioHost) Close() {
 	}
 	h.scanMu.Unlock()
 
+	h.cancelPrewarm()
+
 	if h.engine != nil {
 		h.engine.Close()
 	}
@@ -619,6 +707,55 @@ func (h *audioHost) prefetchTrackCoverRef(sourceID, ref string) {
 		return
 	}
 	h.prefetchCoverRefs([]string{ref})
+}
+
+// maxPlaylistCoverPrefetch bounds how many playlist card covers are decoded at
+// once; the shared cover cache evicts the oldest entries beyond 96.
+const maxPlaylistCoverPrefetch = 24
+
+// prefetchPlaylistCovers warms playlist card artwork for the sidebar list and the
+// selected playlist header. Must be called on the UI main thread.
+func (h *audioHost) prefetchPlaylistCovers(items []domain.PlaylistSummary) {
+	if h == nil || h.closed || len(items) == 0 {
+		return
+	}
+	localRefs := make([]string, 0, min(len(items), maxPlaylistCoverPrefetch))
+	remoteByPlugin := map[string][]string{}
+	seen := make(map[string]bool, len(items))
+	for _, it := range items {
+		ref := it.CoverRef
+		if ref == "" || seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		if isRemoteCoverURL(ref) {
+			if it.CoverSourceID != "" && it.CoverSourceID != source.LocalSourceID {
+				remoteByPlugin[it.CoverSourceID] = append(remoteByPlugin[it.CoverSourceID], ref)
+			}
+			continue
+		}
+		localRefs = append(localRefs, ref)
+		if len(localRefs) >= maxPlaylistCoverPrefetch {
+			break
+		}
+	}
+	if len(localRefs) > 0 {
+		h.prefetchCoverRefs(localRefs)
+	}
+	for pid, urls := range remoteByPlugin {
+		h.PrefetchRemoteCovers(pid, urls)
+	}
+}
+
+// playlistEntryTracks flattens playable playlist entries for cover prefetching.
+func playlistEntryTracks(entries []domain.PlaylistEntry) []domain.Track {
+	tracks := make([]domain.Track, 0, len(entries))
+	for _, e := range entries {
+		if e.Available {
+			tracks = append(tracks, e.DisplayTrack())
+		}
+	}
+	return tracks
 }
 
 func isRemoteCoverURL(ref string) bool {

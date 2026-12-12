@@ -158,57 +158,58 @@ func sectionOrder(section domain.NavSection) int {
 // Shell renders the primary MusicForEV native UI view from immutable domain snapshots.
 // It stores only persistent ui.Handle identities and navigation direction—never *ui.Context or ui.Element values.
 type Shell struct {
-	snapshot           func() domain.Snapshot
-	dispatch           func(domain.Action)
-	media              WallpaperMediaProvider
-	openOverlayHandle   mygoui.Handle
-	closeOverlayHandle  mygoui.Handle
-	barProgressHandle   mygoui.Handle
-	npProgressHandle    mygoui.Handle
-	libraryList         mygoui.ListState
-	librarySelected     int
-	queueList           mygoui.ListState
-	hasSection          bool
-	lastSection         domain.NavSection
-	navDir              float32
-	hasPolarity         bool
-	lastDark            bool
-	editSlot            domain.WallpaperSlot
-	slidersInit         bool
-	scrimVal            float64
-	blurVal             float64
-	lastSnapScrim       float64
-	lastSnapBlur        float64
-	volSliderInit       bool
-	volVal              float64
-	lastSnapVol         float64
-	playbackSlidersInit bool
-	crossfadeVal        float64
-	lastSnapCrossfade   float64
-	cacheGBVal          float64
-	lastSnapCacheGB     float64
-	searchQuery         string
-	pluginDraftID       string
-	pluginDraftSig      string
-	pluginDraftKeys     []string
-	pluginDraftVals     []string
-	pluginDraftSecs     []string
-	localHostDraft      string
-	marketQuery         string
-	marketQueryEdited   bool
-	marketURLDraft      string
-	marketNameDraft     string
-	communityQuery      string
-	githubRepoDraft     string
-	playlistNewName     string
-	playlistRenameID    int64
-	playlistRenameText  string
-	tagNewName          string
-	libraryBatchOpen    bool
-	inspectedDraftKey   domain.TrackKey
-	inspectedNoteDraft  string
-	relinkQueryKey      domain.TrackKey
+	snapshot                  func() domain.Snapshot
+	dispatch                  func(domain.Action)
+	media                     WallpaperMediaProvider
+	openOverlayHandle         mygoui.Handle
+	closeOverlayHandle        mygoui.Handle
+	barProgressHandle         mygoui.Handle
+	npProgressHandle          mygoui.Handle
+	libraryList               mygoui.ListState
+	librarySelected           int
+	queueList                 mygoui.ListState
+	hasSection                bool
+	lastSection               domain.NavSection
+	navDir                    float32
+	hasPolarity               bool
+	lastDark                  bool
+	editSlot                  domain.WallpaperSlot
+	slidersInit               bool
+	scrimVal                  float64
+	blurVal                   float64
+	lastSnapScrim             float64
+	lastSnapBlur              float64
+	volSliderInit             bool
+	volVal                    float64
+	lastSnapVol               float64
+	playbackSlidersInit       bool
+	crossfadeVal              float64
+	lastSnapCrossfade         float64
+	cacheGBVal                float64
+	lastSnapCacheGB           float64
+	searchQuery               string
+	pluginDraftID             string
+	pluginDraftSig            string
+	pluginDraftKeys           []string
+	pluginDraftVals           []string
+	pluginDraftSecs           []string
+	localHostDraft            string
+	marketQuery               string
+	marketQueryEdited         bool
+	marketURLDraft            string
+	marketNameDraft           string
+	communityQuery            string
+	githubRepoDraft           string
+	playlistNewName           string
+	playlistRenameID          int64
+	playlistRenameText        string
+	tagNewName                string
+	libraryBatchOpen          bool
+	inspectedDraftKey         domain.TrackKey
+	inspectedNoteDraft        string
+	relinkQueryKey            domain.TrackKey
 	relinkQueryDraft          string
+	relinkFocus               bool
 	smartDraft                smartEditorDraft
 	sidebarPlaylistsCollapsed bool
 	sidebarSmartCollapsed     bool
@@ -218,6 +219,7 @@ type Shell struct {
 	selectedArtistKey         string
 	nowPlayingTab             string
 	npPlaylistPickerOpen      bool
+	npPickerTrackKey          domain.TrackKey
 	npNewPlaylistName         string
 	vinylAngleDeg             float64
 	vinylVelDeg               float64
@@ -234,6 +236,9 @@ type Shell struct {
 	cmdWasOpen                bool
 	cmdInputHandle            mygoui.Handle
 	cmdFocus                  bool
+	cmdScrollPending          bool
+	confirmActionKey          string
+	confirmActionUntil        time.Time
 }
 
 // NewShell wires snapshot lookup, action dispatch, and optional media lookup for the main window shell.
@@ -262,8 +267,16 @@ func (s *Shell) updateNavDirection(current domain.NavSection) float32 {
 			s.navDir = -1
 		}
 		s.lastSection = current
+		// Leaving a page must cancel any armed destructive confirmation.
+		s.resetConfirm()
 	}
 	return s.navDir
+}
+
+// resetConfirm cancels an armed two-click destructive action.
+func (s *Shell) resetConfirm() {
+	s.confirmActionKey = ""
+	s.confirmActionUntil = time.Time{}
 }
 
 func (s *Shell) themeResolver() ThemeResolver {
@@ -317,13 +330,20 @@ func (s *Shell) View(c *mygoui.Context) {
 			s.cmdFocus = false
 			s.dispatch(domain.Action{Kind: domain.ActionSetCommandPaletteOpen, BoolValue: false})
 		})
+	} else if snap.NowPlayingOpen {
+		c.OnWindowShortcut(0, mygoui.KeyEscape, func() {
+			// The playlist picker is an inner layer: Escape dismisses it first instead of
+			// tearing down the whole Now Playing page.
+			if s.npPlaylistPickerOpen {
+				s.npPlaylistPickerOpen = false
+				s.npNewPlaylistName = ""
+				return
+			}
+			s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: false})
+		})
 	} else if snap.Relink != nil {
 		c.OnWindowShortcut(0, mygoui.KeyEscape, func() {
 			s.dispatch(domain.Action{Kind: domain.ActionCloseRelink})
-		})
-	} else if snap.NowPlayingOpen {
-		c.OnWindowShortcut(0, mygoui.KeyEscape, func() {
-			s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: false})
 		})
 	} else if snap.QueueOpen {
 		c.OnWindowShortcut(0, mygoui.KeyEscape, func() {
@@ -356,7 +376,10 @@ func (s *Shell) View(c *mygoui.Context) {
 		s.renderWallpaperBackdrop(c, tok, mp, snap.Settings.Wallpaper, activeWPID, wpMedia)
 
 		// Full-height sidebar on the left; right stage owns both main content and the centered bottom player bar.
-		mygoui.Row(c.Key("workspace-body")).Fill().ZIndex(1).AlignItems(mygoui.Stretch).Children(func() {
+		// Full-window overlays (Now Playing, relink, command palette) must not leave
+		// background controls reachable by pointer or Tab while they cover the app.
+		modalOpen := snap.NowPlayingOpen || snap.CommandPaletteOpen || snap.Relink != nil
+		mygoui.Row(c.Key("workspace-body")).Fill().ZIndex(1).IgnoreInput(modalOpen).AlignItems(mygoui.Stretch).Children(func() {
 			s.renderSidebar(c, tok, pal, mp, snap)
 			if !pal.hasWallpaper {
 				mygoui.Box(c.Key("sidebar-divider")).
@@ -379,6 +402,13 @@ func (s *Shell) View(c *mygoui.Context) {
 			s.renderNowPlayingOverlay(c, tok, pal, mp, snap)
 			s.npWasOpen = true
 		} else {
+			if s.npWasOpen {
+				// Leaving Now Playing must not leak transient sub-state (playlist picker,
+				// typed playlist name) or an armed destructive confirmation into the next open.
+				s.npPlaylistPickerOpen = false
+				s.npNewPlaylistName = ""
+				s.resetConfirm()
+			}
 			s.npWasOpen = false
 			s.vinylLastFrame = time.Time{}
 			if !mainFluid {
@@ -388,13 +418,25 @@ func (s *Shell) View(c *mygoui.Context) {
 
 		if snap.Relink != nil {
 			s.renderRelinkOverlay(c, tok, pal, mp, *snap.Relink)
+		} else {
+			// Forget the previous relink target so reopening the same track starts from
+			// the host-provided query instead of a stale draft from last time.
+			s.relinkQueryKey = ""
+			s.relinkFocus = false
 		}
 
 		if snap.CommandPaletteOpen {
 			s.renderCommandPalette(c, tok, pal, mp, snap)
 		} else {
-			s.cmdWasOpen = false
+			if s.cmdWasOpen {
+				// Any close path (Ctrl+K, sidebar navigation, executing a command) must
+				// clear the query so the next open starts empty.
+				s.cmdQuery = ""
+				s.cmdSelected = 0
+				s.cmdWasOpen = false
+			}
 			s.cmdFocus = false
+			s.cmdScrollPending = false
 		}
 
 		if dragOver {
@@ -449,14 +491,14 @@ func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, pal uiPalette
 	submitSidebarSearch := func() {
 		q := strings.TrimSpace(s.searchQuery)
 		s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavSearch})
-		if q != "" {
-			s.dispatch(domain.Action{
-				Kind:        domain.ActionRunSearch,
-				StringValue: q,
-				PluginID:    snap.Search.SourceID,
-				CatalogKind: snap.Search.Kind,
-			})
-		}
+		// Always run the search, even for an empty query: the host clears the
+		// previous result set, so an empty field never sits above stale hits.
+		s.dispatch(domain.Action{
+			Kind:        domain.ActionRunSearch,
+			StringValue: q,
+			PluginID:    snap.Search.SourceID,
+			CatalogKind: snap.Search.Kind,
+		})
 	}
 
 	submitQuickPlaylist := func() {
@@ -479,7 +521,8 @@ func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, pal uiPalette
 		Gap(10).
 		Background(toColor(pal.sidebarBg)).
 		Transition(mp.surfaceColors).
-		Padding(topPad, 12, 14, 12)
+		Padding(topPad, 12, 14, 12).
+		IgnoreInput(snap.QueueOpen)
 	side.Children(func() {
 		// Compact gothic MusicForEV brand crest acting as a seamless drag strip.
 		mygoui.Row(c.Key("brand-header")).
@@ -548,7 +591,7 @@ func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, pal uiPalette
 					for _, pl := range snap.Playlists.Items {
 						item := pl
 						active := snap.Section == domain.NavPlaylists && snap.Playlists.SelectedID == item.Playlist.ID
-						s.renderSidebarSubItem(c, tok, pal, mp, fmt.Sprintf("side-pl-%d", item.Playlist.ID), iconPlaylist, item.Playlist.Name, "歌单 "+item.Playlist.Name, active, func() {
+						s.renderSidebarPlaylistItem(c, tok, pal, mp, fmt.Sprintf("side-pl-%d", item.Playlist.ID), item.CoverRef, item.Playlist.Name, "歌单 "+item.Playlist.Name, active, func() {
 							s.dispatch(domain.Action{Kind: domain.ActionSelectPlaylist, Int64Value: item.Playlist.ID})
 							s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavPlaylists})
 						})
@@ -597,13 +640,13 @@ func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, pal uiPalette
 }
 
 func (s *Shell) renderSidebarSectionHead(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, id, title string, collapsed bool, onOpen, onToggle, onAdd func(), addLabel string) {
-	mygoui.Row(c.Key("side-sec-" + id)).
+	mygoui.Row(c.Key("side-sec-"+id)).
 		FillWidth().
 		Padding(16, 4, 4, 10).
 		Gap(2).
 		AlignItems(mygoui.Center).
 		Children(func() {
-			link := mygoui.Box(c.Key("side-sec-open-" + id)).
+			link := mygoui.Box(c.Key("side-sec-open-"+id)).
 				Grow(1).
 				MinWidth(0).
 				Padding(2, 0, 2, 0).
@@ -696,10 +739,49 @@ func (s *Shell) renderSidebarSubItem(c *mygoui.Context, tok theme.Tokens, pal ui
 	})
 }
 
+// renderSidebarPlaylistItem is the playlist variant of renderSidebarSubItem:
+// it shows the playlist's first available artwork as a compact rounded tile,
+// falling back to the standard disc glyph when no cover is cached yet.
+func (s *Shell) renderSidebarPlaylistItem(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, key, coverRef, title, label string, active bool, onClick func()) {
+	row := mygoui.Row(c.Key(key)).
+		FillWidth().
+		Height(32).
+		Padding(0, 10, 0, 12).
+		Gap(9).
+		AlignItems(mygoui.Center).
+		Radius(tok.Metrics.RadiusSM).
+		ClipX().
+		Cursor(mygoui.CursorPointer).
+		Role(mygoui.RoleButton).
+		Label(label).
+		Focusable()
+	bg := mygoui.Transparent
+	fg := pal.textSecondary
+	weight := 400
+	if active {
+		pillCol := pal.surfaceActive
+		if pal.hasWallpaper {
+			pillCol = pal.accentSoft
+		}
+		bg = toColor(pillCol)
+		fg = pal.textPrimary
+		weight = 500
+	} else if row.Hovered() {
+		bg = toColor(pal.surfaceHover)
+		fg = pal.textPrimary
+	}
+	row.Background(bg).Transition(mp.hoverColors).OnClick(onClick)
+	row.Children(func() {
+		s.renderCoverThumb(c, key+"-cover", tok, pal, coverRef, 20)
+		t := mygoui.Text(c, title).Grow(1).Shrink(1).MinWidth(0).FillWidth().SingleLine().FontSize(tok.Metrics.FontSM).FontWeight(weight).TextColor(toColor(fg))
+		applyBackdropTextShadow(t, pal, 5)
+	})
+}
+
 func (s *Shell) renderNavItem(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, item navItemSpec, active bool) {
 	section := item.section
 	keySuffix := string(section)
-	row := mygoui.Row(c.Key("nav-" + keySuffix)).
+	row := mygoui.Row(c.Key("nav-"+keySuffix)).
 		FillWidth().
 		Height(36).
 		Padding(0, 10, 0, 10).
@@ -779,6 +861,7 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 		Background(toColor(pal.paneBg)).
 		Transition(mp.surfaceColors).
 		AlignItems(mygoui.Stretch).
+		IgnoreInput(snap.QueueOpen).
 		Children(func() {
 			// Seamless drag region aligned beside the native hidden-titlebar window controls.
 			mygoui.Row(c.Key("titlebar-drag")).
@@ -842,7 +925,7 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 								FillWidth().
 								Padding(tok.Metrics.SpaceMD, tok.Metrics.SpaceXL, tok.Metrics.SpaceXL, tok.Metrics.SpaceXL).
 								Children(func() {
-									mygoui.Column(c.Key("main-content-"+string(snap.Section))).
+									mygoui.Column(c.Key("main-content-" + string(snap.Section))).
 										FillWidth().
 										MaxWidth(tok.Metrics.ContentMaxWidth).
 										Gap(tok.Metrics.SpaceLG).
@@ -957,10 +1040,13 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 						isWarm := tok.ID == domain.WarmVinylThemeID
 						isSys := snap.Settings.ThemeMode == domain.ThemeModeSystem && (snap.Settings.ThemeID == domain.DefaultThemeID || snap.Settings.ThemeID == domain.DefaultDarkThemeID || snap.Settings.ThemeID == "")
 						s.renderChoiceChip(c, tok, pal, mp, "theme-mode", "mode-light", "和纸浅色", isWashi, func() {
-							s.dispatch(domain.Action{Kind: domain.ActionSetThemeMode, ThemeMode: domain.ThemeModeLight})
+							// Preset chips select the preset itself: going through
+							// ActionSetThemeMode alone would keep a same-variant theme
+							// (e.g. 暖调黑胶) instead of switching presets.
+							s.dispatch(domain.Action{Kind: domain.ActionSetThemeID, StringValue: domain.DefaultThemeID})
 						})
 						s.renderChoiceChip(c, tok, pal, mp, "theme-mode", "mode-dark", "墨韵深色", isSumi, func() {
-							s.dispatch(domain.Action{Kind: domain.ActionSetThemeMode, ThemeMode: domain.ThemeModeDark})
+							s.dispatch(domain.Action{Kind: domain.ActionSetThemeID, StringValue: domain.DefaultDarkThemeID})
 						})
 						s.renderChoiceChip(c, tok, pal, mp, "theme-mode", "mode-warm-vinyl", "暖调黑胶", isWarm, func() {
 							s.dispatch(domain.Action{Kind: domain.ActionSetThemeID, StringValue: domain.WarmVinylThemeID})
@@ -1088,13 +1174,20 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 			s.renderSettingRow(c, tok, pal, "row-overlay-fontsize", "悬浮歌词字号", "调整桌面悬浮歌词主行字号（16–44 px），同时也可在未锁定的悬浮窗顶栏微调。", func() {
 				sz := snap.Settings.LyricOverlayFontSize
 				mygoui.Row(c.Key("overlay-fontsize-group")).Gap(6).AlignItems(mygoui.Center).Children(func() {
-					s.renderChoiceChip(c, tok, pal, mp, "", "btn-ov-font-dec", "A−", false, func() {
-						s.dispatch(domain.Action{Kind: domain.ActionSetLyricOverlayFontSize, Index: sz - 2})
-					})
+					var fontDec, fontInc func()
+					if sz > 16 {
+						fontDec = func() {
+							s.dispatch(domain.Action{Kind: domain.ActionSetLyricOverlayFontSize, Index: sz - 2})
+						}
+					}
+					if sz < 44 {
+						fontInc = func() {
+							s.dispatch(domain.Action{Kind: domain.ActionSetLyricOverlayFontSize, Index: sz + 2})
+						}
+					}
+					s.renderChoiceChip(c, tok, pal, mp, "", "btn-ov-font-dec", "A−", false, fontDec)
 					mygoui.Textf(c, "%d px", sz).FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textPrimary)).Width(46).TextAlign(mygoui.Center).NoWrap()
-					s.renderChoiceChip(c, tok, pal, mp, "", "btn-ov-font-inc", "A+", false, func() {
-						s.dispatch(domain.Action{Kind: domain.ActionSetLyricOverlayFontSize, Index: sz + 2})
-					})
+					s.renderChoiceChip(c, tok, pal, mp, "", "btn-ov-font-inc", "A+", false, fontInc)
 				})
 			})
 			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
@@ -1195,6 +1288,9 @@ func (s *Shell) renderChoiceChip(c *mygoui.Context, tok theme.Tokens, pal uiPale
 		Role(mygoui.RoleButton).
 		Label(label).
 		Focusable()
+	if onClick == nil {
+		chip.Disabled(true)
+	}
 
 	hovered := chip.Hovered()
 	pressed := chip.Pressed()
@@ -1224,10 +1320,12 @@ func (s *Shell) renderChoiceChip(c *mygoui.Context, tok theme.Tokens, pal uiPale
 	}
 	chip.Background(toColor(baseBg)).Border(1, toColor(baseBorder)).Transition(mp.hoverColors)
 	applyButtonPose(chip, mp, hovered, pressed, mygoui.Pose{Scale: 1.02}, mygoui.Pose{Scale: 0.94})
-	chip.OnClick(onClick)
+	if onClick != nil {
+		chip.OnClick(onClick)
+	}
 	chip.Children(func() {
 		if selected && group != "" {
-			mygoui.Box(c.Key("chip-active-" + key)).
+			mygoui.Box(c.Key("chip-active-"+key)).
 				Absolute().
 				Top(0).
 				Right(0).
@@ -1253,6 +1351,11 @@ func (s *Shell) renderGhostButton(c *mygoui.Context, tok theme.Tokens, pal uiPal
 		Role(mygoui.RoleButton).
 		Label(label).
 		Focusable()
+	if onClick == nil {
+		// A nil handler means the action is currently unavailable: render it
+		// disabled instead of as a dead clickable control.
+		btn.Disabled(true)
+	}
 
 	hovered := btn.Hovered()
 	pressed := btn.Pressed()

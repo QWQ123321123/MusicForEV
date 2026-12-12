@@ -287,10 +287,12 @@ func (d *smartEditorDraft) applyTemplate(tpl smartQuickTemplate) {
 
 func (d *smartEditorDraft) sync(st domain.SmartPlaylistsState) {
 	if st.SelectedID == -1 {
-		if d.root == nil {
+		// Enter a fresh draft only when coming from a saved playlist. Re-asserting
+		// it every frame would immediately reopen the editor after "收起规则".
+		if d.root == nil || d.loadedID != -1 {
 			d.startNew()
+			d.open = true
 		}
-		d.open = true
 		return
 	}
 	for _, sp := range st.Items {
@@ -304,6 +306,15 @@ func (d *smartEditorDraft) sync(st domain.SmartPlaylistsState) {
 	}
 	if len(st.Items) > 0 {
 		d.loadSaved(st.Items[0])
+		return
+	}
+	if d.id > 0 || d.loadedID != -1 {
+		// The saved playlist this draft was editing has been deleted (the host
+		// publishes SelectedID 0 with no items). Drop the stale ID/name/rules so
+		// the header cannot claim a deleted playlist exists, "保存规则" cannot
+		// resurrect it, and "删除" cannot target a nonexistent row.
+		d.startNew()
+		d.open = false
 	} else if d.root == nil {
 		d.startNew()
 	}
@@ -476,7 +487,7 @@ func (s *Shell) renderSmartPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pa
 					mygoui.Spacer(c)
 					if s.smartDraft.id > 0 {
 						delID := s.smartDraft.id
-						s.renderDangerGhostButton(c, tok, pal, mp, "btn-smart-delete", "删除", "删除当前智能歌单", func() {
+						s.renderConfirmDangerButton(c, tok, pal, mp, fmt.Sprintf("btn-smart-delete-%d", delID), "删除", "确认删除？", "删除当前智能歌单", func() {
 							s.smartDraft.open = false
 							s.dispatch(domain.Action{Kind: domain.ActionDeleteSmartPlaylist, Int64Value: delID})
 						})
@@ -547,7 +558,7 @@ func (s *Shell) renderSmartGroup(c *mygoui.Context, tok theme.Tokens, pal uiPale
 					Field:    smartplaylist.FieldTitle,
 					Operator: smartplaylist.OpContains,
 				}))
-				s.smartDraft.dirty = true
+				s.triggerSmartPreview()
 			})
 			if depth < maxUISmartGroupDepth {
 				s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("sp-add-grp-%d", grp.id), "+ 子分组", "添加嵌套条件分组", func() {

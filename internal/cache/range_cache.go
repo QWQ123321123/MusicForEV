@@ -22,12 +22,17 @@ import (
 )
 
 const (
-	// DefaultChunkSize is the fixed 256 KiB disk cache block size.
-	DefaultChunkSize int64 = 256 * 1024
+	// DefaultChunkSize is the fixed 64 KiB disk cache block size. Smaller blocks make the
+	// first audible bytes arrive much sooner on slow online sources while the prefetcher
+	// keeps a generous read-ahead window.
+	DefaultChunkSize int64 = 64 * 1024
 	// DefaultMaxEntryBytes caps any single cached remote audio stream at 512 MiB.
 	DefaultMaxEntryBytes int64 = 512 * 1024 * 1024
-	prefetchAheadChunks        = 2
-	indexFileName              = "index.json"
+	prefetchAheadChunks        = 6
+	// partialMarkBytes bounds how much freshly received audio is buffered before readers are
+	// woken, so playback can start before a whole chunk has been fetched.
+	partialMarkBytes = 16 * 1024
+	indexFileName    = "index.json"
 )
 
 var (
@@ -72,6 +77,9 @@ type cacheEntry struct {
 	wantChunk int
 	lastErr   error
 	workerOn  bool
+	// partial records contiguous bytes already written from the start of a chunk that is
+	// still being fetched. It makes Read return before the whole 64 KiB block arrives.
+	partial map[int]int64
 }
 
 func newCacheEntry(meta persistedEntry, filePath string) *cacheEntry {
@@ -79,6 +87,7 @@ func newCacheEntry(meta persistedEntry, filePath string) *cacheEntry {
 		meta:     meta,
 		filePath: filePath,
 		notify:   make(chan struct{}),
+		partial:  map[int]int64{},
 	}
 }
 
@@ -101,9 +110,69 @@ func (e *cacheEntry) hasChunkLocked(idx int) bool {
 	return (e.meta.Chunks[byteIdx] & (1 << uint(idx%8))) != 0
 }
 
+// chunkSizeLocked reports the exact byte length of chunk idx for known-length entries.
+func (e *cacheEntry) chunkSizeLocked(idx int) int64 {
+	if idx < 0 {
+		return 0
+	}
+	if e.meta.TotalSize >= 0 {
+		start := int64(idx) * e.meta.ChunkSize
+		if start >= e.meta.TotalSize {
+			return 0
+		}
+		return min(e.meta.ChunkSize, e.meta.TotalSize-start)
+	}
+	return e.meta.ChunkSize
+}
+
+// availableLocked reports how many bytes from the start of chunk idx are safe to read.
+func (e *cacheEntry) availableLocked(idx int) int64 {
+	if idx < 0 {
+		return 0
+	}
+	if e.meta.Complete || e.hasChunkLocked(idx) {
+		return e.chunkSizeLocked(idx)
+	}
+	return e.partial[idx]
+}
+
+// storedBytesLocked counts completed chunks plus in-flight partial bytes for LRU accounting.
+func (e *cacheEntry) storedBytesLocked() int64 {
+	total := e.meta.StoredBytes
+	for idx, n := range e.partial {
+		if !e.hasChunkLocked(idx) {
+			total += n
+		}
+	}
+	return total
+}
+
+// markPartialLocked records newly written contiguous bytes for a chunk and broadcasts to
+// waiting readers. Reaching the chunk boundary upgrades the chunk to fully materialized.
+func (e *cacheEntry) markPartialLocked(idx int, written int64) {
+	if idx < 0 || written <= 0 || e.hasChunkLocked(idx) {
+		return
+	}
+	full := e.chunkSizeLocked(idx)
+	if full > 0 && written >= full {
+		delete(e.partial, idx)
+		e.markChunkLocked(idx, full)
+		return
+	}
+	if e.partial == nil {
+		e.partial = map[int]int64{}
+	}
+	if written > e.partial[idx] {
+		e.partial[idx] = written
+	}
+}
+
 func (e *cacheEntry) markChunkLocked(idx int, written int64) {
 	if idx < 0 {
 		return
+	}
+	if e.partial != nil {
+		delete(e.partial, idx)
 	}
 	byteIdx := idx / 8
 	if byteIdx >= len(e.meta.Chunks) {
@@ -121,6 +190,7 @@ func (e *cacheEntry) markChunkLocked(idx int, written int64) {
 		if e.allChunksPresentLocked(totalChunks) {
 			e.meta.Complete = true
 			e.meta.StoredBytes = e.meta.TotalSize
+			e.partial = map[int]int64{}
 		}
 	}
 }
@@ -273,7 +343,7 @@ func (m *Manager) Stats() domain.CacheStats {
 	var used int64
 	for _, e := range m.entries {
 		e.mu.Lock()
-		used += e.meta.StoredBytes
+		used += e.storedBytesLocked()
 		e.mu.Unlock()
 	}
 	return domain.CacheStats{
@@ -351,7 +421,7 @@ func (m *Manager) evictLocked() {
 	var idle []candidate
 	for hash, e := range m.entries {
 		e.mu.Lock()
-		stored := e.meta.StoredBytes
+		stored := e.storedBytesLocked()
 		lastAccess := e.meta.LastAccess
 		e.mu.Unlock()
 		total += stored
@@ -444,7 +514,7 @@ func (m *Manager) Open(ctx context.Context, req FetchRequest) (*Stream, error) {
 
 		stream := newStream(ctx, m, entry, req)
 		if needWorker {
-			go stream.runRangeWorker(entry.file)
+			go stream.runRangeWorker(entry.file, nil, 0)
 		} else {
 			close(stream.workerDone)
 		}
@@ -452,7 +522,8 @@ func (m *Manager) Open(ctx context.Context, req FetchRequest) (*Stream, error) {
 	}
 	m.mu.Unlock()
 
-	// Probe and capture the initial byte range before committing a new entry.
+	// Probe builds the entry from response headers only; the body streams into the first
+	// chunk in the background so playback can start before that chunk completes.
 	httpReq, err := buildRangeRequest(ctx, req, 0, m.chunkSize-1)
 	if err != nil {
 		return nil, err
@@ -495,13 +566,9 @@ func (m *Manager) Open(ctx context.Context, req FetchRequest) (*Stream, error) {
 	}
 
 	if rangeCapable {
-		firstChunk, rerr := readExactLimited(resp.Body, min(m.chunkSize, totalSize))
-		_ = resp.Body.Close()
-		if rerr != nil {
-			return nil, fmt.Errorf("cache: read initial chunk from %s: %w", sanitizeURLForLog(req.URL), rerr)
-		}
-		entry, file, err := m.attachOrCreateEntry(hash, totalSize, firstChunk, true)
+		entry, file, err := m.attachOrCreateEntry(hash, totalSize, nil, true)
 		if err != nil {
+			_ = resp.Body.Close()
 			return nil, err
 		}
 		stream := newStream(ctx, m, entry, req)
@@ -512,8 +579,9 @@ func (m *Manager) Open(ctx context.Context, req FetchRequest) (*Stream, error) {
 		}
 		entry.mu.Unlock()
 		if startWorker {
-			go stream.runRangeWorker(file)
+			go stream.runRangeWorker(file, resp.Body, min(m.chunkSize, totalSize))
 		} else {
+			_ = resp.Body.Close()
 			close(stream.workerDone)
 		}
 		return stream, nil
@@ -694,7 +762,7 @@ func (s *Stream) BufferedRatio() float64 {
 	if s.entry.meta.TotalSize <= 0 {
 		return 0
 	}
-	r := float64(s.entry.meta.StoredBytes) / float64(s.entry.meta.TotalSize)
+	r := float64(s.entry.storedBytesLocked()) / float64(s.entry.meta.TotalSize)
 	if r < 0 {
 		return 0
 	}
@@ -723,15 +791,21 @@ func (s *Stream) Read(p []byte) (int, error) {
 
 	chunkSize := s.entry.meta.ChunkSize
 	chunkIdx := int(offset / chunkSize)
+	chunkStart := int64(chunkIdx) * chunkSize
+	var (
+		totalSize  int64 = -1
+		chunkAvail int64
+	)
 
 	for {
 		s.entry.mu.Lock()
-		total := s.entry.meta.TotalSize
-		if total >= 0 && offset >= total {
+		totalSize = s.entry.meta.TotalSize
+		if totalSize >= 0 && offset >= totalSize {
 			s.entry.mu.Unlock()
 			return 0, io.EOF
 		}
-		if s.entry.hasChunkLocked(chunkIdx) {
+		chunkAvail = s.entry.availableLocked(chunkIdx)
+		if chunkAvail > offset-chunkStart {
 			if s.entry.wantChunk != chunkIdx {
 				s.entry.wantChunk = chunkIdx
 				s.entry.broadcastLocked()
@@ -764,12 +838,10 @@ func (s *Stream) Read(p []byte) (int, error) {
 		}
 	}
 
-	chunkEnd := int64(chunkIdx+1) * chunkSize
-	s.entry.mu.Lock()
-	if s.entry.meta.TotalSize >= 0 && chunkEnd > s.entry.meta.TotalSize {
-		chunkEnd = s.entry.meta.TotalSize
+	chunkEnd := chunkStart + chunkAvail
+	if totalSize >= 0 && chunkEnd > totalSize {
+		chunkEnd = totalSize
 	}
-	s.entry.mu.Unlock()
 
 	avail := chunkEnd - offset
 	if avail <= 0 {
@@ -847,14 +919,31 @@ func (s *Stream) Close() error {
 	return nil
 }
 
-func (s *Stream) runRangeWorker(file *os.File) {
+func (s *Stream) runRangeWorker(file *os.File, prime io.ReadCloser, primeBytes int64) {
 	defer func() {
+		if prime != nil {
+			_ = prime.Close()
+		}
 		s.entry.mu.Lock()
 		s.entry.workerOn = false
 		s.entry.broadcastLocked()
 		s.entry.mu.Unlock()
 		close(s.workerDone)
 	}()
+
+	if prime != nil {
+		// The probe response already carries chunk 0. Consume it incrementally so Open can
+		// return as soon as headers arrive and Read starts on the first partial block.
+		if err := s.primeFirstChunk(file, prime, primeBytes); err != nil {
+			if s.fetchCtx.Err() == nil {
+				s.entry.mu.Lock()
+				s.entry.lastErr = err
+				s.entry.broadcastLocked()
+				s.entry.mu.Unlock()
+			}
+			return
+		}
+	}
 
 	chunkSize := s.entry.meta.ChunkSize
 	for {
@@ -882,8 +971,7 @@ func (s *Stream) runRangeWorker(file *os.File) {
 			continue
 		}
 		end := min(start+chunkSize-1, total-1)
-		data, err := s.fetchRange(start, end)
-		if err != nil {
+		if err := s.fetchRangeIntoFile(file, start, end, target); err != nil {
 			if s.fetchCtx.Err() != nil {
 				return
 			}
@@ -893,19 +981,47 @@ func (s *Stream) runRangeWorker(file *os.File) {
 			s.entry.mu.Unlock()
 			return
 		}
-		if _, err := file.WriteAt(data, start); err != nil {
-			s.entry.mu.Lock()
-			s.entry.lastErr = fmt.Errorf("cache: write chunk %d: %w", target, err)
-			s.entry.broadcastLocked()
-			s.entry.mu.Unlock()
-			return
-		}
 		s.entry.mu.Lock()
-		s.entry.markChunkLocked(target, int64(len(data)))
+		s.entry.markChunkLocked(target, end-start+1)
 		s.entry.lastErr = nil
 		s.entry.broadcastLocked()
 		s.entry.mu.Unlock()
 	}
+}
+
+// primeFirstChunk streams the still-open probe body into chunk 0, falling back to a fresh
+// Range request if the initial response is truncated.
+func (s *Stream) primeFirstChunk(file *os.File, body io.ReadCloser, wantBytes int64) error {
+	primeDone := make(chan struct{})
+	defer close(primeDone)
+	go func() {
+		select {
+		case <-primeDone:
+		case <-s.fetchCtx.Done():
+			_ = body.Close()
+		}
+	}()
+
+	s.entry.mu.Lock()
+	need := wantBytes > 0 && !s.entry.meta.Complete && !s.entry.hasChunkLocked(0)
+	s.entry.mu.Unlock()
+	if !need {
+		return nil
+	}
+	if err := s.copyBodyIntoChunk(body, file, 0, 0, wantBytes); err != nil {
+		if s.fetchCtx.Err() != nil {
+			return s.fetchCtx.Err()
+		}
+		if rerr := s.fetchRangeIntoFile(file, 0, wantBytes-1, 0); rerr != nil {
+			return fmt.Errorf("cache: read initial chunk from %s: %w", sanitizeURLForLog(s.req.URL), rerr)
+		}
+	}
+	s.entry.mu.Lock()
+	s.entry.markPartialLocked(0, wantBytes)
+	s.entry.lastErr = nil
+	s.entry.broadcastLocked()
+	s.entry.mu.Unlock()
+	return nil
 }
 
 func (s *Stream) pickNextChunk() (int, chan struct{}, bool) {
@@ -925,7 +1041,47 @@ func (s *Stream) pickNextChunk() (int, chan struct{}, bool) {
 	return -1, s.entry.notify, false
 }
 
-func (s *Stream) fetchRange(start, end int64) ([]byte, error) {
+// copyBodyIntoChunk writes body into one chunk's slot on disk, publishing contiguous bytes
+// after every partialMarkBytes block so waiting readers unblock before the chunk completes.
+func (s *Stream) copyBodyIntoChunk(body io.Reader, file *os.File, chunkIdx int, chunkStart, want int64) error {
+	if want <= 0 {
+		return nil
+	}
+	buf := make([]byte, int(min(partialMarkBytes, want)))
+	var written int64
+	for written < want {
+		if remaining := want - written; remaining < int64(len(buf)) {
+			buf = buf[:remaining]
+		}
+		n, err := body.Read(buf)
+		if n > 0 {
+			if _, werr := file.WriteAt(buf[:n], chunkStart+written); werr != nil {
+				return fmt.Errorf("cache: write chunk %d: %w", chunkIdx, werr)
+			}
+			written += int64(n)
+			s.entry.mu.Lock()
+			s.entry.markPartialLocked(chunkIdx, written)
+			s.entry.broadcastLocked()
+			s.entry.mu.Unlock()
+		}
+		if written == want {
+			return nil
+		}
+		if errors.Is(err, io.EOF) {
+			return io.ErrUnexpectedEOF
+		}
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrNoProgress
+		}
+	}
+	return nil
+}
+
+func (s *Stream) fetchRangeIntoFile(file *os.File, start, end int64, chunkIdx int) error {
+	want := end - start + 1
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
@@ -934,12 +1090,12 @@ func (s *Stream) fetchRange(start, end int64) ([]byte, error) {
 			case <-timer.C:
 			case <-s.fetchCtx.Done():
 				timer.Stop()
-				return nil, s.fetchCtx.Err()
+				return s.fetchCtx.Err()
 			}
 		}
 		httpReq, err := buildRangeRequest(s.fetchCtx, s.req, start, end)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		resp, err := s.req.HTTPClient.Do(httpReq)
 		if err != nil {
@@ -953,18 +1109,16 @@ func (s *Stream) fetchRange(start, end int64) ([]byte, error) {
 			if code >= 500 || code == http.StatusTooManyRequests {
 				continue
 			}
-			return nil, lastErr
+			return lastErr
 		}
-		wantLen := end - start + 1
-		data, rerr := readExactLimited(resp.Body, wantLen)
+		werr := s.copyBodyIntoChunk(resp.Body, file, chunkIdx, start, want)
 		_ = resp.Body.Close()
-		if rerr != nil {
-			lastErr = rerr
-			continue
+		if werr == nil {
+			return nil
 		}
-		return data, nil
+		lastErr = werr
 	}
-	return nil, lastErr
+	return lastErr
 }
 
 func (s *Stream) runSequentialWorker(file *os.File, body io.ReadCloser, maxBytes int64) {
@@ -990,16 +1144,15 @@ func (s *Stream) runSequentialWorker(file *os.File, body io.ReadCloser, maxBytes
 	}()
 
 	chunkSize := s.entry.meta.ChunkSize
-	buf := make([]byte, chunkSize)
+	buf := make([]byte, int(min(chunkSize, partialMarkBytes)))
 	limited := io.LimitReader(body, maxBytes+1)
 	var writtenTotal int64
-	chunkIdx := 0
 
 	for {
 		if s.fetchCtx.Err() != nil {
 			return
 		}
-		n, err := io.ReadFull(limited, buf)
+		n, err := limited.Read(buf)
 		if n > 0 {
 			if writtenTotal+int64(n) > maxBytes {
 				s.entry.mu.Lock()
@@ -1015,18 +1168,22 @@ func (s *Stream) runSequentialWorker(file *os.File, body io.ReadCloser, maxBytes
 				s.entry.mu.Unlock()
 				return
 			}
+			prev := writtenTotal
 			writtenTotal += int64(n)
 			s.entry.mu.Lock()
-			s.entry.markChunkLocked(chunkIdx, int64(n))
+			for idx := int(prev / chunkSize); idx <= int((writtenTotal-1)/chunkSize); idx++ {
+				avail := min(writtenTotal, int64(idx+1)*chunkSize) - int64(idx)*chunkSize
+				s.entry.markPartialLocked(idx, avail)
+			}
 			s.entry.broadcastLocked()
 			s.entry.mu.Unlock()
-			chunkIdx++
 		}
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			s.entry.mu.Lock()
 			s.entry.meta.TotalSize = writtenTotal
 			s.entry.meta.StoredBytes = writtenTotal
 			s.entry.meta.Complete = true
+			s.entry.partial = map[int]int64{}
 			s.entry.lastErr = nil
 			s.entry.broadcastLocked()
 			s.entry.mu.Unlock()
@@ -1060,21 +1217,6 @@ func buildRangeRequest(ctx context.Context, req FetchRequest, start, end int64) 
 	}
 	httpReq.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
 	return httpReq, nil
-}
-
-func readExactLimited(r io.Reader, want int64) ([]byte, error) {
-	if want == 0 {
-		return nil, nil
-	}
-	buf := make([]byte, want)
-	n, err := io.ReadFull(r, buf)
-	if errors.Is(err, io.ErrUnexpectedEOF) {
-		return buf[:n], nil
-	}
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
-	}
-	return buf[:n], nil
 }
 
 func parseContentRange(hdr string) (start, end, total int64, err error) {

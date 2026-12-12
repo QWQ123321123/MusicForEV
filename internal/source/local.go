@@ -157,14 +157,14 @@ func (p *LocalProvider) ScanFolders(ctx context.Context, folders []string, cover
 				}
 			}
 
-			coverRef := persistCoverBytes(coversDir, tags.coverData, tags.coverExt)
+			coverRef := PersistCoverBytes(coversDir, tags.coverData, tags.coverExt)
 			if coverRef == "" {
 				dir := filepath.Dir(cleanPath)
 				cached, checked := folderCoverCache[dir]
 				if !checked {
 					if fc := findFolderCover(dir); fc != "" {
 						if raw, rerr := os.ReadFile(fc); rerr == nil {
-							cached = persistCoverBytes(coversDir, raw, strings.ToLower(filepath.Ext(fc)))
+							cached = PersistCoverBytes(coversDir, raw, strings.ToLower(filepath.Ext(fc)))
 						}
 					}
 					folderCoverCache[dir] = cached

@@ -226,6 +226,7 @@ func main() {
 		audHost = newAudioHost(win, st, ctrl, paths, settings, cacheMgr)
 		plgHost = newPluginHost(win, st, ctrl, audHost, cacheMgr, paths, settings)
 		audHost.remoteCoverFetcher = plgHost.mgr.FetchCover
+		audHost.coverProviders = plgHost.mgr.SearchProviders
 		demoFS, demoErr := fs.Sub(embeddedExamplePlugins, "plugins-example")
 		if demoErr != nil {
 			log.Printf("load embedded demo catalog fs: %v", demoErr)
@@ -240,6 +241,10 @@ func main() {
 		plgHost.onPluginsChanged = func() {
 			mktHost.ReloadCached()
 			libHost.RefreshAll()
+			audHost.clearCoverMisses()
+			if pb := ctrl.Snapshot().Playback; pb.Current != nil && pb.Current.CoverRef == "" {
+				audHost.ensureLocalCover(*pb.Current)
+			}
 		}
 		audHost.onTrackChanged = func(tr *domain.Track) {
 			plgHost.LoadLyrics(tr, false)

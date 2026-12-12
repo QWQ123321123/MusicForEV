@@ -210,6 +210,22 @@ var migrations = []migration{
 			)`,
 		},
 	},
+	{
+		version: 4,
+		name:    "playlist_item_dedupe",
+		statements: []string{
+			// Re-adding a track used to append another playlist_items row. Keep the oldest
+			// entry per (playlist, track) and remove the redundant copies so existing
+			// libraries match the new invariant without touching track metadata.
+			`DELETE FROM playlist_items
+				WHERE id NOT IN (
+					SELECT MIN(id) FROM playlist_items GROUP BY playlist_id, track_key
+				)`,
+			// Backstop for every current and future insert path (imports included).
+			`CREATE UNIQUE INDEX IF NOT EXISTS idx_playlist_items_unique_track
+				ON playlist_items(playlist_id, track_key)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

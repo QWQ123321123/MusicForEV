@@ -130,11 +130,18 @@ func (s TrackUserSummary) Clone() TrackUserSummary {
 	return out
 }
 
-// PlaylistSummary extends Playlist with item counts and aggregate playback duration.
+// PlaylistSummary extends Playlist with item counts, aggregate playback duration,
+// and the artwork of the first item that has a cached cover.
 type PlaylistSummary struct {
 	Playlist        Playlist
 	TrackCount      int
 	TotalDurationMS int64
+	// CoverRef is the cached cover filename or public URL of the first playlist
+	// item with artwork; empty when no item has a cached cover yet.
+	CoverRef string
+	// CoverSourceID identifies the plugin that owns CoverRef so remote artwork
+	// can be fetched through that plugin's network whitelist.
+	CoverSourceID string
 }
 
 // PlaylistEntry joins a saved PlaylistItem placeholder snapshot with live tracks cache status.
@@ -261,11 +268,11 @@ func (w StatsWindow) Valid() bool {
 
 // StatsRankItem stores one ranked entity (track, artist, or tag) in a StatsReport.
 type StatsRankItem struct {
-	Key        string
-	Title      string
-	Subtitle   string
-	PlayCount  int64
-	ListenMS   int64
+	Key       string
+	Title     string
+	Subtitle  string
+	PlayCount int64
+	ListenMS  int64
 }
 
 // StatsRecentEvent pairs a persisted PlayEvent with its human-readable track caption.

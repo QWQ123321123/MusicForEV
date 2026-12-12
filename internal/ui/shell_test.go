@@ -39,6 +39,28 @@ func solidBitmap(c color.RGBA) *mygoui.Bitmap {
 	return mygoui.NewBitmap(img)
 }
 
+// isCoverRed matches the solid crimson artwork bitmap used by cover tests.
+func isCoverRed(c color.RGBA) bool {
+	return c.R > 170 && c.G < 130 && c.B < 120
+}
+
+// countPixelsIn counts matching pixels inside a rectangle of the frame.
+func countPixelsIn(img *image.RGBA, x, y, w, h int, match func(color.RGBA) bool) int {
+	bounds := img.Bounds()
+	count := 0
+	for py := y; py < y+h; py++ {
+		for px := x; px < x+w; px++ {
+			if px < bounds.Min.X || px >= bounds.Max.X || py < bounds.Min.Y || py >= bounds.Max.Y {
+				continue
+			}
+			if match(img.RGBAAt(px, py)) {
+				count++
+			}
+		}
+	}
+	return count
+}
+
 func newTestShellWithMedia(initial domain.Snapshot, media WallpaperMediaProvider, onExtra func(domain.Action)) (*domain.Snapshot, *Shell, *mygoui.Tester) {
 	state := initial
 	shell := NewShell(
@@ -262,6 +284,37 @@ func TestShellNavigationDirectionAndSettingsControls(t *testing.T) {
 	}
 }
 
+func TestShellThemePresetChipsSwitchBetweenWarmVinylAndInkDark(t *testing.T) {
+	settings := domain.DefaultSettings()
+	settings.ThemeID = domain.WarmVinylThemeID
+	settings.ThemeMode = domain.ThemeModeDark
+	state, _, tt := newTestShell(domain.Snapshot{
+		Section:  domain.NavSettings,
+		Settings: settings,
+	})
+	tt.SetSize(1120, 2600)
+	settleTransitions(tt)
+
+	// 暖调黑胶 → 墨韵深色 must select the ink preset, not keep the same-variant
+	// warm vinyl theme (the mode-only action used to dead-end here).
+	if err := tt.Click("墨韵深色"); err != nil {
+		t.Fatalf("click 墨韵深色: %v", err)
+	}
+	settleTransitions(tt)
+	if state.Settings.ThemeID != domain.DefaultDarkThemeID || state.Settings.ThemeMode != domain.ThemeModeDark {
+		t.Fatalf("warm vinyl → ink dark: got id=%q mode=%q", state.Settings.ThemeID, state.Settings.ThemeMode)
+	}
+
+	// And back: 墨韵深色 → 暖调黑胶.
+	if err := tt.Click("暖调黑胶"); err != nil {
+		t.Fatalf("click 暖调黑胶: %v", err)
+	}
+	settleTransitions(tt)
+	if state.Settings.ThemeID != domain.WarmVinylThemeID || state.Settings.ThemeMode != domain.ThemeModeDark {
+		t.Fatalf("ink dark → warm vinyl: got id=%q mode=%q", state.Settings.ThemeID, state.Settings.ThemeMode)
+	}
+}
+
 func TestShellNowPlayingOverlayTransitionsInterruptAndShortcuts(t *testing.T) {
 	state, _, tt := newTestShell(domain.Snapshot{
 		Section:  domain.NavDiscover,
@@ -323,6 +376,33 @@ func TestShellNowPlayingOverlayTransitionsInterruptAndShortcuts(t *testing.T) {
 	settleTransitions(tt)
 	if state.Section != domain.NavSettings {
 		t.Fatalf("expected Ctrl+, to navigate to settings, got %q", state.Section)
+	}
+}
+
+func TestShellNowPlayingHasSingleCollapseControl(t *testing.T) {
+	_, _, tt := newTestShell(domain.Snapshot{
+		Section:  domain.NavDiscover,
+		Settings: domain.DefaultSettings(),
+	})
+	if err := tt.Click("展开正在播放"); err != nil {
+		t.Fatalf("open now playing failed: %v", err)
+	}
+	settleTransitions(tt)
+
+	collapseButtons := 0
+	for _, a := range tt.AccessAll() {
+		if a.Role != mygoui.RoleButton {
+			continue
+		}
+		switch a.Name {
+		case "收起正在播放":
+			collapseButtons++
+		case "下拉收起正在播放":
+			t.Fatalf("duplicate collapse control still present: %q", a.Name)
+		}
+	}
+	if collapseButtons != 1 {
+		t.Fatalf("expected exactly one collapse button, got %d", collapseButtons)
 	}
 }
 
@@ -433,7 +513,10 @@ func TestShellWallpaperControlsAndSlotSwitching(t *testing.T) {
 
 	// Ensure a long unspaced hex filename still keeps the delete button clickable inside the card.
 	if err := tt.Click("删除壁纸 " + longName); err != nil {
-		t.Fatalf("delete long-name wallpaper click: %v", err)
+		t.Fatalf("arm delete long-name wallpaper click: %v", err)
+	}
+	if err := tt.Click("再次点击确认删除壁纸 " + longName); err != nil {
+		t.Fatalf("confirm delete long-name wallpaper click: %v", err)
 	}
 	if lastDelete != "loop.mp4" {
 		t.Fatalf("expected delete loop.mp4, got %q", lastDelete)
@@ -572,7 +655,10 @@ func TestShellLibraryQueueAndPlaybackControls(t *testing.T) {
 		t.Fatalf("expected queue drawer visible, state=%+v", state)
 	}
 	if err := tt.Click("从队列移除 夜风"); err != nil {
-		t.Fatalf("remove queue item failed: %v", err)
+		t.Fatalf("arm remove queue item failed: %v", err)
+	}
+	if err := tt.Click("再次点击确认从队列移除 夜风"); err != nil {
+		t.Fatalf("confirm remove queue item failed: %v", err)
 	}
 
 	if err := tt.Click("打开播放页"); err != nil {
@@ -623,7 +709,10 @@ func TestShellLibraryQueueAndPlaybackControls(t *testing.T) {
 		t.Fatalf("toggle crossfade failed: %v", err)
 	}
 	if err := tt.Click("清空在线音频缓存"); err != nil {
-		t.Fatalf("clear cache click failed: %v", err)
+		t.Fatalf("clear cache arm click failed: %v", err)
+	}
+	if err := tt.Click("确认清空？"); err != nil {
+		t.Fatalf("clear cache confirm click failed: %v", err)
 	}
 	if !state.Settings.CrossfadeEnabled {
 		t.Fatal("expected crossfade enabled after toggle")
@@ -864,7 +953,7 @@ func TestShellMarketplaceTabsPreviewAndEscalation(t *testing.T) {
 	}
 	var actions []domain.Action
 	_, shell, tt := newTestShellWithMedia(domain.Snapshot{
-		Section: domain.NavPlugins,
+		Section:  domain.NavPlugins,
 		Settings: domain.DefaultSettings(),
 		ImportPreview: &domain.PluginImportPreview{
 			SourcePath:            "tmp.zip",
@@ -1477,7 +1566,7 @@ func TestShellPhase4SkinsFullscreenAndCommandPalette(t *testing.T) {
 	if state.Settings.NowPlayingSkin != domain.NowPlayingSkinLyricFocus {
 		t.Fatalf("expected lyric-focus skin, got %q", state.Settings.NowPlayingSkin)
 	}
-	if err := tt.Click("歌词延后 0.25 秒"); err != nil {
+	if err := tt.Click("歌词提前 0.25 秒"); err != nil {
 		t.Fatalf("adjust lyric offset failed: %v", err)
 	}
 	if state.LyricOffsetMS != 250 {
@@ -1592,7 +1681,7 @@ func TestLyricsOverlayViewTwoLineSingleLineAndLockedMode(t *testing.T) {
 	if state.Settings.LyricOverlayFontSize != domain.DefaultLyricOverlayFontSize+2 {
 		t.Fatalf("expected font size %d, got %d", domain.DefaultLyricOverlayFontSize+2, state.Settings.LyricOverlayFontSize)
 	}
-	if err := tt.Click("歌词提前 0.25 秒"); err != nil {
+	if err := tt.Click("歌词延后 0.25 秒"); err != nil {
 		t.Fatalf("click lyric offset dec failed: %v", err)
 	}
 	if state.LyricOffsetMS != -250 {
@@ -1733,7 +1822,7 @@ func TestShellCommunityDiscoverAndGitHubInstall(t *testing.T) {
 		Section:  domain.NavPlugins,
 		Settings: domain.DefaultSettings(),
 		Market: domain.MarketState{
-			Tab: domain.PluginsTabCommunity,
+			Tab: domain.PluginsTabMarket,
 			Community: domain.CommunityState{
 				LoadedOnce: true,
 				Repos: []domain.CommunityPluginRepo{
@@ -1754,7 +1843,10 @@ func TestShellCommunityDiscoverAndGitHubInstall(t *testing.T) {
 	}, nil, func(a domain.Action) {
 		actions = append(actions, a)
 	})
-	tt.SetSize(1160, 900)
+	// The merged market tab stacks the marketplace catalog above GitHub
+	// community discovery, so the community install buttons need a taller
+	// viewport to stay clickable in the headless tester.
+	tt.SetSize(1160, 1500)
 	tt.Frame()
 
 	if !tt.HasText("navidrome-plugin") || !tt.HasText("alice/navidrome-plugin · ★ 128 · MIT · 更新 2026-12-01") {
@@ -1784,6 +1876,171 @@ func TestShellCommunityDiscoverAndGitHubInstall(t *testing.T) {
 	}
 	if !gotRepo || !gotDeepLink {
 		t.Fatalf("expected both repo and deep-link install actions, got %+v", actions)
+	}
+}
+
+func TestShellMarketTabEmbedsCommunityDiscovery(t *testing.T) {
+	entry := domain.MarketEntry{
+		Key:          "feed:community-feed",
+		SourceID:     "feed",
+		SourceName:   "Community Feed",
+		ID:           "community-feed",
+		Name:         "Navidrome Feed",
+		Version:      "1.2.0",
+		Author:       "alice",
+		License:      "MIT",
+		Description:  "Subscribed market entry",
+		Capabilities: []domain.PluginCapability{domain.CapBrowse, domain.CapStream},
+		Download:     domain.MarketDownload{URL: "https://example.org/feed.zip", SHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", Size: 2048},
+	}
+	_, _, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:  domain.NavPlugins,
+		Settings: domain.DefaultSettings(),
+		Market: domain.MarketState{
+			Tab:     domain.PluginsTabMarket,
+			Sources: []domain.MarketSource{{ID: "feed", URL: "https://example.org/index.json", Name: "Community Feed", Enabled: true, PluginCount: 1}},
+			Entries: []domain.MarketEntry{entry},
+			Community: domain.CommunityState{
+				LoadedOnce: true,
+				Repos: []domain.CommunityPluginRepo{{
+					FullName:    "alice/navidrome-plugin",
+					Name:        "navidrome-plugin",
+					Owner:       "alice",
+					Description: "Community Navidrome plugin",
+					HTMLURL:     "https://github.com/alice/navidrome-plugin",
+					Stars:       128,
+					Topics:      []string{"mygo-music-plugin"},
+					License:     "MIT",
+				}},
+			},
+		},
+	}, nil, nil)
+	// Tall enough for the marketplace list and the embedded community section.
+	tt.SetSize(1160, 1800)
+	settleTransitions(tt)
+
+	if !tt.HasText("Navidrome Feed") {
+		t.Fatalf("expected subscribed market entry rendered in merged tab: %q", tt.Texts())
+	}
+	if !tt.HasText("GITHUB 社区发现") || !tt.HasText("navidrome-plugin") {
+		t.Fatalf("expected GitHub community discovery embedded below the marketplace: %q", tt.Texts())
+	}
+	if tt.HasText("社区发现（") {
+		t.Fatalf("standalone community tab chip must be removed after the merge: %q", tt.Texts())
+	}
+}
+
+func TestShellPersonalCollectionsRenderCoverArtwork(t *testing.T) {
+	media := stubWallpaperMedia{
+		bitmaps: map[string]*mygoui.Bitmap{
+			"cover-red": solidBitmap(color.RGBA{R: 224, G: 66, B: 56, A: 255}),
+		},
+	}
+	favTrack := domain.Track{
+		Key:        "local:fav-cover",
+		SourceID:   "local",
+		ItemID:     "fav-cover",
+		Title:      "红心封面曲",
+		Artist:     "测试艺人",
+		Album:      "封面专辑",
+		DurationMS: 180_000,
+		CoverRef:   "cover-red",
+		Available:  true,
+	}
+	plTrack := domain.Track{
+		Key:        "local:pl-cover",
+		SourceID:   "local",
+		ItemID:     "pl-cover",
+		Title:      "歌单封面曲",
+		Artist:     "测试艺人",
+		Album:      "封面专辑",
+		DurationMS: 200_000,
+		CoverRef:   "cover-red",
+		Available:  true,
+	}
+	state, _, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:          domain.NavFavorites,
+		Settings:         domain.DefaultSettings(),
+		LibraryAllTracks: []domain.Track{favTrack},
+		TrackMeta: map[domain.TrackKey]domain.TrackUserSummary{
+			favTrack.Key: {InLibrary: true, Liked: true},
+		},
+	}, media, nil)
+	tt.SetSize(1160, 900)
+	tt.Frame()
+
+	// Favorites rows render a 34px artwork tile in the play button, left of the
+	// title column with a 12px gap.
+	titleRect, ok := tt.Find("红心封面曲")
+	if !ok {
+		t.Fatalf("expected favorite track title rendered: %q", tt.Texts())
+	}
+	coverX := int(titleRect.X) - 12 - 34
+	coverY := int(titleRect.Y) - 4
+	if got := countPixelsIn(tt.Image(), coverX, coverY, 34, 42, isCoverRed); got < 300 {
+		t.Fatalf("expected favorite row cover artwork to render, matched only %d red pixels", got)
+	}
+
+	// Playlist cards and playlist entry rows use the same artwork pipeline.
+	state.Section = domain.NavPlaylists
+	state.Playlists = domain.PlaylistsState{
+		Items: []domain.PlaylistSummary{{
+			Playlist:        domain.Playlist{ID: 7, Name: "夜间封面歌单"},
+			TrackCount:      1,
+			TotalDurationMS: plTrack.DurationMS,
+			CoverRef:        "cover-red",
+			CoverSourceID:   "local",
+		}},
+		SelectedID: 7,
+		Entries: []domain.PlaylistEntry{{
+			Item: domain.PlaylistItem{
+				ID:             11,
+				PlaylistID:     7,
+				Position:       0,
+				TrackKey:       plTrack.Key,
+				SnapTitle:      plTrack.Title,
+				SnapArtist:     plTrack.Artist,
+				SnapAlbum:      plTrack.Album,
+				SnapDurationMS: plTrack.DurationMS,
+			},
+			Track:     &plTrack,
+			Available: true,
+		}},
+	}
+	tt.Frame()
+	settleTransitions(tt)
+
+	// Global sidebar playlist entry: 20px artwork tile before the title.
+	navRect, ok := tt.Find("夜间封面歌单")
+	if !ok {
+		t.Fatalf("expected playlist card title rendered: %q", tt.Texts())
+	}
+	navCoverX := int(navRect.X) - 9 - 20
+	navCoverY := int(navRect.Y) - 8
+	if got := countPixelsIn(tt.Image(), navCoverX, navCoverY, 20, 34, isCoverRed); got < 120 {
+		t.Fatalf("expected sidebar playlist cover artwork to render, matched only %d red pixels", got)
+	}
+
+	// Playlists page sidebar card: 38px artwork before the 10px-gap meta column.
+	metaRect, ok := tt.Find("1 首 · 3 分钟")
+	if !ok {
+		t.Fatalf("expected playlist card metadata rendered: %q", tt.Texts())
+	}
+	cardCoverX := int(metaRect.X) - 10 - 38
+	cardCoverY := int(metaRect.Y) - 26
+	if got := countPixelsIn(tt.Image(), cardCoverX, cardCoverY, 38, 50, isCoverRed); got < 300 {
+		t.Fatalf("expected playlist card cover artwork to render, matched only %d red pixels", got)
+	}
+
+	// Playlist entry rows: 38px cover right after the index column.
+	entryRect, ok := tt.Find("歌单封面曲")
+	if !ok {
+		t.Fatalf("expected playlist entry title rendered: %q", tt.Texts())
+	}
+	entryCoverX := int(entryRect.X) - 10 - 38
+	entryCoverY := int(entryRect.Y) - 5
+	if got := countPixelsIn(tt.Image(), entryCoverX, entryCoverY, 38, 46, isCoverRed); got < 300 {
+		t.Fatalf("expected playlist entry cover artwork to render, matched only %d red pixels", got)
 	}
 }
 
@@ -2189,5 +2446,625 @@ func TestBuildActiveLyricSpansSmoothTransition(t *testing.T) {
 	reducedSpans := buildActiveLyricSpans(wordDoc, 0, 10_200, 180_000, bright, dim, true)
 	if len(reducedSpans) != 1 || reducedSpans[0].Color != bright {
 		t.Fatalf("reduced motion should return single bright span, got %+v", reducedSpans)
+	}
+}
+
+func TestShellPlaylistDeleteNeedsSecondClick(t *testing.T) {
+	var actions []domain.Action
+	state, shell, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:  domain.NavPlaylists,
+		Settings: domain.DefaultSettings(),
+		Playlists: domain.PlaylistsState{
+			Items: []domain.PlaylistSummary{
+				{Playlist: domain.Playlist{ID: 7, Name: "夜行"}},
+				{Playlist: domain.Playlist{ID: 8, Name: "清晨"}},
+			},
+			SelectedID: 7,
+		},
+	}, nil, func(a domain.Action) {
+		actions = append(actions, a)
+	})
+	tt.SetSize(1180, 1000)
+	settleTransitions(tt)
+
+	deletes := func() int {
+		n := 0
+		for _, a := range actions {
+			if a.Kind == domain.ActionDeletePlaylist {
+				n++
+			}
+		}
+		return n
+	}
+
+	// First click only arms the button; it must not delete the playlist.
+	if err := tt.Click("删除歌单"); err != nil {
+		t.Fatalf("arm playlist delete failed: %v", err)
+	}
+	if !tt.HasText("确认删除歌单？") {
+		t.Fatalf("expected armed confirm label after first click, texts=%q", tt.Texts())
+	}
+	if deletes() != 0 {
+		t.Fatalf("first click must not delete, actions=%+v", actions)
+	}
+
+	// An arm that expired renders stale confirm text; clicking it must re-arm,
+	// not execute, even though no frame was rendered since the deadline.
+	shell.confirmActionUntil = time.Now().Add(-time.Second)
+	if err := tt.Click("确认删除歌单？"); err != nil {
+		t.Fatalf("click expired confirm failed: %v", err)
+	}
+	if deletes() != 0 {
+		t.Fatalf("expired confirmation must not delete, actions=%+v", actions)
+	}
+	if shell.confirmActionKey != "btn-pl-delete-7" {
+		t.Fatalf("expired confirm should re-arm the same button, got key=%q", shell.confirmActionKey)
+	}
+
+	// The re-armed second click finally deletes.
+	if err := tt.Click("确认删除歌单？"); err != nil {
+		t.Fatalf("confirm playlist delete failed: %v", err)
+	}
+	if deletes() != 1 {
+		t.Fatalf("second click should delete exactly once, actions=%+v", actions)
+	}
+
+	// Switching selection must not inherit the arm of the previous playlist.
+	state.Playlists.SelectedID = 8
+	tt.Frame()
+	if !tt.HasText("删除歌单") || tt.HasText("确认删除歌单？") {
+		t.Fatalf("expected neutral delete label after switching playlist, texts=%q", tt.Texts())
+	}
+	if err := tt.Click("删除歌单"); err != nil {
+		t.Fatalf("arm delete for second playlist failed: %v", err)
+	}
+	if deletes() != 1 {
+		t.Fatalf("first click on another playlist must only arm, actions=%+v", actions)
+	}
+	if shell.confirmActionKey != "btn-pl-delete-8" {
+		t.Fatalf("second playlist should arm its own key, got %q", shell.confirmActionKey)
+	}
+}
+
+func TestShellSmartPlaylistCollapseStaysClosedForNewDraft(t *testing.T) {
+	_, shell, tt := newTestShell(domain.Snapshot{
+		Section:        domain.NavSmartPlaylists,
+		Settings:       domain.DefaultSettings(),
+		SmartPlaylists: domain.SmartPlaylistsState{SelectedID: -1},
+	})
+	settleTransitions(tt)
+	if !shell.smartDraft.open || !tt.HasText("收起规则") {
+		t.Fatalf("new draft should open the editor once, open=%v texts=%q", shell.smartDraft.open, tt.Texts())
+	}
+	if err := tt.Click("收起规则"); err != nil {
+		t.Fatalf("collapse smart rule editor failed: %v", err)
+	}
+	tt.Frame()
+	if shell.smartDraft.open {
+		t.Fatal("collapsed editor must stay closed for a new draft (SelectedID=-1)")
+	}
+	if tt.HasText("实时命中") || !tt.HasText("编辑规则") {
+		t.Fatalf("expected collapsed editor with edit affordance, texts=%q", tt.Texts())
+	}
+}
+
+func TestShellLoopPointBDisabledUntilValid(t *testing.T) {
+	track := domain.Track{Key: "local:1", SourceID: "local", ItemID: "1", Title: "风铃", DurationMS: 180000, Available: true}
+	var actions []domain.Action
+	state, _, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:  domain.NavDiscover,
+		Settings: domain.DefaultSettings(),
+		Playback: domain.PlaybackSnapshot{
+			Status:     domain.PlaybackPaused,
+			Current:    &track,
+			Queue:      []domain.Track{track},
+			QueueIndex: 0,
+			PositionMS: 30_000,
+			DurationMS: 180_000,
+			Volume:     0.8,
+			RepeatMode: domain.RepeatOff,
+		},
+	}, nil, func(a domain.Action) {
+		actions = append(actions, a)
+	})
+	if err := tt.Click("打开播放页"); err != nil {
+		t.Fatalf("open now playing failed: %v", err)
+	}
+	settleTransitions(tt)
+	if err := tt.Click("音效与复读"); err != nil {
+		t.Fatalf("open tuning tab failed: %v", err)
+	}
+	settleTransitions(tt)
+
+	hasLoopB := func() bool {
+		for _, a := range actions {
+			if a.Kind == domain.ActionSetLoopPointB {
+				return true
+			}
+		}
+		return false
+	}
+
+	if !tt.HasText("请先设置 A 点，B 需晚于 A") {
+		t.Fatalf("expected hint when A is unset, texts=%q", tt.Texts())
+	}
+	_ = tt.Click("设 B") // disabled chip: no dispatch even if the hit lands.
+	if hasLoopB() {
+		t.Fatal("set B must not dispatch without an A point")
+	}
+
+	state.Playback.LoopASet = true
+	state.Playback.LoopStartMS = 40_000 // A is set, but the playhead is still before it.
+	tt.Frame()
+	if !tt.HasText("B 需晚于 A，请先播放到 A 之后") {
+		t.Fatalf("expected hint when playhead is before A, texts=%q", tt.Texts())
+	}
+	_ = tt.Click("设 B")
+	if hasLoopB() {
+		t.Fatal("set B must not dispatch while playhead is before A")
+	}
+
+	state.Playback.PositionMS = 60_000
+	tt.Frame()
+	if tt.HasText("请先设置 A 点") || tt.HasText("B 需晚于 A") {
+		t.Fatalf("expected hint to disappear once B is valid, texts=%q", tt.Texts())
+	}
+	if err := tt.Click("设 B"); err != nil {
+		t.Fatalf("set B click failed: %v", err)
+	}
+	if !hasLoopB() {
+		t.Fatal("set B should dispatch once the playhead is after A")
+	}
+}
+
+func TestShellHomeDigestFollowsStatsWindow(t *testing.T) {
+	state, _, tt := newTestShell(domain.Snapshot{
+		Section:       domain.NavHome,
+		Settings:      domain.DefaultSettings(),
+		LibraryTracks: []domain.Track{{Key: "local:1", SourceID: "local", ItemID: "1", Title: "风铃", Artist: "Haru", DurationMS: 180000, Available: true}},
+		Stats:         domain.StatsReport{Window: domain.StatsWindow7Days, TotalListenMS: 3_600_000},
+	})
+	tt.SetSize(1180, 1000)
+	settleTransitions(tt)
+
+	cases := []struct {
+		window domain.StatsWindow
+		label  string
+	}{
+		{domain.StatsWindow7Days, "近 7 天收听"},
+		{domain.StatsWindow30Days, "近 30 天收听"},
+		{domain.StatsWindowYear, "今年收听"},
+		{domain.StatsWindowAll, "全部时间收听"},
+	}
+	for _, tc := range cases {
+		state.Stats.Window = tc.window
+		tt.Frame()
+		if !tt.HasText(tc.label) {
+			t.Fatalf("window %q should show digest label %q, texts=%q", tc.window, tc.label, tt.Texts())
+		}
+	}
+}
+
+func TestShellNowPlayingPlaylistPickerEscapeDismissesPickerFirst(t *testing.T) {
+	track := domain.Track{
+		Key:        "local:np-esc",
+		SourceID:   "local",
+		ItemID:     "np-esc",
+		Title:      "夜色",
+		Artist:     "Nomad",
+		DurationMS: 180_000,
+	}
+	state, _, tt := newTestShell(domain.Snapshot{
+		Section:        domain.NavDiscover,
+		Settings:       domain.DefaultSettings(),
+		NowPlayingOpen: true,
+		Playback: domain.PlaybackSnapshot{
+			Status:     domain.PlaybackPlaying,
+			Current:    &track,
+			PositionMS: 30_000,
+			DurationMS: 180_000,
+		},
+	})
+	tt.SetSize(1160, 860)
+	settleTransitions(tt)
+
+	if err := tt.Click("加入歌单"); err != nil {
+		t.Fatalf("open playlist picker failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("添加到歌单（加入后自动收藏入库）") {
+		t.Fatalf("expected playlist picker to open: %q", tt.Texts())
+	}
+
+	tt.Key(0, mygoui.KeyEscape)
+	tt.Frame()
+	if !state.NowPlayingOpen {
+		t.Fatal("first Escape should only dismiss the playlist picker, not the whole Now Playing page")
+	}
+	if tt.HasText("添加到歌单（加入后自动收藏入库）") || !tt.HasText("加入歌单") {
+		t.Fatalf("expected picker collapsed after Escape: %q", tt.Texts())
+	}
+
+	tt.Key(0, mygoui.KeyEscape)
+	tt.Frame()
+	if state.NowPlayingOpen {
+		t.Fatal("second Escape should close Now Playing")
+	}
+}
+
+func TestShellNowPlayingPlaylistPickerClosesWhenTrackChanges(t *testing.T) {
+	first := domain.Track{
+		Key: "local:np-a", SourceID: "local", ItemID: "np-a",
+		Title: "第一首", Artist: "A", DurationMS: 180_000,
+	}
+	second := domain.Track{
+		Key: "local:np-b", SourceID: "local", ItemID: "np-b",
+		Title: "第二首", Artist: "B", DurationMS: 180_000,
+	}
+	state, shell, tt := newTestShell(domain.Snapshot{
+		Section:        domain.NavDiscover,
+		Settings:       domain.DefaultSettings(),
+		NowPlayingOpen: true,
+		Playback: domain.PlaybackSnapshot{
+			Status:     domain.PlaybackPlaying,
+			Current:    &first,
+			PositionMS: 30_000,
+			DurationMS: 180_000,
+		},
+	})
+	tt.SetSize(1160, 860)
+	settleTransitions(tt)
+
+	if err := tt.Click("加入歌单"); err != nil {
+		t.Fatalf("open playlist picker failed: %v", err)
+	}
+	shell.npNewPlaylistName = "草稿"
+	tt.Frame()
+
+	state.Playback.Current = &second
+	tt.Frame()
+	if shell.npPlaylistPickerOpen || shell.npNewPlaylistName != "" {
+		t.Fatalf("picker should close and drop its draft on track change, open=%v name=%q", shell.npPlaylistPickerOpen, shell.npNewPlaylistName)
+	}
+	if tt.HasText("添加到歌单（加入后自动收藏入库）") || !tt.HasText("加入歌单") {
+		t.Fatalf("expected picker collapsed after track change: %q", tt.Texts())
+	}
+}
+
+func TestShellNowPlayingCollectedViewOpensTrackInspector(t *testing.T) {
+	track := domain.Track{
+		Key: "local:np-view", SourceID: "local", ItemID: "np-view",
+		Title: "已入库的夜曲", Artist: "A", DurationMS: 180_000, Available: true,
+	}
+	var inspected domain.TrackKey
+	state, _, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:        domain.NavHome,
+		Settings:       domain.DefaultSettings(),
+		NowPlayingOpen: true,
+		Playback: domain.PlaybackSnapshot{
+			Status:     domain.PlaybackPlaying,
+			Current:    &track,
+			PositionMS: 30_000,
+			DurationMS: 180_000,
+		},
+		TrackMeta: map[domain.TrackKey]domain.TrackUserSummary{track.Key: {InLibrary: true}},
+	}, nil, func(a domain.Action) {
+		if a.Kind == domain.ActionInspectTrack {
+			inspected = a.TrackKey
+		}
+	})
+	tt.SetSize(1160, 900)
+	settleTransitions(tt)
+
+	if err := tt.Click("已收藏到曲库 · 查看"); err != nil {
+		t.Fatalf("click collected view failed: %v", err)
+	}
+	tt.Frame()
+	if state.Section != domain.NavLibrary {
+		t.Fatalf("expected collect view to navigate to library, got %q", state.Section)
+	}
+	if inspected != track.Key {
+		t.Fatalf("expected collect view to reveal the track inspector, got %q", inspected)
+	}
+}
+
+func TestShellCommandPaletteQueryResetsOnExternalClose(t *testing.T) {
+	state, shell, tt := newTestShell(domain.Snapshot{
+		Section:  domain.NavHome,
+		Settings: domain.DefaultSettings(),
+	})
+	tt.SetSize(1180, 820)
+	settleTransitions(tt)
+
+	tt.Key(mygoui.Ctrl, mygoui.KeyK)
+	tt.Frame()
+	if !state.CommandPaletteOpen {
+		t.Fatal("expected Ctrl+K to open the command palette")
+	}
+	shell.cmdQuery = "统计"
+	tt.Frame()
+	if !tt.HasText("前往：听歌统计") {
+		t.Fatalf("expected query to filter palette items: %q", tt.Texts())
+	}
+
+	// Ctrl+K toggles the palette closed, which is not the Esc/dismiss path.
+	tt.Key(mygoui.Ctrl, mygoui.KeyK)
+	tt.Frame()
+	if state.CommandPaletteOpen {
+		t.Fatal("expected second Ctrl+K to close the palette")
+	}
+	if shell.cmdQuery != "" {
+		t.Fatalf("closing the palette outside Esc must clear the query, got %q", shell.cmdQuery)
+	}
+
+	tt.Key(mygoui.Ctrl, mygoui.KeyK)
+	tt.Frame()
+	if shell.cmdQuery != "" || !tt.HasText("前往：听歌统计") {
+		t.Fatalf("reopened palette should start from an empty query: %q", tt.Texts())
+	}
+}
+
+func TestShellRelinkSearchFocusAndDraftReset(t *testing.T) {
+	oldTrack := domain.Track{
+		Key: "local:relink-old", SourceID: "local", ItemID: "relink-old",
+		Title: "旧曲", Artist: "A", DurationMS: 120_000,
+	}
+	candidate := domain.Track{
+		Key: "local:relink-new", SourceID: "local", ItemID: "relink-new",
+		Title: "新曲", Artist: "B", DurationMS: 120_000,
+	}
+	relink := func() *domain.RelinkState {
+		return &domain.RelinkState{
+			OldTrack:   oldTrack,
+			Query:      "旧曲",
+			Candidates: []domain.Track{candidate},
+		}
+	}
+	state, shell, tt := newTestShell(domain.Snapshot{
+		Section:       domain.NavLibrary,
+		Settings:      domain.DefaultSettings(),
+		LibraryTracks: []domain.Track{oldTrack},
+		Relink:        relink(),
+	})
+	tt.SetSize(1180, 900)
+	settleTransitions(tt)
+
+	if !shell.relinkFocus {
+		t.Fatal("relink search field should receive focus when the dialog opens")
+	}
+	if shell.relinkQueryDraft != "旧曲" {
+		t.Fatalf("expected host query in draft, got %q", shell.relinkQueryDraft)
+	}
+
+	shell.relinkQueryDraft = "残留草稿"
+	state.Relink = nil
+	tt.Frame()
+	if shell.relinkQueryKey != "" || shell.relinkFocus {
+		t.Fatalf("closing relink should reset key/focus, key=%q focus=%v", shell.relinkQueryKey, shell.relinkFocus)
+	}
+
+	state.Relink = relink()
+	tt.Frame()
+	if shell.relinkQueryDraft != "旧曲" {
+		t.Fatalf("reopening the same track should not reuse a stale draft, got %q", shell.relinkQueryDraft)
+	}
+}
+
+func TestShellSmartDraftResetsWhenLastPlaylistDeleted(t *testing.T) {
+	state, shell, tt := newTestShell(domain.Snapshot{
+		Section:  domain.NavSmartPlaylists,
+		Settings: domain.DefaultSettings(),
+		SmartPlaylists: domain.SmartPlaylistsState{
+			Items: []domain.SmartPlaylist{{
+				ID:       7,
+				Name:     "夜听",
+				RuleJSON: `{"schema_version":1,"logic":"all","conditions":[{"field":"liked","op":"is_true"}]}`,
+				SortBy:   "added_at",
+				SortDir:  "desc",
+			}},
+			SelectedID: 7,
+		},
+	})
+	tt.SetSize(1180, 900)
+	settleTransitions(tt)
+	if shell.smartDraft.id != 7 || shell.smartDraft.loadedID != 7 {
+		t.Fatalf("expected saved playlist loaded into draft, id=%d loaded=%d", shell.smartDraft.id, shell.smartDraft.loadedID)
+	}
+
+	// Deleting the last saved playlist makes the host publish no items and SelectedID 0.
+	state.SmartPlaylists = domain.SmartPlaylistsState{}
+	tt.Frame()
+	if shell.smartDraft.id != 0 || shell.smartDraft.loadedID != -1 {
+		t.Fatalf("deleted playlist must reset the draft, id=%d loaded=%d", shell.smartDraft.id, shell.smartDraft.loadedID)
+	}
+	if shell.smartDraft.open {
+		t.Fatal("deleting a playlist should not pop the rule editor open")
+	}
+	if shell.smartDraft.name != "新建智能歌单" {
+		t.Fatalf("expected a fresh draft name, got %q", shell.smartDraft.name)
+	}
+}
+
+func TestShellTagCreateRequiresName(t *testing.T) {
+	var actions []domain.Action
+	_, _, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:  domain.NavTags,
+		Settings: domain.DefaultSettings(),
+	}, nil, func(a domain.Action) { actions = append(actions, a) })
+	tt.SetSize(1180, 900)
+	settleTransitions(tt)
+
+	_ = tt.Click("新建标签")
+	if len(actions) != 0 {
+		t.Fatalf("empty name must leave create disabled, actions=%+v", actions)
+	}
+	if err := tt.Click("新标签名称"); err != nil {
+		t.Fatalf("focus tag name input: %v", err)
+	}
+	tt.Type("mood/night")
+	tt.Frame()
+	if err := tt.Click("新建标签"); err != nil {
+		t.Fatalf("create tag after typing failed: %v", err)
+	}
+	if len(actions) != 1 || actions[0].Kind != domain.ActionCreateTag || actions[0].StringValue != "mood/night" {
+		t.Fatalf("unexpected create actions: %+v", actions)
+	}
+}
+
+func TestShellTransportDisabledWithoutCurrentTrack(t *testing.T) {
+	track := domain.Track{Key: "local:quiet", SourceID: "local", ItemID: "quiet", Title: "静默", DurationMS: 90_000}
+	var actions []domain.Action
+	state, _, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:  domain.NavLibrary,
+		Settings: domain.DefaultSettings(),
+	}, nil, func(a domain.Action) { actions = append(actions, a) })
+	tt.SetSize(1180, 900)
+	settleTransitions(tt)
+
+	if !tt.HasText("暂无曲目可播放") {
+		t.Fatalf("expected empty-queue transport label, texts=%q", tt.Texts())
+	}
+	_ = tt.Click("暂无曲目可播放")
+	if len(actions) != 0 {
+		t.Fatalf("transport must not dispatch without a current track, actions=%+v", actions)
+	}
+
+	state.Playback.Current = &track
+	state.Playback.Status = domain.PlaybackPaused
+	tt.Frame()
+	if tt.HasText("暂无曲目可播放") {
+		t.Fatalf("transport should re-enable once a track exists, texts=%q", tt.Texts())
+	}
+	if err := tt.Click("播放"); err != nil {
+		t.Fatalf("click enabled play: %v", err)
+	}
+	if len(actions) != 1 || actions[0].Kind != domain.ActionTogglePlayPause {
+		t.Fatalf("expected play dispatch, actions=%+v", actions)
+	}
+}
+
+func TestShellQueueDrawerBlocksBackgroundControls(t *testing.T) {
+	track := domain.Track{Key: "local:q", SourceID: "local", ItemID: "q", Title: "队列曲", DurationMS: 60_000}
+	var actions []domain.Action
+	state, _, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:  domain.NavLibrary,
+		Settings: domain.DefaultSettings(),
+		Playback: domain.PlaybackSnapshot{
+			Status:  domain.PlaybackPaused,
+			Current: &track,
+			Queue:   []domain.Track{track},
+		},
+	}, nil, func(a domain.Action) { actions = append(actions, a) })
+	tt.SetSize(1180, 900)
+	settleTransitions(tt)
+
+	state.QueueOpen = true
+	tt.Frame()
+	if err := tt.Click("搜索曲库与插件"); err == nil {
+		t.Fatal("sidebar search must be unreachable behind the queue scrim")
+	}
+	if err := tt.Click("歌曲"); err == nil {
+		t.Fatal("sidebar navigation must be unreachable behind the queue scrim")
+	}
+	if err := tt.Click("播放"); err != nil {
+		t.Fatalf("player bar should stay clickable beside the drawer: %v", err)
+	}
+	found := false
+	for _, a := range actions {
+		if a.Kind == domain.ActionTogglePlayPause {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected player bar play dispatch while queue open, actions=%+v", actions)
+	}
+}
+
+func TestShellEmptySidebarSearchClearsStaleResults(t *testing.T) {
+	old := domain.Track{Key: "local:old", SourceID: "local", ItemID: "old", Title: "旧查询结果", DurationMS: 60_000}
+	var actions []domain.Action
+	var state *domain.Snapshot
+	state, _, tt := newTestShellWithMedia(domain.Snapshot{
+		Section:  domain.NavLibrary,
+		Settings: domain.DefaultSettings(),
+		Search: domain.SearchState{
+			Query:  "旧查询",
+			Kind:   domain.CatalogTrack,
+			Tracks: []domain.Track{old},
+		},
+	}, nil, func(a domain.Action) {
+		actions = append(actions, a)
+		if a.Kind == domain.ActionRunSearch {
+			state.Search = domain.SearchState{Query: a.StringValue, SourceID: a.PluginID, Kind: a.CatalogKind}
+		}
+	})
+	tt.SetSize(1180, 900)
+	settleTransitions(tt)
+	if err := tt.Click("搜索曲库与插件"); err != nil {
+		t.Fatalf("focus sidebar search: %v", err)
+	}
+	tt.Key(0, mygoui.KeyEnter)
+	tt.Frame()
+	if len(actions) < 2 || actions[0].Kind != domain.ActionNavigate || actions[1].Kind != domain.ActionRunSearch {
+		t.Fatalf("empty submit must navigate and clear search, actions=%+v", actions)
+	}
+	if q := actions[1].StringValue; q != "" {
+		t.Fatalf("empty sidebar query must dispatch an empty search, got %q", q)
+	}
+	if state.Search.Query != "" || len(state.Search.Tracks) != 0 {
+		t.Fatalf("stale search state survived empty submit: %+v", state.Search)
+	}
+	if tt.HasText("旧查询结果") {
+		t.Fatalf("stale result still rendered: %q", tt.Texts())
+	}
+}
+
+func TestShellTagFilterEmptyStateAvoidsFolderHero(t *testing.T) {
+	_, _, tt := newTestShell(domain.Snapshot{
+		Section:       domain.NavLibrary,
+		Settings:      domain.DefaultSettings(),
+		LibraryFilter: domain.LibraryFilter{AllTagIDs: []int64{42}},
+	})
+	tt.SetSize(1180, 900)
+	settleTransitions(tt)
+	if tt.HasText("添加音乐文件夹") {
+		t.Fatalf("tag-filtered empty library must not prompt for a folder: %q", tt.Texts())
+	}
+}
+
+func TestShellLoopAAtZeroCountsAsSet(t *testing.T) {
+	track := domain.Track{Key: "local:a0", SourceID: "local", ItemID: "a0", Title: "起点", DurationMS: 120_000, Available: true}
+	_, _, tt := newTestShell(domain.Snapshot{
+		Section:        domain.NavDiscover,
+		Settings:       domain.DefaultSettings(),
+		NowPlayingOpen: true,
+		Playback: domain.PlaybackSnapshot{
+			Status:      domain.PlaybackPaused,
+			Current:     &track,
+			Queue:       []domain.Track{track},
+			PositionMS:  0,
+			DurationMS:  120_000,
+			LoopASet:    true,
+			LoopStartMS: 0,
+		},
+	})
+	tt.SetSize(1180, 900)
+	settleTransitions(tt)
+	if err := tt.Click("音效与复读"); err != nil {
+		t.Fatalf("open tuning tab: %v", err)
+	}
+	settleTransitions(tt)
+
+	if !tt.HasText("B 需晚于 A，请先播放到 A 之后") {
+		t.Fatalf("A at 0:00 must count as set, texts=%q", tt.Texts())
+	}
+	if tt.HasText("请先设置 A 点，B 需晚于 A") {
+		t.Fatal("A at 0:00 must not be reported as unset")
+	}
+	if !tt.HasText("A 0:00") {
+		t.Fatalf("expected A readout at 0:00, texts=%q", tt.Texts())
+	}
+	if !tt.HasText("清除 AB") {
+		t.Fatalf("expected clear-loop action for A at 0:00, texts=%q", tt.Texts())
 	}
 }

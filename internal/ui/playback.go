@@ -5,6 +5,7 @@ import (
 	"math"
 	"path/filepath"
 	"strings"
+	"time"
 
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
@@ -32,6 +33,28 @@ func (s *Shell) coverImage(ref string) mygoui.ImageSource {
 		return nil
 	}
 	return s.media.Cover(ref)
+}
+
+// renderCoverThumb draws the compact rounded artwork tile used by personal
+// collection rows and playlist cards. The key must be unique among siblings.
+func (s *Shell) renderCoverThumb(c *mygoui.Context, key string, tok theme.Tokens, pal uiPalette, ref string, size float32) {
+	thumb := mygoui.Box(c.Key(key)).
+		Shrink(0).
+		Width(size).
+		Height(size).
+		Radius(6).
+		Clip().
+		Background(toColor(pal.artworkBg)).
+		Border(1, toColor(pal.controlBorder)).
+		Center()
+	thumb.Children(func() {
+		if img := s.coverImage(ref); img != nil {
+			mygoui.Image(c, img).Fill().Fit(mygoui.Cover)
+			return
+		}
+		iconSize := size * 0.42
+		mygoui.Icon(c, iconDisc).Width(iconSize).Height(iconSize).TextColor(toColor(pal.textMuted.WithAlpha(0.55)))
+	})
 }
 
 func (s *Shell) syncPlaybackSliders(snap domain.Snapshot) {
@@ -108,21 +131,20 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 						AlignItems(mygoui.Center).
 						Wrap().
 						Children(func() {
-							s.renderChoiceChip(c, tok, pal, mp, "", "btn-add-folder", "添加本地文件夹", true, func() {
-								if !snap.LibraryBusy {
-									s.dispatch(domain.Action{Kind: domain.ActionAddLocalFolder})
-								}
-							})
+							var addFolder func()
+							if !snap.LibraryBusy {
+								addFolder = func() { s.dispatch(domain.Action{Kind: domain.ActionAddLocalFolder}) }
+							}
+							s.renderChoiceChip(c, tok, pal, mp, "", "btn-add-folder", "添加本地文件夹", true, addFolder)
 							if len(folders) > 0 {
 								rescanLabel := "重新扫描"
+								var rescan func()
 								if snap.LibraryBusy {
 									rescanLabel = "扫描中…"
+								} else {
+									rescan = func() { s.dispatch(domain.Action{Kind: domain.ActionRescanLocal}) }
 								}
-								s.renderGhostButton(c, tok, pal, mp, "btn-rescan-local", rescanLabel, "重新扫描本地文件夹", func() {
-									if !snap.LibraryBusy {
-										s.dispatch(domain.Action{Kind: domain.ActionRescanLocal})
-									}
-								})
+								s.renderGhostButton(c, tok, pal, mp, "btn-rescan-local", rescanLabel, "重新扫描本地文件夹", rescan)
 							}
 							if len(tracks) > 0 {
 								s.renderGhostButton(c, tok, pal, mp, "btn-play-all", "全部播放", "播放全部曲库曲目", func() {
@@ -178,25 +200,42 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 												FontSize(tok.Metrics.FontXS).
 												TextColor(toColor(pal.textSecondary)).
 												NoWrap()
-											rm := mygoui.Box(c.Key(fmt.Sprintf("folder-rm-%d", i))).
+											rmKey := fmt.Sprintf("folder-rm-%d", i)
+											armed := s.confirmActionKey == rmKey && time.Now().Before(s.confirmActionUntil)
+											rmText := "×"
+											rmAria := "移除文件夹 " + base
+											if armed {
+												rmText = "确认?"
+												rmAria = "再次点击确认移除音乐文件夹 " + base
+											}
+											rm := mygoui.Box(c.Key(rmKey)).
 												Padding(1, 5, 1, 5).
 												Radius(tok.Metrics.RadiusPill).
 												Cursor(mygoui.CursorPointer).
 												Role(mygoui.RoleButton).
-												Label("移除文件夹 " + base).
-												Focusable()
+												Label(rmAria).
+												Focusable().
+												Disabled(snap.LibraryBusy)
 											rmColor := pal.textMuted
-											if rm.Hovered() {
+											if armed || rm.Hovered() {
 												rm.Background(toColor(pal.controlHoverBg))
 												rmColor = tok.Colors.Danger
 											}
 											rm.OnClick(func() {
-												if !snap.LibraryBusy {
-													s.dispatch(domain.Action{Kind: domain.ActionRemoveLocalFolder, StringValue: target})
+												if snap.LibraryBusy {
+													return
 												}
+												if s.confirmActionKey == rmKey && time.Now().Before(s.confirmActionUntil) {
+													s.confirmActionKey = ""
+													s.confirmActionUntil = time.Time{}
+													s.dispatch(domain.Action{Kind: domain.ActionRemoveLocalFolder, StringValue: target})
+													return
+												}
+												s.confirmActionKey = rmKey
+												s.confirmActionUntil = time.Now().Add(confirmActionWindow)
 											})
 											rm.Children(func() {
-												mygoui.Text(c, "×").FontSize(12).TextColor(toColor(rmColor))
+												mygoui.Text(c, rmText).FontSize(12).TextColor(toColor(rmColor))
 											})
 										})
 								}
@@ -217,7 +256,9 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 					}
 
 					if len(tracks) == 0 {
-						hasFilter := filter.LikedOnly || filter.IncludeUnavailable || filter.MinRating > 0 || strings.TrimSpace(filter.Query) != ""
+						hasFilter := filter.LikedOnly || filter.IncludeUnavailable || filter.MinRating > 0 ||
+							strings.TrimSpace(filter.Query) != "" ||
+							len(filter.AllTagIDs) > 0 || len(filter.AnyTagIDs) > 0 || len(filter.ExcludeTagIDs) > 0
 						if !hasFilter && len(folders) == 0 {
 							s.renderEmptyLibraryHero(c, tok, pal, mp, snap.LibraryBusy)
 						} else {
@@ -503,7 +544,7 @@ func (s *Shell) renderProgressBar(c *mygoui.Context, pal uiPalette, mp motionPro
 		bufRatio = playedRatio
 	}
 	var loopStartRatio, loopEndRatio float32
-	hasLoopA := showLoop && dur > 0 && pb.LoopStartMS > 0
+	hasLoopA := showLoop && dur > 0 && pb.LoopASet
 	hasLoopSpan := showLoop && dur > 0 && pb.LoopActive && pb.LoopEndMS > pb.LoopStartMS
 	if hasLoopA || hasLoopSpan {
 		loopStartRatio = float32(min(max(float64(pb.LoopStartMS)/float64(dur), 0), 1))
@@ -608,11 +649,14 @@ func (s *Shell) renderTransportControls(c *mygoui.Context, tok theme.Tokens, pal
 	isPlaying := pb.Status == domain.PlaybackPlaying
 	isLoading := pb.Status == domain.PlaybackLoading
 	isCompactBar := prefix == "bar"
+	hasTrack := pb.Current != nil
 
 	playIcon := iconPlay
 	playStateKey := "paused"
 	playLabel := labelPrefix + "播放"
-	if isLoading {
+	if !hasTrack {
+		playLabel = "暂无曲目可播放"
+	} else if isLoading {
 		playIcon = iconLoader
 		playStateKey = "loading"
 		playLabel = labelPrefix + "暂停"
@@ -632,13 +676,16 @@ func (s *Shell) renderTransportControls(c *mygoui.Context, tok theme.Tokens, pal
 		repeatStateKey = "all"
 	}
 
+	var prev, next func()
+	if hasTrack {
+		prev = func() { s.dispatch(domain.Action{Kind: domain.ActionPrevTrack}) }
+		next = func() { s.dispatch(domain.Action{Kind: domain.ActionNextTrack}) }
+	}
 	mygoui.Row(c.Key(prefix + "-transport")).Shrink(0).Gap(14).AlignItems(mygoui.Center).Children(func() {
 		s.renderSVGIconButton(c, tok, pal, mp, prefix+"-shuffle", iconShuffle, labelPrefix+"随机播放", 30, 15, pb.Shuffle, func() {
 			s.dispatch(domain.Action{Kind: domain.ActionToggleShuffle})
 		})
-		s.renderTransportSkipButton(c, pal, mp, prefix+"-prev", iconPrev, labelPrefix+"上一首", -1, func() {
-			s.dispatch(domain.Action{Kind: domain.ActionPrevTrack})
-		})
+		s.renderTransportSkipButton(c, pal, mp, prefix+"-prev", iconPrev, labelPrefix+"上一首", -1, prev)
 
 		playBtn := mygoui.Box(c.Key(prefix + "-play-circle")).
 			Width(circleSize).
@@ -648,7 +695,8 @@ func (s *Shell) renderTransportControls(c *mygoui.Context, tok theme.Tokens, pal
 			Role(mygoui.RoleButton).
 			Label(playLabel).
 			Focusable().
-			Center()
+			Center().
+			Disabled(!hasTrack)
 		playHovered := playBtn.Hovered()
 		playPressed := playBtn.Pressed()
 		circleBg := theme.Color{}
@@ -674,9 +722,11 @@ func (s *Shell) renderTransportControls(c *mygoui.Context, tok theme.Tokens, pal
 			Border(1, toColor(circleBorder)).
 			Transition(mp.hoverColors)
 		applyButtonPose(playBtn, mp, playHovered, playPressed, mygoui.Pose{Scale: 1.09}, mygoui.Pose{Scale: 0.90})
-		playBtn.OnClick(func() {
-			s.dispatch(domain.Action{Kind: domain.ActionTogglePlayPause})
-		})
+		if hasTrack {
+			playBtn.OnClick(func() {
+				s.dispatch(domain.Action{Kind: domain.ActionTogglePlayPause})
+			})
+		}
 		playBtn.Children(func() {
 			mygoui.Box(c.Key(prefix + "-play-glyph-stage")).
 				Width(22).
@@ -710,9 +760,7 @@ func (s *Shell) renderTransportControls(c *mygoui.Context, tok theme.Tokens, pal
 				})
 		})
 
-		s.renderTransportSkipButton(c, pal, mp, prefix+"-next", iconNext, labelPrefix+"下一首", 1, func() {
-			s.dispatch(domain.Action{Kind: domain.ActionNextTrack})
-		})
+		s.renderTransportSkipButton(c, pal, mp, prefix+"-next", iconNext, labelPrefix+"下一首", 1, next)
 		s.renderSwapSVGButton(c, tok, pal, mp, prefix+"-repeat", repeatIcon, repeatStateKey, labelPrefix+"循环模式", 30, 15, repeatActive, func() {
 			s.dispatch(domain.Action{Kind: domain.ActionCycleRepeat})
 		})
@@ -729,16 +777,25 @@ func (s *Shell) renderTransportSkipButton(c *mygoui.Context, pal uiPalette, mp m
 		Label(label).
 		Focusable().
 		Center()
+	if onClick == nil {
+		btn.Disabled(true)
+	}
 	hovered := btn.Hovered()
 	pressed := btn.Pressed()
 	bg := mygoui.Transparent
 	fg := pal.textPrimary
+	if onClick == nil {
+		fg = pal.textMuted
+	}
 	if pressed {
 		bg = toColor(pal.surfaceActive)
 	} else if hovered {
 		bg = toColor(pal.surfaceHover)
 	}
-	btn.Background(bg).Transition(mp.hoverColors).OnClick(onClick)
+	btn.Background(bg).Transition(mp.hoverColors)
+	if onClick != nil {
+		btn.OnClick(onClick)
+	}
 	applyButtonPose(btn, mp, hovered, pressed, mygoui.Pose{Scale: 1.07}, mygoui.Pose{Scale: 0.88})
 	btn.Children(func() {
 		ico := mygoui.Icon(c.Key(key+"-ico"), svg).Width(16).Height(16)
@@ -1016,7 +1073,7 @@ func (s *Shell) renderPlayerBar(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 						volIcon := iconVolume
 						volKey := "on"
 						muteLabel := "静音"
-						if pb.Muted || pb.Volume <= 0.001 {
+						if pb.Muted {
 							volIcon = iconVolumeMute
 							volKey = "muted"
 							muteLabel = "取消静音"
@@ -1056,6 +1113,10 @@ func (s *Shell) renderQueueDrawer(c *mygoui.Context, tok theme.Tokens, pal uiPal
 		rowKeys[i] = queueRowKey{key: tr.Key, occ: seen[tr.Key]}
 	}
 
+	// The queue drawer sits below the full-window overlays; while one is open it
+	// must not keep stealing pointer or Tab focus through the scrim above it.
+	coveredByModal := snap.NowPlayingOpen || snap.CommandPaletteOpen || snap.Relink != nil
+
 	mygoui.Box(c.Key("queue-scrim")).
 		Absolute().
 		Top(0).
@@ -1063,6 +1124,7 @@ func (s *Shell) renderQueueDrawer(c *mygoui.Context, tok theme.Tokens, pal uiPal
 		Bottom(tok.Metrics.PlayerBarHeight).
 		Left(0).
 		ZIndex(11).
+		IgnoreInput(coveredByModal).
 		OnClick(func() {
 			s.dispatch(domain.Action{Kind: domain.ActionSetQueueDrawerOpen, BoolValue: false})
 		})
@@ -1074,6 +1136,7 @@ func (s *Shell) renderQueueDrawer(c *mygoui.Context, tok theme.Tokens, pal uiPal
 		Bottom(tok.Metrics.PlayerBarHeight).
 		Width(340).
 		ZIndex(12).
+		IgnoreInput(coveredByModal).
 		Background(toColor(pal.drawerBg)).
 		Shadow(-6, 0, 24, 0, toColor(tok.Colors.GlassShadow)).
 		Transition(mp.queueDrawer).
@@ -1097,7 +1160,7 @@ func (s *Shell) renderQueueDrawer(c *mygoui.Context, tok theme.Tokens, pal uiPal
 							TextColor(toColor(pal.textMuted))
 					})
 					if len(queue) > 0 {
-						s.renderGhostButton(c, tok, pal, mp, "btn-clear-queue", "清空", "清空播放队列", func() {
+						s.renderConfirmDangerButton(c, tok, pal, mp, "btn-clear-queue", "清空", "确认清空？", "清空播放队列", func() {
 							s.dispatch(domain.Action{Kind: domain.ActionClearQueue})
 						})
 					}
@@ -1200,19 +1263,37 @@ func (s *Shell) renderQueueDrawer(c *mygoui.Context, tok theme.Tokens, pal uiPal
 									TextColor(toColor(pal.textMuted))
 							})
 
+							rmKey := fmt.Sprintf("queue-rm-%s-%d", tr.Key, idx)
+							armed := s.confirmActionKey == rmKey && time.Now().Before(s.confirmActionUntil)
+							rmText := "×"
+							rmAria := fmt.Sprintf("从队列移除 %s", title)
+							if armed {
+								rmText = "确认?"
+								rmAria = fmt.Sprintf("再次点击确认从队列移除 %s", title)
+							}
 							rm := mygoui.Box(rc.Key("queue-rm")).
 								Shrink(0).
 								Padding(4, 7, 4, 7).
 								Radius(tok.Metrics.RadiusSM).
 								Cursor(mygoui.CursorPointer).
 								Role(mygoui.RoleButton).
-								Label(fmt.Sprintf("从队列移除 %s", title)).
+								Label(rmAria).
 								Focusable()
+							if armed {
+								rm.Background(toColor(pal.controlHoverBg))
+							}
 							rm.OnClick(func() {
-								s.dispatch(domain.Action{Kind: domain.ActionRemoveQueueIndex, Index: idx})
+								if s.confirmActionKey == rmKey && time.Now().Before(s.confirmActionUntil) {
+									s.confirmActionKey = ""
+									s.confirmActionUntil = time.Time{}
+									s.dispatch(domain.Action{Kind: domain.ActionRemoveQueueIndex, Index: idx})
+									return
+								}
+								s.confirmActionKey = rmKey
+								s.confirmActionUntil = time.Now().Add(confirmActionWindow)
 							})
 							rm.Children(func() {
-								mygoui.Text(rc, "×").FontSize(13).TextColor(toColor(pal.textMuted))
+								mygoui.Text(rc, rmText).FontSize(13).TextColor(toColor(pal.textMuted))
 							})
 							mygoui.Box(rc).Absolute().Right(24).Bottom(0).Left(18).Height(1).IgnoreInput(true).Background(toColor(pal.divider.WithAlpha(0.40)))
 						})
@@ -1291,7 +1372,7 @@ func (s *Shell) renderPlaybackSettingsCard(c *mygoui.Context, tok theme.Tokens, 
 						s.dispatch(domain.Action{Kind: domain.ActionResetCacheDir})
 					})
 				}
-				s.renderGhostButton(c, tok, pal, mp, "btn-clear-cache", "清空缓存", "清空在线音频缓存", func() {
+				s.renderConfirmDangerButton(c, tok, pal, mp, "btn-clear-cache", "清空缓存", "确认清空？", "清空在线音频缓存", func() {
 					s.dispatch(domain.Action{Kind: domain.ActionClearAudioCache})
 				})
 			})

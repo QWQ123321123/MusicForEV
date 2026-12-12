@@ -1,6 +1,6 @@
 # MusicForEV Plugin Protocol v1
 
-MusicForEV 提供精简、独立的纯 Go JavaScript 插件协议（基于 `github.com/dop251/goja`，ES2015+ 同步调用模型）。每个插件位于 `<userDataDir>/plugins/<plugin-id>/` 目录（便携模式下位于 `./data/plugins/<plugin-id>/`），支持通过 **插件** 管理页导入本地文件夹或 `.zip` 压缩包（安装前校验 manifest 并展示权限预览）。
+MusicForEV 提供精简、独立的纯 Go JavaScript 插件协议。原生 v1 插件基于 `github.com/dop251/goja` 的 ES2015+ 同步调用模型；`runtime: "mygo-music"` 兼容插件则基于上游 MyGo Music 同款的 `github.com/MoeForge/moejs v0.1.0-alpha.11`（原生 ESM、事件循环与 Web API）。两者均零 CGO、无 WebView、无 Node/Bun 运行时。每个插件位于 `<userDataDir>/plugins/<plugin-id>/` 目录（便携模式下位于 `./data/plugins/<plugin-id>/`），支持通过 **插件** 管理页导入本地文件夹或 `.zip` 压缩包（安装前校验 manifest 并展示权限预览）。
 
 仓库自带两个可直接安装的官方示例插件：
 
@@ -61,7 +61,7 @@ MusicForEV 提供精简、独立的纯 Go JavaScript 插件协议（基于 `gith
 
 ## 3. 宿主注入对象（`host`）
 
-外部子进程执行接口（`exec`/`spawn`）与宿主文件系统 API **完全关闭**。
+外部子进程执行接口（`exec`/`spawn`）与宿主文件系统 API 对原生 v1 插件默认关闭；`runtime: "mygo-music"` 插件仅能通过受控子进程白名单与用户显式授权调用 `host.spawn`（见第 5 节）。
 
 - `host.http.fetch(urlOrReq)`：支持 `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`，请求体上限 1 MiB，响应体上限 4 MiB；对 URL、DNS 解析 IP（禁代理绕过、防 DNS rebinding）及每次 HTTP 重定向跳数（最多 5 跳，跨主机自动剥离 `Authorization`/`Cookie`）重复校验白名单与 SSRF 策略。返回 `{ ok, status, statusText, url, headers, body, text(), json() }`。
 - `host.storage.get(key)` / `set(key, value)` / `delete(key)`：按 `plugin-id` 隔离的 SQLite 非敏感 KV 存储，单插件默认配额 1 MiB。
@@ -76,26 +76,30 @@ MusicForEV 提供精简、独立的纯 Go JavaScript 插件协议（基于 `gith
 - 禁止 `..` 路径穿越（ZipSlip）、绝对路径、盘符前缀、符号链接及非常规文件。
 - 卸载插件仅删除插件目录及其私有 `plugin_kv` / `plugin_settings`，并将 `tracks.available` 置为 `0`，**不会**删除用户的 `track_user_meta`、标签、歌单或 `play_events`。
 
-## 5. MyGo Music 有限兼容适配器
+## 5. MyGo Music 兼容适配器
 
-为便于已有 MyGo Music 音源插件迁移，导入器识别 `schemaVersion` 缺失且 `playback: "stream"` 的上游清单，将其归一化为 MusicForEV v1 清单并在 `plugin.json` 写入 `"runtime": "mygo-music"`；原始 ESM 入口文件原样保留，加载时在内存中转换为 CommonJS。该适配器**不是**通用 ESM/Node.js 运行时，仅覆盖单文件、同步可完成的常用音源插件。
+为便于已有 MyGo Music 音源插件迁移，导入器识别 `schemaVersion` 缺失、`playback` 为 `stream` 或 `remote` 的上游清单，将其归一化为 MusicForEV v1 清单并在 `plugin.json` 写入 `"runtime": "mygo-music"`；原始 ESM/TypeScript 入口文件原样保留。加载时使用与上游 MyGo Music v0.1.26 相同的 `github.com/MoeForge/moejs v0.1.0-alpha.11` 纯 Go 引擎，提供原生 ESM/TypeScript 编译、事件循环、Promise、Node 风格 timers、`fetch`/Streams/Headers/URL 等 Web API。该适配器**不是**完整 Node.js 运行时：不提供 Node 内置模块、外部 npm 包或 CommonJS 入口；所有代码仍受 256 MiB 内存上限、钩子超时与 `Interrupt` 终止保护。
 
 支持范围：
 
-- 命名导出 `home` / `browse` / `search` / `stream` / `lyrics`，以及用于补充集合能力的 `album` / `artist` / `playlist`；对应映射为 `browse`、`search`、`stream`、`lyrics` 能力。
-- 支持 `export function` / `export async function` / `export const` / `export { a as b }`，以及单文件 `export default { ... }` 与 `const plugin = { ... }; export default plugin;` 默认对象导出形式。
-- 异步钩子可返回 Promise，但 Promise 必须在钩子返回时已同步落定：兼容层在同步工作线程内检查 `PromiseState`，不运行事件循环。`fetch` 由宿主同步 `host.http.fetch` 实现并包装为已落定 Promise。
-- 运行时额外注入 `host.setting(key)`（secret 字段自动转读系统密钥环）与全局 `fetch`，供上游单文件插件按原有写法读取设置与请求 API。
+- 命名导出 `home` / `browse` / `search` / `stream` / `remotePlay` / `lyrics` / `signIn` / `account`，以及用于补充集合能力的 `album` / `artist` / `playlist`；分别映射为 `browse`、`search`、`stream`、`lyrics`、`auth` 能力。也支持上游常见的 `export default { search, stream, ... }` 对象形式。
+- 原生 ESM `import` / `export`（命名、`export { a as b }`、re-export、`export default`）；多文件插件可用相对路径加载插件目录内的 `.js` / `.mjs` / `.ts` / `.json` 辅助模块。JSON 模块按 `export default` 包装；为兼容旧插件，入口文件中的 `require("./x.json")` 仅支持读取 JSON。
+- 异步钩子可返回 Promise；事件循环会等待 `setTimeout` / `setInterval` / `setImmediate`、`host.waitForRedirect`、`host.webSignIn`、`host.spawn` 等异步回调完成。`fetch` 由事件循环与 Web API 实现，所有请求受超时、响应体大小、网络白名单与逐跳重定向校验限制。
+- 注入常用 Web 全局：`atob` / `btoa`、`TextEncoder` / `TextDecoder`、`URL` / `URLSearchParams`、`Headers`、`AbortController`，以及 `Buffer` 最小兼容层（UTF-8 / base64 / hex）；`crypto.subtle` 由 moejs 提供。
+- 宿主能力：`host.setting`、`host.storage`（含 JSON 值与 remove/delete）、`host.http.fetch`、`host.crypto`（md5/sha1/sha256/sha512、HMAC、AES-ECB/CBC、RSA 加密）、`host.random.hex`、`host.readFile` / `host.writeFile`（限制在插件数据目录）、`host.waitForRedirect`、`host.webSignIn`、`host.signInPrompt`、`host.openURL` / `host.openExternal`、`host.removeDataDir`、`host.t` / `host.platform` / `host.arch` / `host.dir` / `host.dataDir` / `host.language`、`host.spawn` 与 `host.log`；`host.setting(key)` 对 secret 字段自动转读系统密钥环。
+- `host.crypto.md5` / `sha1` 仅为上游协议兼容保留（部分服务端签名要求），复用宿主已批准的 v1 兼容实现，不用于密码存储或新的安全边界。
 - 上游 `settings[].type: "password"` 自动映射为 v1 `secret`，强制经系统密钥环保存；含 secret 设置的插件必须声明 `permissions.secrets: true`。
-- 上游 `permissions.network: ["*"]` 不会放行全网：归一化为空白名单并开启 `localNetwork`，导入预览会明确提示缺失的主机授权，安装后可根据配置中的服务器 URL 一键授权对应主机；也支持直接拖拽 `.zip` 或插件文件夹到主窗口触发权限预览。
+- 上游 `permissions.network: ["*"]` 归一化为“允许任意公网主机”，但本机、局域网与链路本地地址仍需显式主机授权；具名网络白名单会归一化为精确主机条目。安装后可根据配置中的服务器 URL 一键授权主机，也支持直接拖拽 `.zip` 或插件文件夹到主窗口触发权限预览。
+- 上游 `permissions.process` 作为受控子进程白名单导入，但安装后默认拒绝执行，需用户在预览或插件详情中逐项授权；系统 Shell/脚本宿主始终硬拒绝，调用只使用参数数组。
+- 上游 `permissions.requestHeaders` 归一化为宿主请求头规则，仅在匹配的音频/封面请求上注入，受保护请求头一律拒绝；`navigation` 声明的页面映射为浏览分区。
+- `playback: "remote"` 可导入但会告警：发现、搜索、歌词与认证接入，远程播放需插件自身进程/外部端配合。
 
-明确不支持（导入或调用时直接报错）：
+明确不支持或仅部分支持：
 
-- `import` / 动态导入 / re-export / 顶层 `await` / CommonJS 与 ESM 混用；Node.js 内置模块、`require`、定时器、事件循环与任意子进程 API。
-- `permissions.process` 与 `permissions.requestHeaders`（导入时直接拒绝）；自定义 `navigation` 页面仅告警跳过、不会导入。
-- 动态表达式形式的 `default export`（例如导出函数调用返回值或非对象字面量）、多文件依赖及非 `playback: "stream"` 的上游插件。
-- `host.crypto.md5` 等未提供的宿主密码学 API 会明确失败；需要协议级 MD5 的插件应在自身 JS 中实现，并使用 `host.random.hex` 生成 salt。
-- 上游 `minAppVersion` 仅作提示，不与 MusicForEV 版本混比；未映射的账号、评论、电台、播客等导出不会注册。
+- CommonJS 入口（`main` 为 `.cjs` 或仅使用 `module.exports`）不受支持，导入时需为 ESM；请在插件入口改用 `import` / `export`。
+- Node.js 内置模块（`fs`、`path`、`child_process`、`node:*` 等）与外部/npm 包不受支持；`require` 仅接受插件目录内相对 `.json` 路径，且解析后必须仍位于插件根目录内。
+- `playback` 为 `stream` / `remote` 之外的上游插件在导入时报错；未映射的账号、评论、电台、播客等导出不会注册为能力。
+- 上游 `minAppVersion` 仅作提示，不与 MusicForEV 版本混比。
 
 ## 6. 内置 Subsonic / Navidrome 插件
 

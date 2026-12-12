@@ -102,6 +102,24 @@ func TestNetGuardAllowlistSSRFRedirectAndRedaction(t *testing.T) {
 	}
 }
 
+func TestStreamingHTTPClientTunesKeepAliveAndRawBytes(t *testing.T) {
+	g := NewNetGuard([]string{"cdn.example.com"}, false, nil)
+	client := g.NewStreamingHTTPClient()
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("streaming client transport = %T, want *http.Transport", client.Transport)
+	}
+	if tr.MaxIdleConnsPerHost != 8 || tr.MaxConnsPerHost != 8 {
+		t.Fatalf("expected 8 keep-alive connections per CDN host, got idle=%d max=%d", tr.MaxIdleConnsPerHost, tr.MaxConnsPerHost)
+	}
+	if !tr.DisableCompression {
+		t.Fatal("streaming client must not negotiate compressed range bodies")
+	}
+	if tr.ReadBufferSize != 64*1024 {
+		t.Fatalf("streaming read buffer = %d, want 64 KiB", tr.ReadBufferSize)
+	}
+}
+
 func TestInstallerZipSlipSymlinkAndCountLimits(t *testing.T) {
 	tmp := t.TempDir()
 	pluginsDir := filepath.Join(tmp, "plugins")

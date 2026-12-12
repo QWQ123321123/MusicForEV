@@ -34,23 +34,28 @@ func (s *Shell) buildCommandPaletteItems(snap domain.Snapshot) []paletteCommand 
 	items := make([]paletteCommand, 0, 48)
 
 	// 1. Playback & overlay actions.
-	playTitle := "播放当前曲目"
-	if snap.Playback.Status == domain.PlaybackPlaying {
-		playTitle = "暂停播放"
+	if snap.Playback.Current != nil {
+		playTitle := "播放当前曲目"
+		if snap.Playback.Status == domain.PlaybackPlaying {
+			playTitle = "暂停播放"
+		}
+		items = append(items,
+			paletteCommand{
+				id: "cmd-play-pause", group: "播放", title: playTitle, subtitle: "切换播放或暂停",
+				keywords: "play pause 播放 暂停", run: closeAnd(domain.Action{Kind: domain.ActionTogglePlayPause}),
+			},
+			paletteCommand{
+				id: "cmd-next", group: "播放", title: "下一首", subtitle: "切换到待播队列下一首曲目",
+				keywords: "next skip 下一首 切歌", run: closeAnd(domain.Action{Kind: domain.ActionNextTrack}),
+			},
+			paletteCommand{
+				id: "cmd-prev", group: "播放", title: "上一首", subtitle: "回到上一首或重头播放",
+				keywords: "prev previous 上一首", run: closeAnd(domain.Action{Kind: domain.ActionPrevTrack}),
+			},
+		)
 	}
+	// Overlay commands stay available even with an empty queue.
 	items = append(items,
-		paletteCommand{
-			id: "cmd-play-pause", group: "播放", title: playTitle, subtitle: "切换播放或暂停",
-			keywords: "play pause 播放 暂停", run: closeAnd(domain.Action{Kind: domain.ActionTogglePlayPause}),
-		},
-		paletteCommand{
-			id: "cmd-next", group: "播放", title: "下一首", subtitle: "切换到待播队列下一首曲目",
-			keywords: "next skip 下一首 切歌", run: closeAnd(domain.Action{Kind: domain.ActionNextTrack}),
-		},
-		paletteCommand{
-			id: "cmd-prev", group: "播放", title: "上一首", subtitle: "回到上一首或重头播放",
-			keywords: "prev previous 上一首", run: closeAnd(domain.Action{Kind: domain.ActionPrevTrack}),
-		},
 		paletteCommand{
 			id: "cmd-now-playing", group: "界面", title: "展开 / 收起正在播放", subtitle: "进入沉浸式播放页",
 			keywords: "now playing vinyl 播放页 黑胶", run: closeAnd(domain.Action{Kind: domain.ActionToggleNowPlaying}),
@@ -170,7 +175,17 @@ func (s *Shell) buildCommandPaletteItems(snap domain.Snapshot) []paletteCommand 
 		}
 		items = append(items, paletteCommand{
 			id: "cmd-nav-" + string(sec), group: "导航", title: nt.title, subtitle: sectionMeta[sec].summary, shortcut: shortcut,
-			keywords: "nav goto " + nt.kw, run: closeAnd(domain.Action{Kind: domain.ActionNavigate, Section: sec}),
+			keywords: "nav goto " + nt.kw, run: func() {
+				// Match sidebar navigation: "前往：专辑/歌手" lands on the list view,
+				// not on a detail page left over from an earlier visit.
+				switch sec {
+				case domain.NavAlbums:
+					s.selectedAlbumKey = ""
+				case domain.NavArtists:
+					s.selectedArtistKey = ""
+				}
+				closeAnd(domain.Action{Kind: domain.ActionNavigate, Section: sec})()
+			},
 		})
 	}
 
@@ -261,6 +276,7 @@ func (s *Shell) renderCommandPalette(c *mygoui.Context, tok theme.Tokens, pal ui
 		s.cmdWasOpen = true
 		s.cmdSelected = 0
 		s.cmdFocus = true
+		s.cmdScrollPending = true
 	}
 
 	dismiss := func() {
@@ -279,11 +295,13 @@ func (s *Shell) renderCommandPalette(c *mygoui.Context, tok theme.Tokens, pal ui
 	c.OnWindowShortcut(0, mygoui.KeyDown, func() {
 		if len(items) > 0 {
 			s.cmdSelected = (s.cmdSelected + 1) % len(items)
+			s.cmdScrollPending = true
 		}
 	})
 	c.OnWindowShortcut(0, mygoui.KeyUp, func() {
 		if len(items) > 0 {
 			s.cmdSelected = (s.cmdSelected - 1 + len(items)) % len(items)
+			s.cmdScrollPending = true
 		}
 	})
 
@@ -337,6 +355,7 @@ func (s *Shell) renderCommandPalette(c *mygoui.Context, tok theme.Tokens, pal ui
 							Label("命令面板搜索").
 							OnChange(func() {
 								s.cmdSelected = 0
+								s.cmdScrollPending = true
 							}).
 							OnSubmit(executeSelected)
 						s.renderGhostButton(c, tok, pal, mp, "cmd-close", "Esc", "关闭命令面板", dismiss)
@@ -368,6 +387,10 @@ func (s *Shell) renderCommandPalette(c *mygoui.Context, tok theme.Tokens, pal ui
 									Focusable()
 								if selected {
 									row.Background(toColor(pal.accentSoft))
+									if s.cmdScrollPending {
+										row.ScrollIntoView(mygoui.ScrollIntoViewOptions{Block: mygoui.ScrollNearest})
+										s.cmdScrollPending = false
+									}
 								} else if row.Hovered() {
 									row.Background(toColor(pal.surfaceHover))
 								}

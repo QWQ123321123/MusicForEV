@@ -15,11 +15,11 @@ import (
 )
 
 const (
-	defaultTickInterval   = 100 * time.Millisecond
-	defaultFadeStep       = 25 * time.Millisecond
-	manualSwitchFadeOut   = 120 * time.Millisecond
-	prevRestartThreshold  = 3000 // ms
-	defaultLoadTimeout    = 30 * time.Second
+	defaultTickInterval  = 100 * time.Millisecond
+	defaultFadeStep      = 25 * time.Millisecond
+	manualSwitchFadeOut  = 120 * time.Millisecond
+	prevRestartThreshold = 3000 // ms
+	defaultLoadTimeout   = 30 * time.Second
 )
 
 var audioLatencyOnce sync.Once
@@ -154,6 +154,7 @@ type Engine struct {
 	trackGainDB        float64
 	loopStartMS        int64
 	loopEndMS          int64
+	loopASet           bool
 	loopActive         bool
 	active             *activeStream
 	tickerCancel       context.CancelFunc
@@ -293,6 +294,7 @@ func (e *Engine) RestoreSession(tracksByKey map[domain.TrackKey]domain.Track, ra
 	e.trackGainDB = 0
 	e.loopStartMS = 0
 	e.loopEndMS = 0
+	e.loopASet = false
 	e.loopActive = false
 	e.crossfadeTriggered = false
 	snap := e.snapshotLocked()
@@ -469,6 +471,7 @@ func (e *Engine) ClearQueue() {
 	e.trackGainDB = 0
 	e.loopStartMS = 0
 	e.loopEndMS = 0
+	e.loopASet = false
 	e.loopActive = false
 	e.crossfadeTriggered = false
 	snap := e.snapshotLocked()
@@ -877,6 +880,23 @@ func (e *Engine) SetTrackGainDB(db float64) {
 	e.emitChange(snap)
 }
 
+// UpdateTrackCover patches the cached cover reference for a queued track and republishes the snapshot.
+func (e *Engine) UpdateTrackCover(key domain.TrackKey, coverRef string) {
+	e.mu.Lock()
+	if e.closed || key == "" || coverRef == "" {
+		e.mu.Unlock()
+		return
+	}
+	if !e.queue.UpdateTrackCover(key, coverRef) {
+		e.mu.Unlock()
+		return
+	}
+	snap := e.snapshotLocked()
+	e.mu.Unlock()
+
+	e.emitChange(snap)
+}
+
 // SetLoopPointA marks the current playhead as loop point A for the active track.
 func (e *Engine) SetLoopPointA() {
 	e.mu.Lock()
@@ -891,6 +911,7 @@ func (e *Engine) SetLoopPointA() {
 	}
 	e.refreshActiveMetricsLocked()
 	e.loopStartMS = max(e.positionMS, 0)
+	e.loopASet = true
 	if e.loopEndMS <= e.loopStartMS {
 		e.loopEndMS = 0
 		e.loopActive = false
@@ -920,7 +941,7 @@ func (e *Engine) SetLoopPointB() {
 	}
 	e.refreshActiveMetricsLocked()
 	pos := max(e.positionMS, 0)
-	if pos <= e.loopStartMS {
+	if !e.loopASet || pos <= e.loopStartMS {
 		e.mu.Unlock()
 		return
 	}
@@ -949,6 +970,7 @@ func (e *Engine) ClearLoopRange() {
 	}
 	e.loopStartMS = 0
 	e.loopEndMS = 0
+	e.loopASet = false
 	e.loopActive = false
 	e.applyLoopLocked()
 	prefs := e.currentPrefsLocked()
@@ -995,6 +1017,7 @@ func (e *Engine) startTrackLocked(track domain.Track, seekMS int64, fadeOut, fad
 	e.trackGainDB = 0
 	e.loopStartMS = 0
 	e.loopEndMS = 0
+	e.loopASet = false
 	e.loopActive = false
 	e.crossfadeTriggered = false
 
@@ -1080,6 +1103,7 @@ func (e *Engine) loadTrackAsync(ctx context.Context, openTimer *time.Timer, stre
 	e.trackGainDB = prefs.GainOffsetDB
 	e.loopStartMS = prefs.LoopStartMS
 	e.loopEndMS = prefs.LoopEndMS
+	e.loopASet = prefs.LoopStartMS > 0
 	e.loopActive = prefs.LoopEndMS > prefs.LoopStartMS
 	totalGain := e.totalGainDBLocked(track)
 	dsp := newDSPDecoder(dec, cancelCloser{inner: handle, cancel: streamCancel}, totalGain, e.stages...)
@@ -1426,9 +1450,15 @@ func (e *Engine) snapshotLocked() domain.PlaybackSnapshot {
 	if e.active != nil && e.status == domain.PlaybackPlaying {
 		energy = e.active.dsp.Energy()
 	}
+	var next *domain.Track
+	if tr, ok := e.queue.PeekNext(false); ok {
+		cp := tr
+		next = &cp
+	}
 	return domain.PlaybackSnapshot{
 		Status:           e.status,
 		Current:          current,
+		NextTrack:        next,
 		Queue:            slices.Clone(e.queue.items),
 		QueueIndex:       e.queue.index,
 		PositionMS:       e.positionMS,
@@ -1446,6 +1476,7 @@ func (e *Engine) snapshotLocked() domain.PlaybackSnapshot {
 		PluginGainDB:     pluginGain,
 		LoopStartMS:      e.loopStartMS,
 		LoopEndMS:        e.loopEndMS,
+		LoopASet:         e.loopASet,
 		LoopActive:       e.loopActive,
 		Energy:           energy,
 		AACSupported:     aacSupported,

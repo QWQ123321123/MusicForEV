@@ -238,6 +238,84 @@ func TestRangeCacheCancelUnblocksReadPromptly(t *testing.T) {
 	}
 }
 
+func TestRangeCacheServesBytesBeforeFullChunkArrives(t *testing.T) {
+	payload := makePayload(64 * 1024)
+	const chunkSize = 32 * 1024
+	firstSent := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+	defer closeRelease()
+
+	var first atomic.Bool
+	first.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var start, end int
+		if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &start, &end); err != nil {
+			http.Error(w, "range required", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
+		w.WriteHeader(http.StatusPartialContent)
+		if start == 0 && first.CompareAndSwap(true, false) {
+			// Hold the rest of the first chunk until the reader proves it already got bytes.
+			_, _ = w.Write(payload[:partialMarkBytes])
+			w.(http.Flusher).Flush()
+			close(firstSent)
+			<-release
+			_, _ = w.Write(payload[partialMarkBytes : end+1])
+			return
+		}
+		_, _ = w.Write(payload[start : end+1])
+	}))
+	defer srv.Close()
+
+	mgr, err := NewManagerWithChunkSize(t.TempDir(), 1024*1024, chunkSize)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	st, err := mgr.Open(context.Background(), FetchRequest{CacheKey: "partial-1", URL: srv.URL, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	select {
+	case <-firstSent:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server never sent the initial partial chunk")
+	}
+
+	head := make([]byte, 1024)
+	readDone := make(chan error, 1)
+	go func() {
+		_, rerr := io.ReadFull(st, head)
+		readDone <- rerr
+	}()
+	select {
+	case rerr := <-readDone:
+		if rerr != nil {
+			t.Fatalf("Read head: %v", rerr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Read blocked waiting for a full 32 KiB chunk instead of the available partial bytes")
+	}
+	if !bytes.Equal(head, payload[:len(head)]) {
+		t.Fatal("partial head content mismatch")
+	}
+
+	closeRelease()
+	rest, err := io.ReadAll(st)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	got := append(append([]byte{}, head...), rest...)
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("reconstructed payload mismatch: got %d bytes, want %d", len(got), len(payload))
+	}
+}
+
 func TestRangeCacheLRUEvictionProtectsOpenStreamAndClear(t *testing.T) {
 	payload := makePayload(8192)
 	var hits atomic.Int64

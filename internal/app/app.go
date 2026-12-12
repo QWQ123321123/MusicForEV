@@ -20,19 +20,19 @@ type SettingsRepository interface {
 
 // Hooks connects Controller side effects to window-thread and host platform handlers.
 type Hooks struct {
-	PostUpdate          func(fn func())
-	OnThemeModeChanged  func(mode domain.ThemeMode)
-	OnPickWallpaper     func(slot domain.WallpaperSlot)
-	OnDeleteWallpaper   func(id string)
-	OnAppearanceSync    func()
-	OnAddLocalFolder    func()
-	OnRescanLocal       func()
-	OnRemoveLocalFolder func(folder string)
-	OnPlaybackAction    func(action domain.Action)
-	OnPickCacheDir      func()
-	OnResetCacheDir     func()
-	OnCacheMaxBytes     func(maxBytes int64)
-	OnClearAudioCache   func()
+	PostUpdate           func(fn func())
+	OnThemeModeChanged   func(mode domain.ThemeMode)
+	OnPickWallpaper      func(slot domain.WallpaperSlot)
+	OnDeleteWallpaper    func(id string)
+	OnAppearanceSync     func()
+	OnAddLocalFolder     func()
+	OnRescanLocal        func()
+	OnRemoveLocalFolder  func(folder string)
+	OnPlaybackAction     func(action domain.Action)
+	OnPickCacheDir       func()
+	OnResetCacheDir      func()
+	OnCacheMaxBytes      func(maxBytes int64)
+	OnClearAudioCache    func()
 	OnPluginAction       func(action domain.Action)
 	OnMarketAction       func(action domain.Action)
 	OnLibraryAction      func(action domain.Action)
@@ -66,23 +66,23 @@ type saveRequest struct {
 
 // Controller holds canonical application state and dispatches user actions.
 type Controller struct {
-	mu             sync.RWMutex
-	section        domain.NavSection
-	settings       domain.AppSettings
-	storage        domain.StorageInfo
-	wallpapers     []domain.WallpaperItem
-	wallpaperBusy  bool
-	libraryTracks    []domain.Track
-	libraryAllTracks []domain.Track
-	libraryBusy      bool
-	libraryFilter  domain.LibraryFilter
-	trackMeta      map[domain.TrackKey]domain.TrackUserSummary
-	inspectedKey   domain.TrackKey
-	playlists      domain.PlaylistsState
-	tags           domain.TagsState
-	smartPlaylists domain.SmartPlaylistsState
-	relink         *domain.RelinkState
-	stats          domain.StatsReport
+	mu                 sync.RWMutex
+	section            domain.NavSection
+	settings           domain.AppSettings
+	storage            domain.StorageInfo
+	wallpapers         []domain.WallpaperItem
+	wallpaperBusy      bool
+	libraryTracks      []domain.Track
+	libraryAllTracks   []domain.Track
+	libraryBusy        bool
+	libraryFilter      domain.LibraryFilter
+	trackMeta          map[domain.TrackKey]domain.TrackUserSummary
+	inspectedKey       domain.TrackKey
+	playlists          domain.PlaylistsState
+	tags               domain.TagsState
+	smartPlaylists     domain.SmartPlaylistsState
+	relink             *domain.RelinkState
+	stats              domain.StatsReport
 	systemDark         bool
 	themes             []domain.ThemeOption
 	ambient            domain.AmbientPalette
@@ -91,21 +91,21 @@ type Controller struct {
 	queueOpen          bool
 	commandPaletteOpen bool
 	lyricOffsetMS      int64
-	playback         domain.PlaybackSnapshot
-	cacheStats       domain.CacheStats
-	plugins          []domain.PluginInfo
-	selectedPluginID string
-	importPreview    *domain.PluginImportPreview
-	market           domain.MarketState
-	pluginOrigins    map[string]domain.PluginOrigin
-	discover         domain.DiscoverState
-	search           domain.SearchState
-	currentLyrics    *domain.LyricDocument
-	lyricsBusy       bool
-	statusNotice     string
-	saveSeq        uint64
-	repo           SettingsRepository
-	hooks          Hooks
+	playback           domain.PlaybackSnapshot
+	cacheStats         domain.CacheStats
+	plugins            []domain.PluginInfo
+	selectedPluginID   string
+	importPreview      *domain.PluginImportPreview
+	market             domain.MarketState
+	pluginOrigins      map[string]domain.PluginOrigin
+	discover           domain.DiscoverState
+	search             domain.SearchState
+	currentLyrics      *domain.LyricDocument
+	lyricsBusy         bool
+	statusNotice       string
+	saveSeq            uint64
+	repo               SettingsRepository
+	hooks              Hooks
 
 	saveCh   chan saveRequest
 	saveDone chan struct{}
@@ -150,17 +150,17 @@ func New(opts Options) *Controller {
 		wallpapers:       live,
 		libraryTracks:    slices.Clone(opts.LibraryTracks),
 		libraryAllTracks: slices.Clone(opts.LibraryTracks),
-		trackMeta:     map[domain.TrackKey]domain.TrackUserSummary{},
-		stats:         domain.StatsReport{Window: domain.StatsWindow7Days},
-		playback:      pb,
-		cacheStats:    cacheStats,
-		market:        domain.MarketState{Tab: domain.PluginsTabInstalled},
-		pluginOrigins: map[string]domain.PluginOrigin{},
-		search:        domain.SearchState{Kind: domain.CatalogTrack, Page: 1},
-		systemDark:    opts.SystemDark,
-		themes:        theme.BuiltinOptions(),
-		statusNotice:  strings.Join(allWarnings, "；"),
-		repo:          opts.Repo,
+		trackMeta:        map[domain.TrackKey]domain.TrackUserSummary{},
+		stats:            domain.StatsReport{Window: domain.StatsWindow7Days},
+		playback:         pb,
+		cacheStats:       cacheStats,
+		market:           domain.MarketState{Tab: domain.PluginsTabInstalled},
+		pluginOrigins:    map[string]domain.PluginOrigin{},
+		search:           domain.SearchState{Kind: domain.CatalogTrack, Page: 1},
+		systemDark:       opts.SystemDark,
+		themes:           theme.BuiltinOptions(),
+		statusNotice:     strings.Join(allWarnings, "；"),
+		repo:             opts.Repo,
 		hooks: Hooks{
 			PostUpdate:         opts.PostUpdate,
 			OnThemeModeChanged: opts.OnThemeModeChanged,
@@ -242,30 +242,30 @@ func (c *Controller) Snapshot() domain.Snapshot {
 		CommandPaletteOpen: c.commandPaletteOpen,
 		LyricOffsetMS:      c.lyricOffsetMS,
 		StatusNotice:       c.statusNotice,
-		Storage:          c.storage,
-		Wallpapers:       slices.Clone(c.wallpapers),
-		WallpaperBusy:    c.wallpaperBusy,
-		LibraryTracks:    slices.Clone(c.libraryTracks),
-		LibraryAllTracks: slices.Clone(c.libraryAllTracks),
-		LibraryBusy:      c.libraryBusy,
-		LibraryFilter:    c.libraryFilter.Clone(),
-		TrackMeta:        trackMeta,
-		InspectedKey:     c.inspectedKey,
-		Playlists:        c.playlists.Clone(),
-		Tags:             c.tags.Clone(),
-		SmartPlaylists:   c.smartPlaylists.Clone(),
-		Relink:           c.relink.Clone(),
-		Stats:            c.stats.Clone(),
-		Playback:         c.playback.Clone(),
-		Cache:            c.cacheStats,
-		Plugins:          plugins,
-		SelectedPluginID: c.selectedPluginID,
-		ImportPreview:    c.importPreview.Clone(),
-		Market:           c.market.Clone(),
-		Discover:         c.discover.Clone(),
-		Search:           c.search.Clone(),
-		CurrentLyrics:    c.currentLyrics.Clone(),
-		LyricsBusy:       c.lyricsBusy,
+		Storage:            c.storage,
+		Wallpapers:         slices.Clone(c.wallpapers),
+		WallpaperBusy:      c.wallpaperBusy,
+		LibraryTracks:      slices.Clone(c.libraryTracks),
+		LibraryAllTracks:   slices.Clone(c.libraryAllTracks),
+		LibraryBusy:        c.libraryBusy,
+		LibraryFilter:      c.libraryFilter.Clone(),
+		TrackMeta:          trackMeta,
+		InspectedKey:       c.inspectedKey,
+		Playlists:          c.playlists.Clone(),
+		Tags:               c.tags.Clone(),
+		SmartPlaylists:     c.smartPlaylists.Clone(),
+		Relink:             c.relink.Clone(),
+		Stats:              c.stats.Clone(),
+		Playback:           c.playback.Clone(),
+		Cache:              c.cacheStats,
+		Plugins:            plugins,
+		SelectedPluginID:   c.selectedPluginID,
+		ImportPreview:      c.importPreview.Clone(),
+		Market:             c.market.Clone(),
+		Discover:           c.discover.Clone(),
+		Search:             c.search.Clone(),
+		CurrentLyrics:      c.currentLyrics.Clone(),
+		LyricsBusy:         c.lyricsBusy,
 	}
 }
 
@@ -1244,7 +1244,9 @@ func (c *Controller) Dispatch(action domain.Action) {
 	case domain.ActionSetPluginsTab:
 		if action.PluginsTab.Valid() {
 			c.market.Tab = action.PluginsTab
-			if action.PluginsTab == domain.PluginsTabCommunity && !c.market.Community.LoadedOnce && !c.market.Community.Busy {
+			// The market tab embeds GitHub community discovery, so opening it
+			// loads the community catalog once (same behavior as the old tab).
+			if action.PluginsTab == domain.PluginsTabMarket && !c.market.Community.LoadedOnce && !c.market.Community.Busy {
 				forwardedMarket = domain.Action{Kind: domain.ActionRefreshCommunityPlugins, StringValue: c.market.Community.Query}
 				marketHook = c.hooks.OnMarketAction
 			}
@@ -1270,7 +1272,7 @@ func (c *Controller) Dispatch(action domain.Action) {
 		domain.ActionInstallGitHubPlugin:
 		if action.Kind == domain.ActionInstallGitHubPlugin {
 			c.section = domain.NavPlugins
-			c.market.Tab = domain.PluginsTabCommunity
+			c.market.Tab = domain.PluginsTabMarket
 			c.nowPlayingOpen = false
 			c.commandPaletteOpen = false
 		}

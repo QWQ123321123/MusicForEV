@@ -233,6 +233,21 @@ func (g *NetGuard) NewHTTPClient(timeout time.Duration) *http.Client {
 	}
 }
 
+// NewStreamingHTTPClient returns a client tuned for large sequential media ranges: more
+// keep-alive sockets per CDN host, larger read buffers, and no content compression (audio
+// is already compressed and Range requests must map to raw bytes).
+func (g *NetGuard) NewStreamingHTTPClient() *http.Client {
+	client := g.NewHTTPClient(0)
+	if tr, ok := client.Transport.(*http.Transport); ok {
+		tr.MaxIdleConnsPerHost = 8
+		tr.MaxConnsPerHost = 8
+		tr.DisableCompression = true
+		tr.ReadBufferSize = 64 * 1024
+		tr.WriteBufferSize = 32 * 1024
+	}
+	return client
+}
+
 func (g *NetGuard) safeDialContext(dialer *net.Dialer) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		rawHost, port, err := net.SplitHostPort(addr)
