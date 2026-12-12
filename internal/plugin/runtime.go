@@ -727,6 +727,7 @@ func (i *Instance) toDomainTracks(items []rawTrackDTO) []domain.Track {
 			Album:        strings.TrimSpace(it.Album),
 			AlbumArtist:  strings.TrimSpace(it.AlbumArtist),
 			DurationMS:   max(it.DurationMS, 0),
+			CoverRef:     strings.TrimSpace(it.CoverURL),
 			ReplayGainDB: it.ReplayGainDB,
 			ExtraJSON:    extra,
 			Available:    true,

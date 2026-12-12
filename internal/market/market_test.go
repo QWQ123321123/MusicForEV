@@ -283,7 +283,7 @@ func TestBuiltinDemoSourceOfflineInstall(t *testing.T) {
 		t.Fatalf("AddBuiltinDemoSource = (%+v, %v, %v)", src, added, err)
 	}
 	_, entries, _, err := svc.LoadCached(ctx, nil)
-	if err != nil || len(entries) != 2 {
+	if err != nil || len(entries) != 3 {
 		t.Fatalf("LoadCached demo = (%+v, %v)", entries, err)
 	}
 	byID := map[string]domain.MarketEntry{}
@@ -297,7 +297,11 @@ func TestBuiltinDemoSourceOfflineInstall(t *testing.T) {
 	if !ok || !subsonic.Permissions.LocalNetwork || !subsonic.Permissions.Secrets {
 		t.Fatalf("missing subsonic entry or permissions: %+v", entries)
 	}
-	for _, entry := range []domain.MarketEntry{byID["mock-catalog"], subsonic} {
+	archive, ok := byID["internet-archive"]
+	if !ok || archive.Permissions.LocalNetwork || archive.Permissions.Secrets || len(archive.Permissions.Network) == 0 {
+		t.Fatalf("missing internet-archive entry or permissions: %+v", entries)
+	}
+	for _, entry := range []domain.MarketEntry{byID["mock-catalog"], subsonic, archive} {
 		prev, err := svc.PrepareInstall(ctx, entry)
 		if err != nil || !prev.FromMarket || !prev.TempFile {
 			t.Fatalf("PrepareInstall demo %s = (%+v, %v)", entry.ID, prev, err)

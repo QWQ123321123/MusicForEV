@@ -29,7 +29,7 @@ import (
 const (
 	indexFetchTimeout   = 15 * time.Second
 	packageFetchTimeout = 60 * time.Second
-	demoSourceName      = "本地示例源（Mock Catalog）"
+	demoSourceName      = "内置官方源（开放音乐 / Subsonic / 示例）"
 )
 
 var nonSlugRe = regexp.MustCompile(`[^a-z0-9-]+`)

@@ -395,3 +395,27 @@ func TestStoreTrackLyricOffsetPersistence(t *testing.T) {
 		t.Fatalf("updating lyric offset should preserve liked/in_library flags: %+v err=%v", meta[tr.Key], err)
 	}
 }
+
+func TestStoreSanitizesAuthBearingCoverRef(t *testing.T) {
+	ctx := context.Background()
+	st := openMemoryStore(t)
+
+	signedTr := makeTrack("subsonic", "s1", "Signed Cover", "Artist", 120_000)
+	signedTr.CoverRef = "https://demo.navidrome.org/rest/getCoverArt?id=al-1&u=demo&t=secretmd5&s=salt"
+	publicTr := makeTrack("internet-archive", "ia1", "Public Cover", "Artist", 120_000)
+	publicTr.CoverRef = "https://archive.org/services/img/ird059"
+
+	if err := st.UpsertCachedTracks(ctx, []domain.Track{signedTr, publicTr}); err != nil {
+		t.Fatalf("UpsertCachedTracks: %v", err)
+	}
+	got, err := st.GetTracksByKeys(ctx, []domain.TrackKey{signedTr.Key, publicTr.Key})
+	if err != nil {
+		t.Fatalf("GetTracksByKeys: %v", err)
+	}
+	if got[signedTr.Key].CoverRef != "" {
+		t.Fatalf("expected auth-bearing cover URL stripped before SQLite persistence, got %q", got[signedTr.Key].CoverRef)
+	}
+	if got[publicTr.Key].CoverRef != publicTr.CoverRef {
+		t.Fatalf("expected public cover URL preserved, got %q", got[publicTr.Key].CoverRef)
+	}
+}

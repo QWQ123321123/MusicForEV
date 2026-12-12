@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -32,7 +33,35 @@ func normalizeTrackIdentity(tr domain.Track) (domain.Track, error) {
 	if strings.TrimSpace(tr.ExtraJSON) == "" {
 		tr.ExtraJSON = "{}"
 	}
+	tr.CoverRef = sanitizePersistableCoverRef(tr.CoverRef)
 	return tr, nil
+}
+
+// sanitizePersistableCoverRef prevents auth-bearing remote cover URLs (such as Subsonic token/salt queries)
+// from ever being written to SQLite or exported JSON backups.
+func sanitizePersistableCoverRef(raw string) string {
+	ref := strings.TrimSpace(raw)
+	if ref == "" {
+		return ""
+	}
+	lower := strings.ToLower(ref)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return ref
+	}
+	u, err := url.Parse(ref)
+	if err != nil || u.User != nil {
+		return ""
+	}
+	if u.RawQuery != "" {
+		q := u.Query()
+		for key := range q {
+			switch strings.ToLower(strings.TrimSpace(key)) {
+			case "t", "s", "p", "u", "token", "auth", "sig", "signature", "key", "api_key", "apikey", "password", "secret", "cookie", "access_token":
+				return ""
+			}
+		}
+	}
+	return ref
 }
 
 func upsertTrackStmt(tr domain.Track, available int64, now int64) (sqlite.Statement, domain.Track, error) {

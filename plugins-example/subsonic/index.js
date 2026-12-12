@@ -178,6 +178,13 @@ function call(method, params) {
   return payload;
 }
 
+function coverArtURL(coverArtId) {
+  if (!coverArtId) {
+    return "";
+  }
+  return buildURL("getCoverArt", {id: String(coverArtId), size: "400"});
+}
+
 function songToTrack(song) {
   if (!song || String(song.isDir) === "true") {
     return null;
@@ -189,6 +196,7 @@ function songToTrack(song) {
     album: String(song.album || ""),
     albumArtist: String(song.albumArtist || ""),
     durationMs: Math.round(Number(song.duration || 0) * 1000),
+    coverUrl: coverArtURL(song.coverArt || song.albumId),
     replayGainDb: 0
   };
 }
@@ -214,7 +222,7 @@ function albumCollection(album) {
     kind: "album",
     title: String(album.name || album.title || album.album || "未知专辑"),
     subtitle: String(album.artist || ""),
-    coverUrl: ""
+    coverUrl: coverArtURL(album.coverArt || album.id)
   };
 }
 
@@ -249,7 +257,7 @@ function artistsOf(container) {
       kind: "artist",
       title: String(artist.name || "未知艺人"),
       subtitle: artist.albumCount ? String(artist.albumCount) + " 张专辑" : "",
-      coverUrl: ""
+      coverUrl: coverArtURL(artist.coverArt)
     });
   }
   return out;
@@ -271,7 +279,7 @@ function playlistsOf(container) {
       kind: "playlist",
       title: String(playlist.name || "未命名歌单"),
       subtitle: playlist.songCount ? String(playlist.songCount) + " 首" : "",
-      coverUrl: ""
+      coverUrl: coverArtURL(playlist.coverArt)
     });
   }
   return out;
@@ -402,7 +410,7 @@ function getCollection(kind, id, page) {
         kind: "artist",
         title: String(artist.name || "未知艺人"),
         subtitle: artist.albumCount ? String(artist.albumCount) + " 张专辑" : "",
-        coverUrl: ""
+        coverUrl: coverArtURL(artist.coverArt)
       },
       tracks: tracks,
       hasMore: false
@@ -424,7 +432,7 @@ function getCollection(kind, id, page) {
         kind: "playlist",
         title: String(playlist.name || "未命名歌单"),
         subtitle: playlist.songCount ? String(playlist.songCount) + " 首" : "",
-        coverUrl: ""
+        coverUrl: coverArtURL(playlist.coverArt)
       },
       tracks: tracks,
       hasMore: false

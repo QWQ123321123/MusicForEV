@@ -2,10 +2,16 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log"
 	"math"
+	"net/url"
 	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -69,19 +75,21 @@ type audioHost struct {
 	scanCancel context.CancelFunc
 
 	// Cover map and nowPlaying diff state are read/written exclusively on the UI main thread.
-	covers         map[string]*cachedCover
-	coverOrder     []string
-	coverInFlight  map[string]bool
-	lastNP             nowPlayingState
-	lastTrackKey       domain.TrackKey
-	lyricOffsetGen     uint64
-	onTrackChanged     func(*domain.Track)
-	onPlaybackSnapshot func(domain.PlaybackSnapshot)
-	onPlaybackContext  func(string)
-	onLibraryScanned   func()
+	covers              map[string]*cachedCover
+	coverOrder          []string
+	coverInFlight       map[string]bool
+	remoteCoverSem      chan struct{}
+	remoteCoverFetcher  func(ctx context.Context, pluginID, rawURL string) ([]byte, error)
+	lastNP              nowPlayingState
+	lastTrackKey        domain.TrackKey
+	lyricOffsetGen      uint64
+	onTrackChanged      func(*domain.Track)
+	onPlaybackSnapshot  func(domain.PlaybackSnapshot)
+	onPlaybackContext   func(string)
+	onLibraryScanned    func()
 	onOverlayInvalidate func()
-	offNowPlaying      func()
-	closed             bool
+	offNowPlaying       func()
+	closed              bool
 }
 
 func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths store.Paths, settings domain.AppSettings, cacheMgr *cache.Manager) *audioHost {
@@ -90,15 +98,16 @@ func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths
 	reg.Register(local)
 
 	h := &audioHost{
-		win:           win,
-		st:            st,
-		ctrl:          ctrl,
-		cacheMgr:      cacheMgr,
-		local:         local,
-		registry:      reg,
-		paths:         paths,
-		covers:        map[string]*cachedCover{},
-		coverInFlight: map[string]bool{},
+		win:            win,
+		st:             st,
+		ctrl:           ctrl,
+		cacheMgr:       cacheMgr,
+		local:          local,
+		registry:       reg,
+		paths:          paths,
+		covers:         map[string]*cachedCover{},
+		coverInFlight:  map[string]bool{},
+		remoteCoverSem: make(chan struct{}, 4),
 	}
 
 	h.engine = player.New(player.Options{
@@ -119,7 +128,7 @@ func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths
 				}
 				h.ctrl.SetPlayback(pb)
 				if pb.Current != nil && pb.Current.CoverRef != "" {
-					h.prefetchCoverRefs([]string{pb.Current.CoverRef})
+					h.prefetchTrackCoverRef(pb.Current.SourceID, pb.Current.CoverRef)
 				}
 				h.syncNowPlaying(pb)
 				var curKey domain.TrackKey
@@ -189,7 +198,7 @@ func (h *audioHost) RestoreInitialState(tracks []domain.Track, byKey map[domain.
 	pb := h.engine.Snapshot()
 	h.ctrl.SetPlayback(pb)
 	if pb.Current != nil && pb.Current.CoverRef != "" {
-		h.prefetchCoverRefs([]string{pb.Current.CoverRef})
+		h.prefetchTrackCoverRef(pb.Current.SourceID, pb.Current.CoverRef)
 	}
 	h.syncNowPlaying(pb)
 	if pb.Current != nil {
@@ -569,19 +578,156 @@ func (h *audioHost) prefetchTrackCovers(tracks []domain.Track, limit int) {
 	if h.closed || len(tracks) == 0 {
 		return
 	}
-	refs := make([]string, 0, min(len(tracks), limit))
+	localRefs := make([]string, 0, min(len(tracks), limit))
 	seen := make(map[string]bool, min(len(tracks), limit))
+	remoteByPlugin := map[string][]string{}
+	count := 0
 	for _, tr := range tracks {
 		if tr.CoverRef == "" || seen[tr.CoverRef] {
 			continue
 		}
 		seen[tr.CoverRef] = true
-		refs = append(refs, tr.CoverRef)
-		if len(refs) >= limit {
+		if isRemoteCoverURL(tr.CoverRef) {
+			if tr.SourceID != "" && tr.SourceID != source.LocalSourceID {
+				remoteByPlugin[tr.SourceID] = append(remoteByPlugin[tr.SourceID], tr.CoverRef)
+				count++
+			}
+		} else {
+			localRefs = append(localRefs, tr.CoverRef)
+			count++
+		}
+		if count >= limit {
 			break
 		}
 	}
-	h.prefetchCoverRefs(refs)
+	if len(localRefs) > 0 {
+		h.prefetchCoverRefs(localRefs)
+	}
+	for pid, urls := range remoteByPlugin {
+		h.PrefetchRemoteCovers(pid, urls)
+	}
+}
+
+func (h *audioHost) prefetchTrackCoverRef(sourceID, ref string) {
+	if ref == "" {
+		return
+	}
+	if isRemoteCoverURL(ref) {
+		if sourceID != "" && sourceID != source.LocalSourceID {
+			h.PrefetchRemoteCovers(sourceID, []string{ref})
+		}
+		return
+	}
+	h.prefetchCoverRefs([]string{ref})
+}
+
+func isRemoteCoverURL(ref string) bool {
+	lower := strings.ToLower(strings.TrimSpace(ref))
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
+// remoteCoverDiskFilename derives a credential-free stable cache filename for a plugin remote cover URL.
+// Volatile query params such as Subsonic auth tokens/salts are stripped so repeat launches hit disk cache.
+func remoteCoverDiskFilename(pluginID, rawURL string) string {
+	canonical := strings.TrimSpace(rawURL)
+	if u, err := url.Parse(canonical); err == nil && u.Host != "" {
+		u.User = nil
+		u.Fragment = ""
+		if u.RawQuery != "" {
+			q := u.Query()
+			for _, volatile := range []string{"t", "s", "p", "u", "token", "auth", "sig", "signature", "expires", "x-amz-signature"} {
+				q.Del(volatile)
+			}
+			keys := make([]string, 0, len(q))
+			for k := range q {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			parts := make([]string, 0, len(keys))
+			for _, k := range keys {
+				vals := append([]string(nil), q[k]...)
+				sort.Strings(vals)
+				for _, v := range vals {
+					parts = append(parts, k+"="+v)
+				}
+			}
+			u.RawQuery = strings.Join(parts, "&")
+		}
+		canonical = u.String()
+	}
+	sum := sha256.Sum256([]byte(pluginID + "\x00" + canonical))
+	return "remote-" + hex.EncodeToString(sum[:16]) + ".img"
+}
+
+// PrefetchRemoteCovers fetches and caches remote plugin cover URLs off the UI thread through the plugin's NetGuard.
+// Must be called on the UI main thread.
+func (h *audioHost) PrefetchRemoteCovers(pluginID string, rawURLs []string) {
+	if h == nil || h.closed || pluginID == "" || h.remoteCoverFetcher == nil || len(rawURLs) == 0 {
+		return
+	}
+	const maxPerBatch = 40
+	coversDir := h.currentPaths().CoversCacheDir
+	fetcher := h.remoteCoverFetcher
+	scheduled := 0
+	for _, raw := range rawURLs {
+		if scheduled >= maxPerBatch {
+			break
+		}
+		ref := strings.TrimSpace(raw)
+		if !isRemoteCoverURL(ref) || h.covers[ref] != nil || h.coverInFlight[ref] {
+			continue
+		}
+		h.coverInFlight[ref] = true
+		scheduled++
+		diskName := remoteCoverDiskFilename(pluginID, ref)
+		cachePath := filepath.Join(coversDir, diskName)
+		key := ref
+		pid := pluginID
+		go func() {
+			var rawBytes []byte
+			if cached, err := os.ReadFile(cachePath); err == nil && len(cached) > 0 {
+				rawBytes = cached
+			} else {
+				h.remoteCoverSem <- struct{}{}
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				fetched, ferr := fetcher(ctx, pid, key)
+				cancel()
+				<-h.remoteCoverSem
+				if ferr == nil && len(fetched) > 0 {
+					rawBytes = fetched
+				}
+			}
+			var bmp *mygoui.Bitmap
+			var ambient domain.AmbientPalette
+			var decErr error
+			if len(rawBytes) > 0 {
+				bmp, decErr = mygoui.DecodeBitmap(rawBytes)
+				if decErr == nil && bmp != nil {
+					if pal, palErr := theme.ExtractAmbientPaletteFromBytes(rawBytes); palErr == nil {
+						ambient = pal
+					}
+					if _, statErr := os.Stat(cachePath); statErr != nil && coversDir != "" {
+						tmpPath := cachePath + ".tmp"
+						if werr := os.WriteFile(tmpPath, rawBytes, 0o644); werr == nil {
+							_ = os.Rename(tmpPath, cachePath)
+						}
+					}
+				}
+			}
+			h.win.Update(func() {
+				delete(h.coverInFlight, key)
+				if h.closed || decErr != nil || bmp == nil {
+					return
+				}
+				h.storeCover(key, &cachedCover{bmp: bmp, rawBytes: rawBytes, ambient: ambient})
+				pb := h.ctrl.Snapshot().Playback
+				if pb.Current != nil && pb.Current.CoverRef == key {
+					h.ctrl.SetAmbientPalette(ambient)
+					h.syncNowPlaying(pb)
+				}
+			})
+		}()
+	}
 }
 
 func (h *audioHost) prefetchCoverRefs(refs []string) {

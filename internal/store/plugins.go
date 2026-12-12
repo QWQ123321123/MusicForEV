@@ -173,7 +173,7 @@ func (s *Store) UpsertCachedTracks(ctx context.Context, tracks []domain.Track) e
 				updated_at = excluded.updated_at`,
 			Args: []any{
 				string(tr.Key), tr.SourceID, tr.ItemID, tr.Title, tr.Artist, tr.Album, tr.AlbumArtist,
-				tr.DurationMS, tr.CoverRef, tr.ReplayGainDB, extra, now,
+				tr.DurationMS, sanitizePersistableCoverRef(tr.CoverRef), tr.ReplayGainDB, extra, now,
 			},
 		})
 	}

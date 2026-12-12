@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "internet-archive",
+  "name": "Internet Archive 开放音乐库",
+  "version": "1.0.0",
+  "minAppVersion": "0.1.8",
+  "author": "MusicForEV",
+  "description": "免账号、开箱即用的合法公开音乐库：接入 Internet Archive 独立厂牌（Netlabels）、古典钢琴、爵士、氛围电子与 Live Music Archive 公开现场录音，支持专辑封面、全库检索与无损/MP3 在线流式播放。",
+  "main": "index.js",
+  "capabilities": ["browse", "search", "stream"],
+  "permissions": {
+    "network": ["archive.org", "*.archive.org"],
+    "localNetwork": false,
+    "secrets": false
+  },
+  "settings": [
+    {
+      "key": "formatPreference",
+      "label": "优先音频格式",
+      "type": "select",
+      "default": "mp3",
+      "options": ["mp3", "flac", "ogg"],
+      "description": "当同一曲目在 Archive 中同时存在多种格式时优先选择（mp3 加载最快，flac 为无损）。"
+    }
+  ]
+}

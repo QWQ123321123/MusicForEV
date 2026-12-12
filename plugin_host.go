@@ -783,6 +783,9 @@ func (h *pluginHost) loadBrowse(sourceID, cursor, section string, appendPage boo
 				next.Page = page
 			}
 			h.ctrl.SetDiscover(next)
+			if err == nil {
+				h.prefetchPageCovers(sourceID, next.Page.Collections, next.Page.Tracks)
+			}
 		})
 	}()
 }
@@ -818,6 +821,9 @@ func (h *pluginHost) loadCollection(col domain.CatalogCollection) {
 				next.Collection = &page
 			}
 			h.ctrl.SetDiscover(next)
+			if err == nil && next.Collection != nil {
+				h.prefetchPageCovers(col.SourceID, []domain.CatalogCollection{next.Collection.Collection}, next.Collection.Tracks)
+			}
 		})
 	}()
 }
@@ -887,8 +893,43 @@ func (h *pluginHost) runSearch(rawQuery, sourceID string, kind domain.CatalogKin
 				Tracks:      tracks,
 				Collections: collections,
 			})
+			h.prefetchPageCovers(sourceID, collections, tracks)
 		})
 	}()
+}
+
+func (h *pluginHost) prefetchPageCovers(defaultSourceID string, cols []domain.CatalogCollection, tracks []domain.Track) {
+	if h == nil || h.audHost == nil {
+		return
+	}
+	byPlugin := map[string][]string{}
+	for _, c := range cols {
+		if c.CoverURL == "" {
+			continue
+		}
+		pid := c.SourceID
+		if pid == "" {
+			pid = defaultSourceID
+		}
+		if pid != "" && pid != source.LocalSourceID {
+			byPlugin[pid] = append(byPlugin[pid], c.CoverURL)
+		}
+	}
+	for _, tr := range tracks {
+		if tr.CoverRef == "" {
+			continue
+		}
+		pid := tr.SourceID
+		if pid == "" {
+			pid = defaultSourceID
+		}
+		if pid != "" && pid != source.LocalSourceID {
+			byPlugin[pid] = append(byPlugin[pid], tr.CoverRef)
+		}
+	}
+	for pid, urls := range byPlugin {
+		h.audHost.PrefetchRemoteCovers(pid, urls)
+	}
 }
 
 func openSafeExternalURL(raw string, onErr func(string)) {

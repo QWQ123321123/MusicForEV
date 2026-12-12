@@ -135,20 +135,41 @@ func (s *Shell) renderCollectionDetail(c *mygoui.Context, tok theme.Tokens, pal 
 		})
 		card := s.newSurfaceCard(c.Key("col-detail-head"), tok, pal, mp)
 		card.Children(func() {
-			mygoui.Text(c, strings.ToUpper(string(col.Kind))+" · "+col.SourceID).
-				FontSize(tok.Metrics.FontXS).
-				FontWeight(600).
-				TextColor(toColor(pal.accent))
-			mygoui.Text(c, col.Title).
-				FontSize(20).
-				FontWeight(600).
-				TextColor(toColor(pal.textPrimary))
-			if col.Subtitle != "" {
-				mygoui.Text(c, col.Subtitle).FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
-			}
-			if col.Description != "" {
-				mygoui.Text(c, col.Description).FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textMuted)).LineHeight(1.6)
-			}
+			colCover := s.coverImage(col.CoverURL)
+			mygoui.Row(c.Key("col-detail-head-row")).FillWidth().Gap(18).AlignItems(mygoui.Center).Children(func() {
+				art := mygoui.Box(c.Key("col-detail-cover")).
+					Width(112).
+					Height(112).
+					Shrink(0).
+					Radius(tok.Metrics.RadiusMD).
+					Clip().
+					Background(toColor(pal.artworkBg)).
+					Border(1, toColor(pal.border)).
+					Center()
+				art.Children(func() {
+					if colCover != nil {
+						mygoui.Image(c, colCover).Fill().Fit(mygoui.Cover)
+					} else {
+						mygoui.Icon(c, collectionPlaceholderIcon(col.Kind)).Width(34).Height(34).TextColor(toColor(pal.textMuted.WithAlpha(0.65)))
+					}
+				})
+				mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(6).Children(func() {
+					mygoui.Text(c, strings.ToUpper(string(col.Kind))+" · "+col.SourceID).
+						FontSize(tok.Metrics.FontXS).
+						FontWeight(600).
+						TextColor(toColor(pal.accent))
+					mygoui.Text(c, col.Title).
+						FontSize(22).
+						FontWeight(600).
+						TextColor(toColor(pal.textPrimary))
+					if col.Subtitle != "" {
+						mygoui.Text(c, col.Subtitle).FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
+					}
+					if col.Description != "" {
+						mygoui.Text(c, col.Description).FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textMuted)).LineHeight(1.6)
+					}
+				})
+			})
 		})
 		if len(tracks) > 0 {
 			s.renderCatalogTrackList(c, tok, pal, mp, snap, "col-tr", tracks, false)
@@ -251,14 +272,26 @@ func (s *Shell) renderSearchPage(c *mygoui.Context, tok theme.Tokens, pal uiPale
 	})
 }
 
+func collectionPlaceholderIcon(kind domain.CatalogKind) *mygoui.SVG {
+	switch kind {
+	case domain.CatalogArtist:
+		return iconUser
+	case domain.CatalogPlaylist:
+		return iconPlaylist
+	default:
+		return iconDisc
+	}
+}
+
 func (s *Shell) renderCollectionGrid(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, prefix string, cols []domain.CatalogCollection) {
-	mygoui.Row(c.Key(prefix + "-grid")).FillWidth().Wrap().Gap(12).Children(func() {
+	mygoui.Row(c.Key(prefix + "-grid")).FillWidth().Wrap().Gap(16).Children(func() {
 		for i, col := range cols {
 			item := col
+			coverImg := s.coverImage(item.CoverURL)
 			card := mygoui.Column(c.Key(fmt.Sprintf("%s-%d-%s", prefix, i, item.ID))).
-				Width(210).
-				Padding(14, 16, 14, 16).
-				Gap(5).
+				Width(182).
+				Padding(10, 10, 12, 10).
+				Gap(8).
 				Radius(tok.Metrics.RadiusMD).
 				ClipX().
 				AlignItems(mygoui.Stretch).
@@ -276,29 +309,44 @@ func (s *Shell) renderCollectionGrid(c *mygoui.Context, tok theme.Tokens, pal ui
 				card.Background(toColor(pal.controlHoverBg)).Border(1, toColor(pal.accentBorder))
 			}
 			card.Transition(mp.hoverColors)
-			applyButtonPose(card, mp, hovered, pressed, mygoui.Pose{Y: -1.5, Scale: 1.015}, mygoui.Pose{Scale: 0.97})
+			applyButtonPose(card, mp, hovered, pressed, mygoui.Pose{Y: -2, Scale: 1.015}, mygoui.Pose{Scale: 0.97})
 			card.OnClick(func() {
 				cp := item
 				s.dispatch(domain.Action{Kind: domain.ActionOpenCollection, Collection: &cp})
 			})
 			card.Children(func() {
-				mygoui.Text(c, strings.ToUpper(string(item.Kind))).
-					FontSize(11).
-					FontWeight(600).
-					TextColor(toColor(pal.accent))
-				mygoui.Text(c, item.Title).
-					FillWidth().
-					SingleLine().
-					FontSize(tok.Metrics.FontBody).
-					FontWeight(500).
-					TextColor(toColor(pal.textPrimary))
-				if item.Subtitle != "" {
-					mygoui.Text(c, item.Subtitle).
+				art := mygoui.Box(c.Key(fmt.Sprintf("%s-art-%d", prefix, i))).
+					Width(160).
+					Height(160).
+					Radius(tok.Metrics.RadiusSM).
+					Clip().
+					Background(toColor(pal.artworkBg)).
+					Border(1, toColor(pal.border)).
+					Center()
+				art.Children(func() {
+					if coverImg != nil {
+						mygoui.Image(c, coverImg).Fill().Fit(mygoui.Cover)
+					} else {
+						mygoui.Icon(c, collectionPlaceholderIcon(item.Kind)).Width(36).Height(36).TextColor(toColor(pal.textMuted.WithAlpha(0.55)))
+					}
+				})
+				mygoui.Column(c).FillWidth().ClipX().AlignItems(mygoui.Stretch).Gap(3).Padding(0, 2, 0, 2).Children(func() {
+					mygoui.Text(c, item.Title).
+						FillWidth().
+						SingleLine().
+						FontSize(tok.Metrics.FontSM).
+						FontWeight(600).
+						TextColor(toColor(pal.textPrimary))
+					sub := item.Subtitle
+					if sub == "" {
+						sub = strings.ToUpper(string(item.Kind))
+					}
+					mygoui.Text(c, sub).
 						FillWidth().
 						SingleLine().
 						FontSize(tok.Metrics.FontXS).
 						TextColor(toColor(pal.textMuted))
-				}
+				})
 			})
 		}
 	})
@@ -367,6 +415,22 @@ func (s *Shell) renderCatalogTrackList(c *mygoui.Context, tok theme.Tokens, pal 
 					s.dispatch(domain.Action{Kind: domain.ActionPlayTrackList, Tracks: tracks, Index: idx})
 				})
 				trigger.Children(func() {
+					trCover := s.coverImage(item.CoverRef)
+					art := mygoui.Box(c.Key(fmt.Sprintf("%s-art-%d", prefix, idx))).
+						Width(36).
+						Height(36).
+						Shrink(0).
+						Radius(6).
+						Clip().
+						Background(toColor(pal.artworkBg)).
+						Center()
+					art.Children(func() {
+						if trCover != nil {
+							mygoui.Image(c, trCover).Fill().Fit(mygoui.Cover)
+						} else {
+							mygoui.Icon(c, iconMusic).Width(15).Height(15).TextColor(toColor(pal.textMuted.WithAlpha(0.6)))
+						}
+					})
 					mygoui.Column(c).Grow(2).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(2).Children(func() {
 						tc := pal.textPrimary
 						fw := 450

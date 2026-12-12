@@ -22,7 +22,7 @@ import (
 //go:embed resources/icon.png
 var appIconPNG []byte
 
-//go:embed plugins-example/mock-catalog plugins-example/subsonic
+//go:embed plugins-example/mock-catalog plugins-example/subsonic plugins-example/internet-archive
 var embeddedExamplePlugins embed.FS
 
 func toMyGoThemeSource(mode domain.ThemeMode) mygo.ThemeSource {
@@ -219,6 +219,7 @@ func main() {
 		wpHost = newWallpaperHost(win, st, ctrl, paths)
 		audHost = newAudioHost(win, st, ctrl, paths, settings, cacheMgr)
 		plgHost = newPluginHost(win, st, ctrl, audHost, cacheMgr, paths, settings)
+		audHost.remoteCoverFetcher = plgHost.mgr.FetchCover
 		demoFS, demoErr := fs.Sub(embeddedExamplePlugins, "plugins-example")
 		if demoErr != nil {
 			log.Printf("load embedded demo catalog fs: %v", demoErr)

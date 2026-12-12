@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "subsonic",
   "name": "Subsonic / Navidrome",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "minAppVersion": "0.1.8",
   "author": "MusicForEV",
   "description": "通用 Subsonic / Navidrome 自建音乐服务器音源：按官方 Subsonic API 使用 token 认证，支持浏览、搜索、专辑/艺人/歌单、播放与歌词。安装后需在插件设置的授权区显式放行你的服务器 host。",

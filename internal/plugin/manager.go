@@ -2,8 +2,10 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -302,6 +304,45 @@ func (m *Manager) SetGainDB(pluginID string, db float64) {
 	m.mu.Lock()
 	m.pluginGains[pluginID] = db
 	m.mu.Unlock()
+}
+
+// FetchCover downloads a remote cover image through pluginID's NetGuard with bounded size and timeout.
+func (m *Manager) FetchCover(ctx context.Context, pluginID, rawURL string) ([]byte, error) {
+	const maxCoverBytes = 4 * 1024 * 1024
+	inst := m.Instance(pluginID)
+	if inst == nil || inst.guard == nil {
+		return nil, fmt.Errorf("插件 %q 未启用，无法拉取封面", pluginID)
+	}
+	if _, err := inst.guard.ValidateURL(rawURL); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSpace(rawURL), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "MusicForEV/1.0")
+	req.Header.Set("Accept", "image/*,*/*;q=0.8")
+	client := inst.guard.NewHTTPClient(10 * time.Second)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("封面请求返回 HTTP %d", resp.StatusCode)
+	}
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.HasPrefix(ct, "text/") || strings.Contains(ct, "html") || strings.Contains(ct, "json") {
+		return nil, fmt.Errorf("封面响应类型非图片：%s", ct)
+	}
+	data, err := readBoundedAll(resp.Body, maxCoverBytes)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, errors.New("封面响应为空")
+	}
+	return data, nil
 }
 
 // List returns detached snapshots of every discovered plugin sorted lexically by ID without ever exposing secret values.
