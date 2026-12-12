@@ -8,6 +8,7 @@ package updater
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -44,6 +45,7 @@ type Options struct {
 	Target          string
 	Mirrors         []string
 	GitHubBase      string
+	APIBase         string
 	Client          *http.Client
 	ManifestTimeout time.Duration
 }
@@ -54,8 +56,13 @@ type Source struct {
 	target  string
 	mirrors []string
 	base    string
+	apiBase string
 	client  *http.Client
-	timeout time.Duration
+	// rangeClient is an HTTP/1.1 client for ranged asset downloads. Go's
+	// default HTTP/2 multiplexes every range request onto one connection,
+	// and GitHub throttles that connection to a few tens of KiB/s.
+	rangeClient *http.Client
+	timeout     time.Duration
 	// preferM is set after a direct attempt failed, so later assets try
 	// mirrors first instead of waiting on the same broken route.
 	preferM atomic.Bool
@@ -93,13 +100,55 @@ func NewSource(opts Options) *Source {
 			clean = append(clean, m)
 		}
 	}
+	apiBase := strings.TrimRight(strings.TrimSpace(opts.APIBase), "/")
+	if apiBase == "" && base == "https://github.com" {
+		apiBase = "https://api.github.com"
+	}
 	return &Source{
-		repo:    repo,
-		target:  target,
-		mirrors: clean,
-		base:    base,
-		client:  client,
-		timeout: timeout,
+		repo:        repo,
+		target:      target,
+		mirrors:     clean,
+		base:        base,
+		apiBase:     apiBase,
+		client:      client,
+		rangeClient: h1Client(client),
+		timeout:     timeout,
+	}
+}
+
+// h1Client returns a client that gives every concurrent request its own
+// connection. HTTP/2 multiplexes range requests onto a single throttled
+// connection, which made parallel downloads slower than expected.
+func h1Client(base *http.Client) *http.Client {
+	tr := base.Transport
+	if tr == nil {
+		tr = http.DefaultTransport
+	}
+	plain, ok := tr.(*http.Transport)
+	if !ok {
+		return base
+	}
+	clone := plain.Clone()
+	clone.ForceAttemptHTTP2 = false
+	clone.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	clone.HTTP2 = nil
+	// Clone may inherit an "h2,http/1.1" ALPN list from a transport that
+	// already negotiated HTTP/2; offering h2 without the protocol handler
+	// makes the CDN close the connection.
+	if clone.TLSClientConfig != nil {
+		clone.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	} else {
+		clone.TLSClientConfig = &tls.Config{NextProtos: []string{"http/1.1"}}
+	}
+	clone.MaxIdleConnsPerHost = parallelWorkers
+	// The shared client bounds header latency for the tiny manifest; a
+	// range request on a throttled CDN can legitimately take longer.
+	clone.ResponseHeaderTimeout = 30 * time.Second
+	return &http.Client{
+		Transport:     clone,
+		CheckRedirect: base.CheckRedirect,
+		Jar:           base.Jar,
+		Timeout:       base.Timeout,
 	}
 }
 
@@ -117,10 +166,16 @@ func (s *Source) Manifest(ctx context.Context, _ bool) (io.ReadCloser, error) {
 
 // Open returns an update file named by the manifest. The URL must belong to
 // this repository's GitHub releases; mirrors only rewrite its host prefix.
+// Multi-megabyte assets are fetched with several concurrent Range requests
+// when the fastest route supports them, because GitHub throttles a single
+// connection hard on some networks; anything else streams sequentially.
 func (s *Source) Open(ctx context.Context, raw string) (io.ReadCloser, error) {
 	prefix := s.base + "/" + s.repo + "/"
 	if !strings.HasPrefix(raw, prefix) {
 		return nil, fmt.Errorf("updater: refusing an update file outside %s: %s", s.repo, raw)
+	}
+	if body, ok := s.openParallel(ctx, raw); ok {
+		return body, nil
 	}
 	return s.fetch(ctx, raw, 0, false)
 }
@@ -183,7 +238,7 @@ func (s *Source) get(ctx context.Context, raw string, timeout time.Duration) (io
 	resp, err := s.client.Do(req)
 	if err != nil {
 		cancel()
-		return nil, err
+		return nil, redactError(err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
@@ -240,6 +295,16 @@ func redactURL(raw string) string {
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String()
+}
+
+// redactError removes signed query parameters (asset tokens) from HTTP
+// errors before they reach logs or the update card.
+func redactError(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return &url.Error{Op: urlErr.Op, URL: redactURL(urlErr.URL), Err: urlErr.Err}
+	}
+	return err
 }
 
 func defaultClient() *http.Client {

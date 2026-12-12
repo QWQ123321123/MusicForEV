@@ -12,9 +12,10 @@ import (
 
 func testSource(t *testing.T, primary, mirror *httptest.Server) *Source {
 	t.Helper()
-	var mirrors []string
+	// A non-nil empty list keeps tests off the real default mirrors.
+	mirrors := []string{}
 	if mirror != nil {
-		mirrors = []string{mirror.URL}
+		mirrors = append(mirrors, mirror.URL)
 	}
 	return NewSource(Options{
 		Repo:       "owner/app",
