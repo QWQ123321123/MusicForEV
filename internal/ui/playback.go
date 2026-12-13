@@ -429,20 +429,20 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 												FontSize(tok.Metrics.FontBody).
 												FontWeight(weight).
 												TextColor(toColor(titleColor))
-											mygoui.Text(rc, artist).
-												FillWidth().
-												SingleLine().
-												FontSize(tok.Metrics.FontXS).
-												TextColor(toColor(pal.textMuted))
+											s.renderTrackArtistLine(rc, tok, pal, tr, artist, "lib", idx)
 										})
 
-										mygoui.Box(rc).Grow(2).Shrink(1).MinWidth(0).ClipX().Children(func() {
-											mygoui.Text(rc, album).
-												FillWidth().
-												SingleLine().
-												FontSize(tok.Metrics.FontSM).
-												TextColor(toColor(pal.textSecondary))
-										})
+										if strings.TrimSpace(tr.Album) != "" {
+											s.renderTrackAlbumCell(rc, tok, pal, tr, "lib", idx, 2)
+										} else {
+											mygoui.Box(rc).Grow(2).Shrink(1).MinWidth(0).ClipX().Children(func() {
+												mygoui.Text(rc, album).
+													FillWidth().
+													SingleLine().
+													FontSize(tok.Metrics.FontSM).
+													TextColor(toColor(pal.textSecondary))
+											})
+										}
 									})
 
 									mygoui.Text(rc, formatDurationMS(tr.DurationMS)).
@@ -1279,11 +1279,7 @@ func (s *Shell) renderQueueDrawer(c *mygoui.Context, tok theme.Tokens, pal uiPal
 									FontSize(tok.Metrics.FontSM).
 									FontWeight(weight).
 									TextColor(toColor(titleColor))
-								mygoui.Text(rc, artist).
-									FillWidth().
-									SingleLine().
-									FontSize(tok.Metrics.FontXS).
-									TextColor(toColor(pal.textMuted))
+								s.renderTrackMetaLine(rc, tok, pal, tr, artist, "queue", idx)
 							})
 
 							rmKey := fmt.Sprintf("queue-rm-%s-%d", tr.Key, idx)

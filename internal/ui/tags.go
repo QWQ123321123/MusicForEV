@@ -316,11 +316,15 @@ func (s *Shell) renderCollectionTrackRows(c *mygoui.Context, tok theme.Tokens, p
 					s.renderCoverThumb(c, fmt.Sprintf("%s-cover-%d", prefix, idx), tok, pal, tr.CoverRef, 34)
 					mygoui.Column(c).Grow(2).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(2).Children(func() {
 						mygoui.Text(c, title).FillWidth().SingleLine().FontSize(tok.Metrics.FontBody).FontWeight(450).TextColor(toColor(pal.textPrimary))
-						mygoui.Text(c, artist).FillWidth().SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+						s.renderTrackArtistLine(c, tok, pal, tr, artist, prefix, idx)
 					})
-					mygoui.Box(c).Grow(1).Shrink(1).MinWidth(0).ClipX().Children(func() {
-						mygoui.Text(c, fallbackText(tr.Album, "—")).FillWidth().SingleLine().FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
-					})
+					if strings.TrimSpace(tr.Album) != "" {
+						s.renderTrackAlbumCell(c, tok, pal, tr, prefix, idx, 1)
+					} else {
+						mygoui.Box(c).Grow(1).Shrink(1).MinWidth(0).ClipX().Children(func() {
+							mygoui.Text(c, "—").FillWidth().SingleLine().FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
+						})
+					}
 				})
 				mygoui.Text(c, formatDurationMS(tr.DurationMS)).Shrink(0).Width(46).TextAlign(mygoui.End).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
 				heart := "♡"

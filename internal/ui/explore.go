@@ -547,7 +547,7 @@ func (s *Shell) renderCatalogTrackList(c *mygoui.Context, tok theme.Tokens, pal 
 						mygoui.Text(c, title).FillWidth().SingleLine().FontSize(tok.Metrics.FontBody).FontWeight(fw).TextColor(toColor(tc))
 						s.renderTrackArtistLine(c, tok, pal, item, artist, prefix, idx)
 					})
-					s.renderTrackAlbumCell(c, tok, pal, item, prefix, idx)
+					s.renderTrackAlbumCell(c, tok, pal, item, prefix, idx, 1)
 					if showSource {
 						srcLabel := item.SourceID
 						if srcLabel == "local" {
@@ -624,86 +624,123 @@ func (s *Shell) renderCatalogMetaLink(c *mygoui.Context, tok theme.Tokens, pal u
 // online artist with a source id becomes a link to its artist collection;
 // local rows link to the exact library filter.
 func (s *Shell) renderTrackArtistLine(c *mygoui.Context, tok theme.Tokens, pal uiPalette, item domain.Track, fallback, prefix string, idx int) {
+	mygoui.Row(c.Key(fmt.Sprintf("%s-meta-artists-%d", prefix, idx))).FillWidth().MinWidth(0).AlignItems(mygoui.Center).Children(func() {
+		s.renderTrackArtistInline(c, tok, pal, item, fallback, fmt.Sprintf("%s-meta-artist-%d", prefix, idx))
+	})
+}
+
+// renderTrackArtistInline writes the artist label(s) into the current row and
+// links them to the source artist collection (online) or the exact library
+// filter (local). keyBase is the key of the first artist; further artists
+// append their index.
+func (s *Shell) renderTrackArtistInline(c *mygoui.Context, tok theme.Tokens, pal uiPalette, item domain.Track, fallback, keyBase string) {
 	if item.SourceID == "local" {
 		if name := strings.TrimSpace(item.Artist); name != "" {
-			s.renderCatalogMetaLink(c, tok, pal, fmt.Sprintf("%s-meta-artist-%d", prefix, idx), name, "筛选艺人 "+name, tok.Metrics.FontXS, pal.textMuted, func() {
+			s.renderCatalogMetaLink(c, tok, pal, keyBase, name, "筛选艺人 "+name, tok.Metrics.FontXS, pal.textMuted, func() {
 				s.dispatch(domain.Action{Kind: domain.ActionFocusLibrary, CatalogKind: domain.CatalogArtist, StringValue: name})
 			})
 			return
 		}
-		mygoui.Text(c, fallback).FillWidth().SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+		if fallback != "" {
+			mygoui.Text(c, fallback).SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+		}
 		return
 	}
 	refs := item.ArtistRefs()
 	if len(refs) == 0 {
-		mygoui.Text(c, fallback).FillWidth().SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+		if fallback != "" {
+			mygoui.Text(c, fallback).SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+		}
 		return
 	}
-	mygoui.Row(c.Key(fmt.Sprintf("%s-meta-artists-%d", prefix, idx))).FillWidth().MinWidth(0).AlignItems(mygoui.Center).Children(func() {
-		for ri, ref := range refs {
-			name := strings.TrimSpace(ref.Name)
-			if name == "" {
-				name = fallback
-			}
-			if name == "" {
-				continue
-			}
-			if ri > 0 {
-				mygoui.Text(c, "、").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
-			}
-			refID := strings.TrimSpace(ref.ID)
-			if refID == "" {
-				mygoui.Text(c, name).SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
-				continue
-			}
-			artistName := name
-			s.renderCatalogMetaLink(c, tok, pal, fmt.Sprintf("%s-meta-artist-%d-%d", prefix, idx, ri), artistName, "打开艺人 "+artistName, tok.Metrics.FontXS, pal.textMuted, func() {
-				cp := domain.CatalogCollection{
-					SourceID: item.SourceID,
-					ID:       refID,
-					Kind:     domain.CatalogArtist,
-					Title:    artistName,
-					CoverURL: item.CoverRef,
-				}
-				s.dispatch(domain.Action{Kind: domain.ActionOpenCollection, Collection: &cp})
-			})
+	for ri, ref := range refs {
+		name := strings.TrimSpace(ref.Name)
+		if name == "" {
+			name = fallback
 		}
-	})
+		if name == "" {
+			continue
+		}
+		if ri > 0 {
+			mygoui.Text(c, "、").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+		}
+		refID := strings.TrimSpace(ref.ID)
+		if refID == "" {
+			mygoui.Text(c, name).SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+			continue
+		}
+		artistName := name
+		s.renderCatalogMetaLink(c, tok, pal, fmt.Sprintf("%s-%d", keyBase, ri), artistName, "打开艺人 "+artistName, tok.Metrics.FontXS, pal.textMuted, func() {
+			cp := domain.CatalogCollection{
+				SourceID: item.SourceID,
+				ID:       refID,
+				Kind:     domain.CatalogArtist,
+				Title:    artistName,
+				CoverURL: item.CoverRef,
+			}
+			s.dispatch(domain.Action{Kind: domain.ActionOpenCollection, Collection: &cp})
+		})
+	}
 }
 
-// renderTrackAlbumCell shows the album column of a catalog track row, linked
-// to the source album collection (or the exact local library filter).
-func (s *Shell) renderTrackAlbumCell(c *mygoui.Context, tok theme.Tokens, pal uiPalette, item domain.Track, prefix string, idx int) {
+// renderTrackAlbumInline renders the album label, linked to the source album
+// collection (or the exact local library filter). Sources without an album id
+// keep a plain label.
+func (s *Shell) renderTrackAlbumInline(c *mygoui.Context, tok theme.Tokens, pal uiPalette, item domain.Track, key string, fontSize float32, color theme.Color) {
 	album := strings.TrimSpace(item.Album)
 	if album == "" {
 		return
 	}
-	mygoui.Box(c).Grow(1).Shrink(1).MinWidth(0).ClipX().Children(func() {
-		if item.SourceID == "local" {
-			s.renderCatalogMetaLink(c, tok, pal, fmt.Sprintf("%s-meta-album-%d", prefix, idx), album, "筛选专辑 "+album, tok.Metrics.FontSM, pal.textSecondary, func() {
-				s.dispatch(domain.Action{Kind: domain.ActionFocusLibrary, CatalogKind: domain.CatalogAlbum, StringValue: album})
-			})
-			return
+	if item.SourceID == "local" {
+		s.renderCatalogMetaLink(c, tok, pal, key, album, "筛选专辑 "+album, fontSize, color, func() {
+			s.dispatch(domain.Action{Kind: domain.ActionFocusLibrary, CatalogKind: domain.CatalogAlbum, StringValue: album})
+		})
+		return
+	}
+	if id := item.AlbumID(); id != "" {
+		subtitle := item.AlbumArtistName()
+		if subtitle == "" {
+			subtitle = item.Artist
 		}
-		if id := item.AlbumID(); id != "" {
-			subtitle := item.AlbumArtistName()
-			if subtitle == "" {
-				subtitle = item.Artist
+		s.renderCatalogMetaLink(c, tok, pal, key, album, "打开专辑 "+album, fontSize, color, func() {
+			cp := domain.CatalogCollection{
+				SourceID: item.SourceID,
+				ID:       id,
+				Kind:     domain.CatalogAlbum,
+				Title:    album,
+				Subtitle: subtitle,
+				CoverURL: item.CoverRef,
 			}
-			s.renderCatalogMetaLink(c, tok, pal, fmt.Sprintf("%s-meta-album-%d", prefix, idx), album, "打开专辑 "+album, tok.Metrics.FontSM, pal.textSecondary, func() {
-				cp := domain.CatalogCollection{
-					SourceID: item.SourceID,
-					ID:       id,
-					Kind:     domain.CatalogAlbum,
-					Title:    album,
-					Subtitle: subtitle,
-					CoverURL: item.CoverRef,
-				}
-				s.dispatch(domain.Action{Kind: domain.ActionOpenCollection, Collection: &cp})
-			})
+			s.dispatch(domain.Action{Kind: domain.ActionOpenCollection, Collection: &cp})
+		})
+		return
+	}
+	mygoui.Text(c, album).SingleLine().FontSize(fontSize).TextColor(toColor(color))
+}
+
+// renderTrackAlbumCell shows the album column of a track row, linked to the
+// source album collection (or the exact local library filter). grow sets the
+// column's share of the row width, matching the surrounding header.
+func (s *Shell) renderTrackAlbumCell(c *mygoui.Context, tok theme.Tokens, pal uiPalette, item domain.Track, prefix string, idx int, grow float32) {
+	if strings.TrimSpace(item.Album) == "" {
+		return
+	}
+	mygoui.Box(c).Grow(grow).Shrink(1).MinWidth(0).ClipX().Children(func() {
+		s.renderTrackAlbumInline(c, tok, pal, item, fmt.Sprintf("%s-meta-album-%d", prefix, idx), tok.Metrics.FontSM, pal.textSecondary)
+	})
+}
+
+// renderTrackMetaLine shows a compact "artist · album" subtitle for narrow
+// rows that have no dedicated album column, such as playback queues. The
+// caller is expected to clip the enclosing column.
+func (s *Shell) renderTrackMetaLine(c *mygoui.Context, tok theme.Tokens, pal uiPalette, item domain.Track, fallback, prefix string, idx int) {
+	mygoui.Row(c.Key(fmt.Sprintf("%s-meta-%d", prefix, idx))).FillWidth().MinWidth(0).AlignItems(mygoui.Center).Children(func() {
+		s.renderTrackArtistInline(c, tok, pal, item, fallback, fmt.Sprintf("%s-meta-artist-%d", prefix, idx))
+		if strings.TrimSpace(item.Album) == "" {
 			return
 		}
-		mygoui.Text(c, album).FillWidth().SingleLine().FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
+		mygoui.Text(c, " · ").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted)).NoWrap()
+		s.renderTrackAlbumInline(c, tok, pal, item, fmt.Sprintf("%s-meta-album-%d", prefix, idx), tok.Metrics.FontXS, pal.textMuted)
 	})
 }
 

@@ -261,11 +261,15 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 							}
 							mygoui.Column(c).Grow(2).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(2).Children(func() {
 								mygoui.Text(c, title).FillWidth().SingleLine().FontSize(tok.Metrics.FontBody).FontWeight(450).TextColor(toColor(titleCol))
-								mygoui.Text(c, artist).FillWidth().SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+								s.renderTrackArtistLine(c, tok, pal, disp, artist, "pl", idx)
 							})
-							mygoui.Box(c).Grow(1).Shrink(1).MinWidth(0).ClipX().Children(func() {
-								mygoui.Text(c, fallbackText(disp.Album, "—")).FillWidth().SingleLine().FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
-							})
+							if strings.TrimSpace(disp.Album) != "" {
+								s.renderTrackAlbumCell(c, tok, pal, disp, "pl", idx, 1)
+							} else {
+								mygoui.Box(c).Grow(1).Shrink(1).MinWidth(0).ClipX().Children(func() {
+									mygoui.Text(c, "—").FillWidth().SingleLine().FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
+								})
+							}
 							if !ent.Available {
 								mygoui.Box(c.Key(fmt.Sprintf("pl-missing-%d", ent.Item.ID))).
 									Shrink(0).

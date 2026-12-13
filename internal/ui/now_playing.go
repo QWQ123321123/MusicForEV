@@ -1364,7 +1364,7 @@ func (s *Shell) renderNowPlayingQueuePanel(c *mygoui.Context, tok theme.Tokens, 
 									fw = 600
 								}
 								mygoui.Text(c, title).FillWidth().SingleLine().FontSize(tok.Metrics.FontSM).FontWeight(fw).TextColor(toColor(tc))
-								mygoui.Text(c, artist).FillWidth().SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+								s.renderTrackMetaLine(c, tok, pal, item, artist, "np-q", idx)
 							})
 						})
 						mygoui.Text(c, formatCompactDurationMS(item.DurationMS)).Shrink(0).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted)).NoWrap()
