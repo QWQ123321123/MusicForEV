@@ -361,7 +361,7 @@ func (m *Manager) FetchCover(ctx context.Context, pluginID, rawURL string) ([]by
 			}
 		}
 	}
-	client := mg.NewHTTPClient(10 * time.Second)
+	client := inst.CoverHTTPClient()
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

@@ -138,17 +138,24 @@ type Instance struct {
 	fetchClient    *http.Client
 	streamClient   *http.Client
 	loopbackClient *http.Client
-	kv             KVStore
-	kvQuota        int
-	secrets        *ScopedSecrets
-	cacheMgr       *cache.Manager
-	aacSupported   bool
-	hookTimeout    time.Duration
-	logger         func(level, pluginID, message string)
-	onNotice       func(string)
-	onAuthPrompt   func(pluginID string, session domain.PluginAuthSession)
-	onOpenURL      func(rawURL string)
-	onWebSignIn    func(ctx context.Context, req domain.PluginWebSignInRequest) (domain.PluginWebSignInResult, error)
+
+	// coverClient is shared by every artwork request of this plugin. A fresh
+	// client per cover would resolve DNS and handshake TLS again for each of the
+	// dozens of images a search page loads, which is why rows used to fill in
+	// slowly or not at all on a busy network.
+	coverClientMu sync.Mutex
+	coverClient   *http.Client
+	kv            KVStore
+	kvQuota       int
+	secrets       *ScopedSecrets
+	cacheMgr      *cache.Manager
+	aacSupported  bool
+	hookTimeout   time.Duration
+	logger        func(level, pluginID, message string)
+	onNotice      func(string)
+	onAuthPrompt  func(pluginID string, session domain.PluginAuthSession)
+	onOpenURL     func(rawURL string)
+	onWebSignIn   func(ctx context.Context, req domain.PluginWebSignInRequest) (domain.PluginWebSignInResult, error)
 
 	settingsMu sync.RWMutex
 	settings   map[string]string
@@ -328,7 +335,30 @@ func (i *Instance) settingsSnapshot() map[string]string {
 	return maps.Clone(i.settings)
 }
 
-// Close interrupts any running hook, stops timers and child processes, and tears down the worker goroutine.
+// CoverHTTPClient is the shared client for artwork downloads. One client per
+// plugin keeps CDN connections (DNS, TCP, TLS) alive across a whole page of
+// covers instead of paying the handshake for every image.
+func (i *Instance) CoverHTTPClient() *http.Client {
+	i.coverClientMu.Lock()
+	defer i.coverClientMu.Unlock()
+	if i.coverClient != nil {
+		return i.coverClient
+	}
+	g := i.mediaGuard
+	if g == nil {
+		g = i.guard
+	}
+	client := g.NewHTTPClient(10 * time.Second)
+	if tr, ok := client.Transport.(*http.Transport); ok {
+		// A search page asks for many images from one CDN host at once.
+		tr.MaxIdleConnsPerHost = 8
+	}
+	i.coverClient = client
+	return client
+}
+
+// Close interrupts any running hook, stops timers and child processes, tears
+// down the worker goroutine, and releases pooled network connections.
 func (i *Instance) Close() {
 	i.closeOnce.Do(func() {
 		close(i.stopCh)
@@ -341,6 +371,12 @@ func (i *Instance) Close() {
 		<-i.doneCh
 		i.fetchClient.CloseIdleConnections()
 		i.streamClient.CloseIdleConnections()
+		i.coverClientMu.Lock()
+		coverClient := i.coverClient
+		i.coverClientMu.Unlock()
+		if coverClient != nil {
+			coverClient.CloseIdleConnections()
+		}
 		if i.loopbackClient != nil {
 			i.loopbackClient.CloseIdleConnections()
 		}

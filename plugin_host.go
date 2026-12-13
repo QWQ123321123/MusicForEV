@@ -1280,6 +1280,15 @@ func (h *pluginHost) prefetchPageCovers(defaultSourceID string, cols []domain.Ca
 	for pid, urls := range byPlugin {
 		h.audHost.PrefetchRemoteCovers(pid, urls)
 	}
+	if h.ctrl != nil {
+		snap := h.ctrl.Snapshot()
+		// Results can land while the user is still on the search or Discover page,
+		// after the section was warmed with the previous query. Keep the new rows
+		// pinned so prefetch churn cannot evict artwork that is on screen.
+		if snap.Discover.Collection == nil && (snap.Section == domain.NavSearch || snap.Section == domain.NavDiscover) {
+			h.audHost.pinBrowseCovers(cols, tracks)
+		}
+	}
 }
 
 func openSafeExternalURL(raw string, onErr func(string)) {

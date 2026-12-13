@@ -181,7 +181,7 @@ func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths
 		coverResolveInFlight: map[domain.TrackKey]bool{},
 		coverResolveMisses:   map[domain.TrackKey]bool{},
 		coverResolveSem:      make(chan struct{}, 2),
-		remoteCoverSem:       make(chan struct{}, 4),
+		remoteCoverSem:       make(chan struct{}, 6),
 	}
 
 	h.engine = player.New(player.Options{
@@ -1058,6 +1058,23 @@ func (h *audioHost) pinCollectionPage(collection domain.CatalogCollection, track
 	h.setPinnedCovers(refs)
 }
 
+// pinBrowseCovers reserves the artwork of the search results or Discover page
+// that just landed. Results often arrive after the section was pinned (or while
+// another query is being shown) and each row is an uncached cover, so without
+// this the shared cache may evict artwork that is still on screen.
+func (h *audioHost) pinBrowseCovers(collections []domain.CatalogCollection, tracks []domain.Track) {
+	if h == nil || h.closed {
+		return
+	}
+	refs := h.trackCoverRefs(tracks, maxPinnedCovers)
+	for _, c := range collections {
+		if ref := strings.TrimSpace(c.CoverURL); ref != "" {
+			refs = append(refs, ref)
+		}
+	}
+	h.setPinnedCovers(refs)
+}
+
 // trackCoverRefs collects unique cover refs for pinning without scheduling loads.
 func (h *audioHost) trackCoverRefs(tracks []domain.Track, limit int) []string {
 	refs := make([]string, 0, min(len(tracks), limit))
@@ -1226,7 +1243,10 @@ func (h *audioHost) PrefetchRemoteCovers(pluginID string, rawURLs []string) {
 	if h == nil || h.closed || pluginID == "" || h.remoteCoverFetcher == nil || len(rawURLs) == 0 {
 		return
 	}
-	const maxPerBatch = 40
+	// One search or Discover page can hold a whole source page of results (up to
+	// fifty tracks plus collections). The per-call cap only bounds one burst;
+	// remoteCoverSem bounds the simultaneous work.
+	const maxPerBatch = 100
 	coversDir := h.currentPaths().CoversCacheDir
 	fetcher := h.remoteCoverFetcher
 	scheduled := 0
@@ -1245,39 +1265,61 @@ func (h *audioHost) PrefetchRemoteCovers(pluginID string, rawURLs []string) {
 		key := ref
 		pid := pluginID
 		go func() {
-			var rawBytes []byte
-			if cached, err := os.ReadFile(cachePath); err == nil && len(cached) > 0 {
-				rawBytes = cached
-			} else {
+			// load returns the artwork bytes and whether they came from the disk
+			// cache, so a corrupt cached file can be dropped and fetched again.
+			load := func() ([]byte, bool) {
+				if cached, err := os.ReadFile(cachePath); err == nil && len(cached) > 0 {
+					return cached, true
+				}
 				h.remoteCoverSem <- struct{}{}
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				fetched, ferr := fetcher(ctx, pid, key)
 				cancel()
 				<-h.remoteCoverSem
-				if ferr == nil && len(fetched) > 0 {
-					rawBytes = fetched
+				if ferr != nil || len(fetched) == 0 {
+					return nil, false
 				}
+				return fetched, false
 			}
+			rawBytes, fromDisk := load()
 			var bmp *mygoui.Bitmap
 			var ambient domain.AmbientPalette
-			var decErr error
-			if len(rawBytes) > 0 {
-				bmp, decErr = mygoui.DecodeBitmapScaled(rawBytes, coverDecodeMaxSide)
-				if decErr == nil && bmp != nil {
-					if pal, palErr := theme.ExtractAmbientPaletteFromBytes(rawBytes); palErr == nil {
-						ambient = pal
-					}
-					if _, statErr := os.Stat(cachePath); statErr != nil && coversDir != "" {
-						tmpPath := cachePath + ".tmp"
-						if werr := os.WriteFile(tmpPath, rawBytes, 0o644); werr == nil {
-							_ = os.Rename(tmpPath, cachePath)
-						}
+			decode := func() bool {
+				if len(rawBytes) == 0 {
+					return false
+				}
+				b, err := mygoui.DecodeBitmapScaled(rawBytes, coverDecodeMaxSide)
+				if err != nil || b == nil {
+					return false
+				}
+				bmp = b
+				if pal, palErr := theme.ExtractAmbientPaletteFromBytes(rawBytes); palErr == nil {
+					ambient = pal
+				}
+				return true
+			}
+			if !decode() {
+				// A blank row used to stay blank for the rest of the session after
+				// one transient CDN failure or a damaged cache file, so retry once
+				// and repair the disk entry before giving up.
+				if fromDisk {
+					_ = os.Remove(cachePath)
+				}
+				time.Sleep(350 * time.Millisecond)
+				rawBytes, fromDisk = load()
+				decode()
+			}
+			if bmp != nil {
+				if _, statErr := os.Stat(cachePath); statErr != nil && coversDir != "" {
+					tmpPath := cachePath + ".tmp"
+					if werr := os.WriteFile(tmpPath, rawBytes, 0o644); werr == nil {
+						_ = os.Rename(tmpPath, cachePath)
 					}
 				}
 			}
 			h.win.Update(func() {
 				delete(h.coverInFlight, key)
-				if h.closed || decErr != nil || bmp == nil {
+				if h.closed || bmp == nil {
 					return
 				}
 				h.storeCover(key, &cachedCover{bmp: bmp, rawBytes: rawBytes, ambient: ambient})

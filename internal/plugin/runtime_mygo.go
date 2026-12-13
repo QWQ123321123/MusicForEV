@@ -919,7 +919,31 @@ func myGoImageURL(raw string) string {
 	if u == "" {
 		return ""
 	}
-	return myGoSizePlaceholderRe.ReplaceAllString(u, strconv.Itoa(myGoCoverSize))
+	u = myGoSizePlaceholderRe.ReplaceAllString(u, strconv.Itoa(myGoCoverSize))
+	return withMyGoCoverThumbnail(u)
+}
+
+// withMyGoCoverThumbnail asks NetEase's public image CDN for a list-sized
+// thumbnail. Its payloads carry original artwork — often several megabytes, and
+// occasionally larger than the cover download limit — which made search rows
+// slow or blank. The CDN resizes on request; other hosts are left untouched.
+func withMyGoCoverThumbnail(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return raw
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if !strings.HasSuffix(host, ".music.126.net") {
+		return raw
+	}
+	q := parsed.Query()
+	if q.Has("param") {
+		return raw
+	}
+	size := strconv.Itoa(myGoCoverSize)
+	q.Set("param", size+"y"+size)
+	parsed.RawQuery = q.Encode()
+	return parsed.String()
 }
 
 func myGoTrackDTO(track myGoTrack) rawTrackDTO {

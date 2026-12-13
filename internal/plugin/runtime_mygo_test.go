@@ -47,6 +47,10 @@ func TestMyGoImageURLFillsSizeTemplate(t *testing.T) {
 		{"https://imge.kugou.com/soft/collection/{size}/20260930/a.jpg", "https://imge.kugou.com/soft/collection/400/20260930/a.jpg"},
 		{"https://cdn.example.com/covers/%7Bsize%7D/a.jpg", "https://cdn.example.com/covers/400/a.jpg"},
 		{"https://cdn.example.com/covers/static.jpg", "https://cdn.example.com/covers/static.jpg"},
+		{"https://p1.music.126.net/abc/cover.jpg", "https://p1.music.126.net/abc/cover.jpg?param=400y400"},
+		{"https://p1.music.126.net/abc/cover.jpg?foo=bar", "https://p1.music.126.net/abc/cover.jpg?foo=bar&param=400y400"},
+		{"https://p1.music.126.net/abc/cover.jpg?param=100y100", "https://p1.music.126.net/abc/cover.jpg?param=100y100"},
+		{"https://notmusic.126.net/abc/cover.jpg", "https://notmusic.126.net/abc/cover.jpg"},
 		{"  ", ""},
 	}
 	for _, tc := range cases {
