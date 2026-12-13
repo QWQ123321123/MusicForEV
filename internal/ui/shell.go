@@ -125,8 +125,8 @@ var sectionMeta = map[domain.NavSection]pageMeta{
 	domain.NavSettings: {
 		displayHeader: "Preferences",
 		eyebrow:       "PREFERENCES",
-		title:         "外观与设置",
-		summary:       "调整纸感明暗基调、窗口关闭行为并查看本地存储位置。",
+		title:         "设置",
+		summary:       "管理播放、外观与音乐资料。",
 	},
 }
 
@@ -166,8 +166,17 @@ type Shell struct {
 	barProgressHandle         mygoui.Handle
 	npProgressHandle          mygoui.Handle
 	libraryList               mygoui.ListState
+	collectionArt             collectionArtwork
+	libraryRestored           bool
 	librarySelected           int
 	queueList                 mygoui.ListState
+	queueTool                 string
+	queuePlaylistName         string
+	sleepInput                string
+	sleepFade                 bool
+	dismissedFailureID        uint64
+	toastID                   uint64
+	toastUntil                time.Time
 	hasSection                bool
 	lastSection               domain.NavSection
 	navDir                    float32
@@ -204,7 +213,16 @@ type Shell struct {
 	playlistRenameID          int64
 	playlistRenameText        string
 	tagNewName                string
+	editHome                  bool
+	catalogCache              catalogView
+	soundSliders              [7]float64
+	lastSound                 domain.SoundSettings
+	libraryOrganize           bool
+	libraryPlaylistName       string
 	libraryBatchOpen          bool
+	libraryCompact            bool
+	settingsTab               string
+	dismissedUpdateVersion    string
 	inspectedDraftKey         domain.TrackKey
 	inspectedNoteDraft        string
 	relinkQueryKey            domain.TrackKey
@@ -315,6 +333,7 @@ func (s *Shell) themeResolver() ThemeResolver {
 // View builds one pure immediate-mode frame of the MusicForEV window.
 func (s *Shell) View(c *mygoui.Context) {
 	snap := s.snapshot()
+	s.collectionArt.begin()
 	// Track-row hover is only meaningful for the frame being built; settleTrackHover
 	// at the end cancels the pending prepare once nothing is hovered any more.
 	s.hoverSeen = false
@@ -402,13 +421,18 @@ func (s *Shell) View(c *mygoui.Context) {
 			}
 			s.renderFluidBackdrop(c, "main-fluid-bg", tok, mp, snap, 0, fluidAlpha)
 		}
-		s.renderWallpaperBackdrop(c, tok, mp, snap.Settings.Wallpaper, activeWPID, wpMedia)
+		usePlaybackWallpaper := snap.NowPlayingOpen && hasWallpaper && snap.Settings.Wallpaper.ApplyToNowPlaying
+		s.renderWallpaperBackdrop(c, tok, mp, snap.Settings.Wallpaper, activeWPID, wpMedia, usePlaybackWallpaper)
 
 		// Full-height sidebar on the left; right stage owns both main content and the centered bottom player bar.
 		// Full-window overlays (Now Playing, relink, command palette) must not leave
 		// background controls reachable by pointer or Tab while they cover the app.
 		modalOpen := snap.NowPlayingOpen || snap.CommandPaletteOpen || snap.Relink != nil
-		mygoui.Row(c.Key("workspace-body")).Fill().ZIndex(1).IgnoreInput(modalOpen).AlignItems(mygoui.Stretch).Children(func() {
+		// Hide rather than unmount the workspace so a translucent playback page
+		// shows only its backdrop and the library keeps its scroll position.
+		mygoui.Row(c.Key("workspace-body")).Fill().ZIndex(1).
+			Hidden(snap.NowPlayingOpen).IgnoreInput(modalOpen).
+			AlignItems(mygoui.Stretch).Children(func() {
 			s.renderSidebar(c, tok, pal, mp, snap)
 			if !pal.hasWallpaper {
 				mygoui.Box(c.Key("sidebar-divider")).
@@ -425,10 +449,12 @@ func (s *Shell) View(c *mygoui.Context) {
 
 		if snap.QueueOpen {
 			s.renderQueueDrawer(c, tok, pal, mp, snap)
+		} else {
+			s.queueTool = ""
 		}
 
 		if snap.NowPlayingOpen {
-			s.renderNowPlayingOverlay(c, tok, pal, mp, snap)
+			s.renderNowPlayingOverlay(c, tok, pal, mp, snap, usePlaybackWallpaper)
 			s.npWasOpen = true
 		} else {
 			if s.npWasOpen {
@@ -468,10 +494,14 @@ func (s *Shell) View(c *mygoui.Context) {
 			s.cmdScrollPending = false
 		}
 
+		s.renderPlaybackFeedback(c, tok, pal, mp, snap)
 		if dragOver {
 			s.renderFileDropOverlay(c, tok, pal)
 		}
 	})
+	if !snap.NowPlayingOpen {
+		s.syncCollectionArtwork(snap)
+	}
 	s.settleTrackHover()
 }
 
@@ -598,7 +628,7 @@ func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, pal uiPalette
 					for _, pl := range snap.Playlists.Items {
 						item := pl
 						active := snap.Section == domain.NavPlaylists && snap.Playlists.SelectedID == item.Playlist.ID
-						s.renderSidebarPlaylistItem(c, tok, pal, mp, fmt.Sprintf("side-pl-%d", item.Playlist.ID), item.CoverRef, item.Playlist.Name, "歌单 "+item.Playlist.Name, active, func() {
+						s.renderSidebarPlaylistItem(c, tok, pal, mp, fmt.Sprintf("side-pl-%d", item.Playlist.ID), item, active, func() {
 							s.dispatch(domain.Action{Kind: domain.ActionSelectPlaylist, Int64Value: item.Playlist.ID})
 							s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavPlaylists})
 						})
@@ -637,7 +667,7 @@ func (s *Shell) renderSidebar(c *mygoui.Context, tok theme.Tokens, pal uiPalette
 		// Pinned system entries resting quietly at the bottom of the full-height sidebar.
 		mygoui.Column(c.Key("sidebar-footer")).Shrink(0).FillWidth().Gap(2).Padding(6, 0, 0, 0).Children(func() {
 			if !pal.hasWallpaper {
-				mygoui.Box(c).FillWidth().Height(1).Margin(0, 6, 6, 6).Background(toColor(pal.divider.WithAlpha(0.55)))
+				mygoui.Box(c).FillWidth().Height(1).Margin(0, 6, 6, 6).Background(toColor(pal.divider))
 			}
 			for _, item := range footerNavItems {
 				s.renderNavItem(c, tok, pal, mp, item, snap.Section == item.section)
@@ -749,7 +779,9 @@ func (s *Shell) renderSidebarSubItem(c *mygoui.Context, tok theme.Tokens, pal ui
 // renderSidebarPlaylistItem is the playlist variant of renderSidebarSubItem:
 // it shows the playlist's first available artwork as a compact rounded tile,
 // falling back to the standard disc glyph when no cover is cached yet.
-func (s *Shell) renderSidebarPlaylistItem(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, key, coverRef, title, label string, active bool, onClick func()) {
+func (s *Shell) renderSidebarPlaylistItem(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, key string, item domain.PlaylistSummary, active bool, onClick func()) {
+	title, coverRef := item.Playlist.Name, item.CoverRef
+	label := "歌单 " + title
 	row := mygoui.Row(c.Key(key)).
 		FillWidth().
 		Height(32).
@@ -776,6 +808,9 @@ func (s *Shell) renderSidebarPlaylistItem(c *mygoui.Context, tok theme.Tokens, p
 	} else if row.Hovered() {
 		bg = toColor(pal.surfaceHover)
 		fg = pal.textPrimary
+	}
+	if coverRef != "" && row.InViewMargin(tok.Metrics.SpaceXL) {
+		s.collectionArt.sidebar = append(s.collectionArt.sidebar, domain.Track{SourceID: item.CoverSourceID, CoverRef: coverRef})
 	}
 	row.Background(bg).Transition(mp.hoverColors).OnClick(onClick)
 	row.Children(func() {
@@ -856,6 +891,8 @@ func (s *Shell) renderNavItem(c *mygoui.Context, tok theme.Tokens, pal uiPalette
 
 func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, dir float32, snap domain.Snapshot) {
 	bar := c.TitleBar()
+	w, _ := c.Size()
+	inset := tok.Metrics.PageInset(w)
 	barHeight := max(bar.Height, tok.Metrics.TitleBarMinHeight)
 	rightInset := bar.Right + tok.Metrics.SpaceMD
 	eyebrowTr, eyebrowExit := mp.eyebrowTransition(dir)
@@ -874,7 +911,7 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 			mygoui.Row(c.Key("titlebar-drag")).
 				FillWidth().
 				Height(barHeight).
-				Padding(0, rightInset, 0, tok.Metrics.SpaceXL).
+				Padding(0, rightInset, 0, inset).
 				AlignItems(mygoui.Center).
 				DragWindow().
 				Children(func() {
@@ -892,7 +929,7 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 								Transition(eyebrowTr).
 								Children(func() {
 									eyebrow := mygoui.Text(c, meta.displayHeader).
-										Font(tok.Fonts.Display).
+										Font(tok.Fonts.Editorial).
 										FontSize(tok.Metrics.FontEyebrow).
 										FontWeight(400).
 										LetterSpacing(0.6).
@@ -906,6 +943,8 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 			if snap.StatusNotice != "" {
 				s.renderNoticeBanner(c, tok, pal, mp, snap.StatusNotice)
 			}
+
+			s.renderUpdateReminder(c, tok, pal, mp, snap, inset)
 
 			mygoui.Box(c.Key("main-stage")).
 				Grow(1).
@@ -921,7 +960,7 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 							Children(func() {
 								mygoui.Column(c.Key("collection-page-wrap")).
 									FillWidth().
-									Padding(tok.Metrics.SpaceMD, tok.Metrics.SpaceXL, tok.Metrics.SpaceXL, tok.Metrics.SpaceXL).
+									Padding(tok.Metrics.SpaceMD, inset, tok.Metrics.SpaceXL, inset).
 									Children(func() {
 										mygoui.Column(c.Key("collection-page-content")).
 											FillWidth().
@@ -936,6 +975,12 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 											})
 									})
 							})
+						return
+					}
+					if snap.Section == domain.NavSettings {
+						mygoui.Column(c.Key("page-" + string(snap.Section))).Absolute().Fill().Transition(pageTr).Children(func() {
+							s.renderSettingsPage(c, tok, pal, mp, snap)
+						})
 						return
 					}
 					if snap.Section == domain.NavLibrary {
@@ -955,7 +1000,7 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 						Children(func() {
 							mygoui.Column(c.Key("main-content-wrap")).
 								FillWidth().
-								Padding(tok.Metrics.SpaceMD, tok.Metrics.SpaceXL, tok.Metrics.SpaceXL, tok.Metrics.SpaceXL).
+								Padding(tok.Metrics.SpaceMD, inset, tok.Metrics.SpaceXL, inset).
 								Children(func() {
 									mygoui.Column(c.Key("main-content-" + string(snap.Section))).
 										FillWidth().
@@ -993,8 +1038,6 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 												s.renderStatsPage(c, tok, pal, mp, snap)
 											case domain.NavPlugins:
 												s.renderPluginsPage(c, tok, pal, mp, snap)
-											case domain.NavSettings:
-												s.renderSettingsPage(c, tok, pal, mp, snap)
 											default:
 												s.renderEmptyStateCard(c, tok, pal, mp, sectionMeta[snap.Section])
 											}
@@ -1062,7 +1105,34 @@ func (s *Shell) renderEmptyStateCard(c *mygoui.Context, tok theme.Tokens, pal ui
 }
 
 func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
-	mygoui.Column(c.Key("settings-sections")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
+	m := tok.Metrics
+	w, _ := c.Size()
+	inset := m.PageInset(w)
+	tab := s.settingsTab
+	if tab == "" {
+		tab = "外观"
+	}
+	mygoui.Row(c.Key("settings-tabs")).Shrink(0).FillWidth().Padding(m.SpaceSM, inset, m.SpaceSM, inset).Gap(m.SpaceXS).Wrap().Children(func() {
+		for _, name := range []string{"外观", "播放", "音效", "歌词", "下载与缓存", "快捷键", "插件", "数据管理", "关于与更新"} {
+			s.renderSegment(c, tok, pal, mp, "settings-"+name, name, "设置分类："+name, tab == name, func() {
+				s.settingsTab = name
+				s.confirmActionKey = ""
+			})
+		}
+	})
+	mygoui.Scroll(c.Key("settings-scroll-" + tab)).Grow(1).MinHeight(0).FillWidth().Children(func() {
+		mygoui.Column(c.Key("settings-wrap")).FillWidth().Padding(m.SpaceXS, inset, m.SpaceLG, inset).Children(func() {
+			mygoui.Column(c.Key("settings-sections")).FillWidth().MaxWidth(m.ContentMaxWidth).Gap(m.SpaceMD).Children(func() {
+				s.renderSettingsSection(c, tok, pal, mp, snap, tab)
+			})
+		})
+	})
+}
+
+func (s *Shell) renderSettingsSection(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, tab string) {
+	m := tok.Metrics
+	switch tab {
+	case "外观":
 		s.renderSettingsCard(c, tok, pal, mp, "settings-appearance", "外观与氛围", func() {
 			s.renderSettingRow(c, tok, pal, "row-theme-mode", "主题与基调", "内置和纸浅色、墨韵深色、暖调黑胶与跟随系统；自定义主题放入主题目录后会自动刷新。", func() {
 				mygoui.Column(c.Key("theme-preset-col")).Gap(8).AlignItems(mygoui.End).Children(func() {
@@ -1154,12 +1224,6 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 
 		s.renderWallpaperSettingsCard(c, tok, pal, mp, snap)
 
-		s.renderPlaybackSettingsCard(c, tok, pal, mp, snap)
-
-		s.renderDownloadSettingsCard(c, tok, pal, mp, snap)
-
-		s.renderUpdateSettingsCard(c, tok, pal, mp, snap)
-
 		s.renderSettingsCard(c, tok, pal, mp, "settings-window", "窗口与托盘", func() {
 			s.renderSettingRow(c, tok, pal, "row-close-action", "关闭主窗口时", "选择隐藏到系统托盘继续播放，或直接结束程序。", func() {
 				mygoui.Row(c.Key("close-action-group")).Gap(6).Children(func() {
@@ -1173,7 +1237,26 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 			})
 		})
 
-		s.renderSettingsCard(c, tok, pal, mp, "settings-lyrics-overlay", "桌面悬浮歌词与快捷键", func() {
+	case "音效":
+		s.renderSoundCard(c, tok, pal, mp, snap.Settings.Sound)
+	case "播放":
+		s.renderPlaybackSettingsCard(c, tok, pal, mp, snap)
+	case "下载与缓存":
+		s.renderDownloadSettingsCard(c, tok, pal, mp, snap)
+		s.renderCacheSettingsCard(c, tok, pal, mp, snap)
+	case "关于与更新":
+		s.renderUpdateSettingsCard(c, tok, pal, mp, snap)
+	case "插件":
+		s.renderSettingsCard(c, tok, pal, mp, "plugin-settings", "音源与歌词插件", func() {
+			s.renderSettingRow(c, tok, pal, "settings-plugin-link", fmt.Sprintf("已安装 %d 个插件", len(snap.Plugins)), "在插件管理中添加音源、调整插件权限或检查更新。", func() {
+				s.renderChoiceChip(c, tok, pal, mp, "", "settings-open-plugins", "管理插件", false, func() { s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavPlugins}) })
+			})
+		})
+	case "歌词":
+		if len(filterPluginsByCap(snap.Plugins, domain.CapLyrics)) > 0 {
+			s.renderSettingsCard(c, tok, pal, mp, "settings-lyrics-source", "歌词来源", func() { s.renderLyricsPriorityRow(c, tok, pal, mp, snap) })
+		}
+		s.renderSettingsCard(c, tok, pal, mp, "settings-lyrics-overlay", "桌面悬浮歌词", func() {
 			s.renderSettingRow(c, tok, pal, "row-overlay-visible", "独立桌面悬浮歌词", "悬浮在桌面最上层的歌词窗口，按 Ctrl+Alt+L 可随时显示或隐藏。", func() {
 				lbl := "已隐藏"
 				if snap.Settings.LyricOverlayVisible {
@@ -1226,15 +1309,25 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 					s.renderChoiceChip(c, tok, pal, mp, "", "btn-ov-font-inc", "A+", false, fontInc)
 				})
 			})
-			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
-			s.renderSettingRow(c, tok, pal, "row-shortcuts-hint", "效率快捷键", "Ctrl+K 命令面板 · F11 全屏 · Ctrl+, 设置 · Ctrl+Alt+L 悬浮歌词 · Ctrl+Alt+Shift+L 锁定/解锁穿透", func() {
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-open-cmd-palette", "打开命令面板", false, func() {
-					s.dispatch(domain.Action{Kind: domain.ActionSetCommandPaletteOpen, BoolValue: true})
+		})
+	case "快捷键":
+		s.renderSettingsCard(c, tok, pal, mp, "settings-shortcuts", "键盘快捷键", func() {
+			for _, item := range [][2]string{{"打开命令面板", "Ctrl + K"}, {"打开设置", "Ctrl + ,"}, {"切换全屏", "F11"}, {"关闭当前浮层", "Esc"}, {"显示或隐藏桌面歌词", "Ctrl + Alt + L"}, {"锁定或解锁歌词穿透", "Ctrl + Alt + Shift + L"}} {
+				mygoui.Row(c.Key(item[0])).FillWidth().AlignItems(mygoui.Center).Children(func() {
+					mygoui.Text(c, item[0]).FontSize(m.FontBody).TextColor(toColor(pal.textPrimary))
+					mygoui.Spacer(c)
+					mygoui.Text(c, item[1]).FontSize(m.FontSM).FontWeight(500).TextColor(toColor(pal.textSecondary))
 				})
+			}
+			s.renderChoiceChip(c, tok, pal, mp, "", "btn-open-cmd-palette", "打开命令面板", false, func() {
+				s.dispatch(domain.Action{Kind: domain.ActionSetCommandPaletteOpen, BoolValue: true})
 			})
 		})
-
+	case "数据管理":
 		s.renderSettingsCard(c, tok, pal, mp, "settings-backup", "数据备份与恢复", func() {
+			s.renderSettingRow(c, tok, pal, "row-auto-backup", "自动备份", "每天及导入、安装更新前保存，保留最近 7 份。选择备份后合并恢复，不清空现有曲库。", func() {
+				s.renderChoiceChip(c, tok, pal, mp, "", "restore-snapshot", "选择自动备份", false, func() { s.dispatch(domain.Action{Kind: domain.ActionRestoreBackup}) })
+			})
 			s.renderSettingRow(c, tok, pal, "row-library-backup", "曲库备份", "导出或导入曲目、红心、评分、备注、标签、歌单、智能歌单、歌词与听歌记录；备份不包含插件账号与密码。", func() {
 				mygoui.Row(c.Key("backup-actions")).Gap(6).Children(func() {
 					s.renderChoiceChip(c, tok, pal, mp, "", "btn-export-backup", "导出备份", false, func() {
@@ -1261,6 +1354,24 @@ func (s *Shell) renderSettingsPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 			s.renderPathRow(c, tok, pal, "path-cache", "音频缓存", snap.Storage.CacheDir)
 			s.renderPathRow(c, tok, pal, "path-download", "下载目录", snap.Storage.DownloadDir)
 		})
+	}
+}
+
+// Segments share a quiet, borderless treatment across navigation and player modes.
+func (s *Shell) renderSegment(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, key, text, label string, active bool, action func()) {
+	m := tok.Metrics
+	btn := mygoui.Box(c.Key(key)).Padding(m.SpaceXS, m.SpaceSM, m.SpaceXS, m.SpaceSM).Radius(m.RadiusSM).Cursor(mygoui.CursorPointer).Role(mygoui.RoleButton).Label(label).Focusable()
+	fg, bg, weight := pal.textSecondary, theme.Color{}, 400
+	switch {
+	case btn.Pressed():
+		fg, bg = pal.textPrimary, pal.surfaceActive
+	case active:
+		fg, bg, weight = pal.textPrimary, pal.accentSoft, 600
+	case btn.Hovered():
+		fg, bg = pal.textPrimary, pal.surfaceHover
+	}
+	btn.Background(toColor(bg)).Transition(mp.hoverColors).OnClick(action).Children(func() {
+		mygoui.Text(c, text).NoWrap().FontSize(m.FontSM).FontWeight(weight).TextColor(toColor(fg))
 	})
 }
 
@@ -1278,7 +1389,7 @@ func (s *Shell) renderSettingsCard(c *mygoui.Context, tok theme.Tokens, pal uiPa
 	}
 	card.Children(func() {
 		mygoui.Text(c, title).
-			FontSize(tok.Metrics.FontSM).
+			FontSize(tok.Metrics.FontHeading).
 			FontWeight(600).
 			TextColor(toColor(pal.textPrimary))
 		body()
@@ -1286,8 +1397,22 @@ func (s *Shell) renderSettingsCard(c *mygoui.Context, tok theme.Tokens, pal uiPa
 }
 
 func (s *Shell) renderSettingRow(c *mygoui.Context, tok theme.Tokens, pal uiPalette, key, title, desc string, control func()) {
-	mygoui.Row(c.Key(key)).FillWidth().Gap(tok.Metrics.SpaceMD).AlignItems(mygoui.Center).Children(func() {
-		mygoui.Column(c).Grow(1).Gap(4).Children(func() {
+	w, _ := c.Size()
+	stacked := tok.Metrics.NarrowPane(w)
+	var row mygoui.Element
+	if stacked {
+		row = mygoui.Column(c.Key(key)).Gap(tok.Metrics.SpaceSM).AlignItems(mygoui.Start)
+	} else {
+		row = mygoui.Row(c.Key(key)).Gap(tok.Metrics.SpaceMD).AlignItems(mygoui.Center)
+	}
+	row.FillWidth().Children(func() {
+		copyCol := mygoui.Column(c.Key("description")).MinWidth(0).Gap(tok.Metrics.SpaceXS)
+		if stacked {
+			copyCol.FillWidth()
+		} else {
+			copyCol.Grow(1)
+		}
+		copyCol.Children(func() {
 			mygoui.Text(c, title).
 				FontSize(tok.Metrics.FontBody).
 				FontWeight(500).

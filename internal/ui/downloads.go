@@ -19,15 +19,6 @@ func streamQualityLabel(q domain.StreamQuality) string {
 	}
 }
 
-// downloadRecord returns the tracked download state for a track, if any.
-func downloadRecord(snap domain.Snapshot, key domain.TrackKey) (domain.DownloadRecord, bool) {
-	if snap.DownloadByKey == nil || key == "" {
-		return domain.DownloadRecord{}, false
-	}
-	rec, ok := snap.DownloadByKey[key]
-	return rec, ok
-}
-
 func downloadProgressRatio(rec domain.DownloadRecord) float64 {
 	if rec.Total <= 0 {
 		return 0
@@ -42,63 +33,34 @@ func downloadProgressRatio(rec domain.DownloadRecord) float64 {
 	return ratio
 }
 
-// renderDownloadAction draws one track's download state and dispatches the
-// matching queue, cancel, retry or reveal action. Local tracks are skipped.
-func (s *Shell) renderDownloadAction(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, prefix string, tr domain.Track, compact bool) {
+// The library menu and the inline controls must agree on what a download click does.
+func trackDownloadAction(rec domain.DownloadRecord, tr domain.Track) (text, short, label string, action domain.Action) {
 	if tr.SourceID == "" || tr.SourceID == "local" {
 		return
 	}
-	title := trackDisplayTitle(tr)
-	key := fmt.Sprintf("%s-dl-%s", prefix, tr.Key)
-	rec, has := downloadRecord(snap, tr.Key)
-	if has {
-		switch rec.Status {
-		case domain.DownloadQueued:
-			label := "排队中"
-			if compact {
-				label = "…"
-			}
-			s.renderGhostButton(c, tok, pal, mp, key, label, "取消下载 "+title, func() {
-				s.dispatch(domain.Action{Kind: domain.ActionCancelDownload, TrackKey: tr.Key})
-			})
-			return
-		case domain.DownloadDownloading:
-			label := fmt.Sprintf("取消 %d%%", int(downloadProgressRatio(rec)*100))
-			if compact {
-				label = fmt.Sprintf("%d%%", int(downloadProgressRatio(rec)*100))
-			}
-			s.renderGhostButton(c, tok, pal, mp, key, label, "取消下载 "+title, func() {
-				s.dispatch(domain.Action{Kind: domain.ActionCancelDownload, TrackKey: tr.Key})
-			})
-			return
-		case domain.DownloadCompleted:
-			label := "已下载"
-			if compact {
-				label = "✓"
-			}
-			s.renderGhostButton(c, tok, pal, mp, key, label, "在文件夹中显示 "+title, func() {
-				s.dispatch(domain.Action{Kind: domain.ActionRevealDownload, TrackKey: tr.Key})
-			})
-			return
-		case domain.DownloadFailed:
-			label := "重试下载"
-			if compact {
-				label = "重试"
-			}
-			s.renderGhostButton(c, tok, pal, mp, key, label, "重新下载 "+title, func() {
-				s.dispatch(domain.Action{Kind: domain.ActionRetryDownload, TrackKey: tr.Key})
-			})
-			return
-		}
+	switch rec.Status {
+	case domain.DownloadQueued:
+		return "排队中", "…", "取消下载", domain.Action{Kind: domain.ActionCancelDownload, TrackKey: tr.Key}
+	case domain.DownloadDownloading:
+		progress := fmt.Sprintf("%d%%", int(downloadProgressRatio(rec)*100))
+		return "取消 " + progress, progress, "取消下载", domain.Action{Kind: domain.ActionCancelDownload, TrackKey: tr.Key}
+	case domain.DownloadCompleted:
+		return "已下载", "✓", "在文件夹中显示", domain.Action{Kind: domain.ActionRevealDownload, TrackKey: tr.Key}
+	case domain.DownloadFailed:
+		return "重试下载", "重试", "重新下载", domain.Action{Kind: domain.ActionRetryDownload, TrackKey: tr.Key}
 	}
-	label := "下载"
+	return "下载", "↓", "下载", domain.Action{Kind: domain.ActionDownloadTrack, Track: &tr}
+}
+
+func (s *Shell) renderDownloadAction(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, prefix string, tr domain.Track, compact bool) {
+	text, short, label, action := trackDownloadAction(snap.DownloadByKey[tr.Key], tr)
+	if label == "" {
+		return
+	}
 	if compact {
-		label = "↓"
+		text = short
 	}
-	s.renderGhostButton(c, tok, pal, mp, key, label, "下载 "+title, func() {
-		cp := tr
-		s.dispatch(domain.Action{Kind: domain.ActionDownloadTrack, Track: &cp})
-	})
+	s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("%s-dl-%s", prefix, tr.Key), text, label+" "+trackDisplayTitle(tr), func() { s.dispatch(action) })
 }
 
 // renderDownloadSettingsCard exposes the shared online quality, download root
@@ -194,10 +156,16 @@ func (s *Shell) renderDownloadSettingsCard(c *mygoui.Context, tok theme.Tokens, 
 				if desc == "" {
 					desc = "下载失败，可重试。"
 				}
+				if job.Downloaded > 0 {
+					desc = fmt.Sprintf("已保留 %.1f MB · %s", float64(job.Downloaded)/(1024*1024), desc)
+				}
 				s.renderSettingRow(c, tok, pal, fmt.Sprintf("download-failed-%d", i), job.Title, desc, func() {
 					s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("download-retry-%d", i), "重试", "重新下载 "+job.Title, func() {
 						s.dispatch(domain.Action{Kind: domain.ActionRetryDownload, TrackKey: job.TrackKey})
 					})
+					if job.FilePath != "" {
+						s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("download-discard-%d", i), "取消", "取消下载 "+job.Title, func() { s.dispatch(domain.Action{Kind: domain.ActionCancelDownload, TrackKey: job.TrackKey}) })
+					}
 				})
 			}
 		})

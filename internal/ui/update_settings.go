@@ -9,6 +9,50 @@ import (
 	"musicforev/internal/theme"
 )
 
+// OpenUpdateSettings brings both tray and in-app checks to the same feedback surface.
+func (s *Shell) OpenUpdateSettings() {
+	s.settingsTab = "关于与更新"
+	s.confirmActionKey = ""
+	s.dispatch(domain.Action{Kind: domain.ActionSetQueueDrawerOpen, BoolValue: false})
+	s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavSettings})
+}
+
+// Dismissal belongs to this window, not the persisted update preference.
+func (s *Shell) renderUpdateReminder(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, inset float32) {
+	u := snap.Update
+	if snap.Settings.DisableAutoUpdateChecks || u.Available == nil || u.Checking || u.Downloading || u.Installed ||
+		(snap.Section == domain.NavSettings && s.settingsTab == "关于与更新") {
+		return
+	}
+	version := strings.TrimSpace(u.Available.Version)
+	if version == "" || version == s.dismissedUpdateVersion {
+		return
+	}
+	m := tok.Metrics
+	mygoui.Row(c.Key("update-reminder")).
+		Shrink(0).
+		Margin(0, inset, m.SpaceSM, inset).
+		Padding(m.SpaceXS, m.SpaceSM).
+		Gap(m.SpaceSM).
+		AlignItems(mygoui.Center).
+		Background(toColor(tok.Colors.NoticeBg)).
+		Border(1, toColor(tok.Colors.NoticeBorder)).
+		Radius(m.RadiusSM).
+		Transition(mp.notice).
+		Children(func() {
+			mygoui.Text(c.Key("update-reminder-title"), "发现新版本 "+displayAppVersion(version)).
+				Grow(1).MinWidth(0).FontSize(m.FontSM).FontWeight(600).
+				TextColor(toColor(pal.textPrimary)).NoWrap().Ellipsis("…")
+			s.renderGhostButton(c, tok, pal, mp, "update-later", "稍后再说", "稍后再说", func() {
+				s.dismissedUpdateVersion = version
+			})
+			s.renderChoiceChip(c, tok, pal, mp, "", "update-details", "查看更新", true, func() {
+				s.dismissedUpdateVersion = version
+				s.OpenUpdateSettings()
+			})
+		})
+}
+
 // renderUpdateSettingsCard draws the signed update flow: check, download and
 // relaunch. Network work lives in the host; this card only reads the immutable
 // snapshot and dispatches user intent.
@@ -16,14 +60,19 @@ func (s *Shell) renderUpdateSettingsCard(c *mygoui.Context, tok theme.Tokens, pa
 	u := snap.Update
 	version := displayAppVersion(u.CurrentVersion)
 	status := "尚未检查更新。"
-	if u.Error != "" && !u.Checking && !u.Downloading {
-		status = "上次检查未完成，可稍后重试。"
-	}
-	if u.Checked && u.Available == nil && !u.Checking && u.Error == "" {
-		status = "当前已是最新版本。"
-	}
-	if u.Checking {
+	switch {
+	case u.Checking:
 		status = "正在检查新版本…"
+	case u.Installed:
+		status = "等待重新启动。"
+	case u.Downloading:
+		status = "正在下载更新…"
+	case u.Available != nil:
+		status = "有可用更新。"
+	case u.Error != "":
+		status = "上次检查未完成，可稍后重试。"
+	case u.Checked:
+		status = "当前已是最新版本。"
 	}
 
 	s.renderSettingsCard(c, tok, pal, mp, "settings-update", "软件更新", func() {
@@ -97,6 +146,16 @@ func (s *Shell) renderUpdateSettingsCard(c *mygoui.Context, tok theme.Tokens, pa
 					s.dispatch(domain.Action{Kind: domain.ActionCheckUpdate})
 				})
 			}
+		})
+		enabled := !snap.Settings.DisableAutoUpdateChecks
+		s.renderSettingRow(c, tok, pal, "row-auto-updates", "自动检查更新", "启动后检查一次，之后每 6 小时检查一次。仅提醒，不自动下载。", func() {
+			label := "已关闭"
+			if enabled {
+				label = "已开启"
+			}
+			s.renderChoiceChip(c, tok, pal, mp, "", "btn-auto-updates", label, enabled, func() {
+				s.dispatch(domain.Action{Kind: domain.ActionSetAutoUpdateChecks, BoolValue: !enabled})
+			})
 		})
 	})
 }

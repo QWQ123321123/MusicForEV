@@ -27,8 +27,9 @@ func TestSettingsExposesQualityAndDownloadControls(t *testing.T) {
 		Downloads:     []domain.DownloadRecord{rec},
 		DownloadByKey: map[domain.TrackKey]domain.DownloadRecord{rec.TrackKey: rec},
 	}, nil, func(a domain.Action) { actions = append(actions, a) })
-	tt.SetSize(1180, 3500)
+	tt.SetSize(1180, 1250)
 	tt.Frame()
+	selectSettingsTab(t, tt, "下载与缓存")
 
 	for _, want := range []string{"在线音质与下载", "下载目录", "更改目录", "Night Rain", "取消"} {
 		if !tt.HasText(want) {
@@ -237,14 +238,20 @@ func TestLibraryRowOffersDownloadForOnlineTracks(t *testing.T) {
 	}, nil, func(a domain.Action) { actions = append(actions, a) })
 	tt.Frame()
 
-	if !tt.HasText("下载 Night Rain") {
-		t.Fatalf("online library row missing download: %q", tt.Texts())
+	if err := tt.RightClick("Morning Sun"); err != nil {
+		t.Fatal(err)
 	}
-	if tt.HasText("下载 Morning Sun") {
-		t.Fatal("local library row should not offer download")
+	for _, item := range tt.Menu() {
+		if item == "下载" {
+			t.Fatal("local library row should not offer download")
+		}
 	}
-	if err := tt.Click("下载 Night Rain"); err != nil {
-		t.Fatalf("click library row download failed: %v", err)
+	tt.CloseMenu()
+	if err := tt.RightClick("Night Rain"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("下载"); err != nil {
+		t.Fatal(err)
 	}
 	// Clicking the row's download button also hovers that row, which arms a
 	// speculative stream prepare; only the download action must be asserted here.

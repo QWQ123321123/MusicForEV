@@ -117,18 +117,18 @@ const (
 
 // Colors gathers every semantic color consumed by internal/ui.
 type Colors struct {
-	WindowBg               Color `json:"window_bg"`
-	SidebarBg              Color `json:"sidebar_bg"`
-	SidebarVibrancyBg      Color `json:"sidebar_vibrancy_bg"`
-	Surface                Color `json:"surface"`
-	SurfaceHover           Color `json:"surface_hover"`
-	SurfaceActive          Color `json:"surface_active"`
-	ControlBg              Color `json:"control_bg"`
-	ControlHoverBg         Color `json:"control_hover_bg"`
-	ControlBorder          Color `json:"control_border"`
-	PlayerBarBg            Color `json:"player_bar_bg"`
-	OverlayBg              Color `json:"overlay_bg"`
-	OverlayCardBg          Color `json:"overlay_card_bg"`
+	WindowBg               Color      `json:"window_bg"`
+	SidebarBg              Color      `json:"sidebar_bg"`
+	SidebarVibrancyBg      Color      `json:"sidebar_vibrancy_bg"`
+	Surface                Color      `json:"surface"`
+	SurfaceHover           Color      `json:"surface_hover"`
+	SurfaceActive          Color      `json:"surface_active"`
+	ControlBg              Color      `json:"control_bg"`
+	ControlHoverBg         Color      `json:"control_hover_bg"`
+	ControlBorder          Color      `json:"control_border"`
+	PlayerBarBg            Color      `json:"player_bar_bg"`
+	OverlayBg              Color      `json:"overlay_bg"`
+	OverlayCardBg          Color      `json:"overlay_card_bg"`
 	GlassSidebarBg         Color      `json:"glass_sidebar_bg"`
 	GlassCardBg            Color      `json:"glass_card_bg"`
 	GlassPlayerBarBg       Color      `json:"glass_player_bar_bg"`
@@ -142,29 +142,29 @@ type Colors struct {
 	GlassTrackRail         Color      `json:"glass_track_rail"`
 	VeilHorizontalAlphas   [5]float32 `json:"veil_horizontal_alphas"`
 	VeilBottomAlphas       [3]float32 `json:"veil_bottom_alphas"`
-	TextPrimary            Color `json:"text_primary"`
-	TextSecondary          Color `json:"text_secondary"`
-	TextMuted              Color `json:"text_muted"`
-	WallpaperTextSecondary Color `json:"wallpaper_text_secondary"`
-	WallpaperTextMuted     Color `json:"wallpaper_text_muted"`
-	WallpaperTextShadow    Color `json:"wallpaper_text_shadow"`
-	TextOnAccent           Color `json:"text_on_accent"`
-	BorderSubtle           Color `json:"border_subtle"`
-	BorderStrong           Color `json:"border_strong"`
-	Accent                 Color `json:"accent"`
-	AccentHover            Color `json:"accent_hover"`
-	AccentPressed          Color `json:"accent_pressed"`
-	AccentSoft             Color `json:"accent_soft"`
-	AccentBorder           Color `json:"accent_border"`
-	NoticeBg               Color `json:"notice_bg"`
-	NoticeBorder           Color `json:"notice_border"`
-	Danger                 Color `json:"danger"`
-	TrackRail              Color `json:"track_rail"`
-	TrackBuffer            Color `json:"track_buffer"`
-	TrackFill              Color `json:"track_fill"`
-	ArtworkPlaceholder     Color `json:"artwork_placeholder"`
-	VinylDisc              Color `json:"vinyl_disc"`
-	VinylGroove            Color `json:"vinyl_groove"`
+	TextPrimary            Color      `json:"text_primary"`
+	TextSecondary          Color      `json:"text_secondary"`
+	TextMuted              Color      `json:"text_muted"`
+	WallpaperTextSecondary Color      `json:"wallpaper_text_secondary"`
+	WallpaperTextMuted     Color      `json:"wallpaper_text_muted"`
+	WallpaperTextShadow    Color      `json:"wallpaper_text_shadow"`
+	TextOnAccent           Color      `json:"text_on_accent"`
+	BorderSubtle           Color      `json:"border_subtle"`
+	BorderStrong           Color      `json:"border_strong"`
+	Accent                 Color      `json:"accent"`
+	AccentHover            Color      `json:"accent_hover"`
+	AccentPressed          Color      `json:"accent_pressed"`
+	AccentSoft             Color      `json:"accent_soft"`
+	AccentBorder           Color      `json:"accent_border"`
+	NoticeBg               Color      `json:"notice_bg"`
+	NoticeBorder           Color      `json:"notice_border"`
+	Danger                 Color      `json:"danger"`
+	TrackRail              Color      `json:"track_rail"`
+	TrackBuffer            Color      `json:"track_buffer"`
+	TrackFill              Color      `json:"track_fill"`
+	ArtworkPlaceholder     Color      `json:"artwork_placeholder"`
+	VinylDisc              Color      `json:"vinyl_disc"`
+	VinylGroove            Color      `json:"vinyl_groove"`
 }
 
 // Metrics defines spacing, corner radius, typography scale, and shell dimensions.
@@ -275,7 +275,7 @@ func WashiLight() Tokens {
 			OverlayBg:              rgb(245, 242, 235),
 			OverlayCardBg:          rgba(252, 251, 248, 0.88),
 			GlassSidebarBg:         rgba(247, 245, 240, 0),
-			GlassCardBg:            rgba(252, 250, 246, 0.64),
+			GlassCardBg:            rgba(252, 250, 246, 0.76),
 			GlassPlayerBarBg:       rgba(247, 245, 240, 0),
 			GlassControlBg:         rgba(255, 254, 251, 0.62),
 			GlassControlHoverBg:    rgba(255, 255, 255, 0.86),
@@ -337,7 +337,7 @@ func SumiDark() Tokens {
 			OverlayBg:              rgb(18, 18, 20),
 			OverlayCardBg:          rgba(30, 30, 34, 0.88),
 			GlassSidebarBg:         rgba(20, 20, 22, 0),
-			GlassCardBg:            rgba(18, 18, 22, 0.64),
+			GlassCardBg:            rgba(18, 18, 22, 0.76),
 			GlassPlayerBarBg:       rgba(20, 20, 22, 0),
 			GlassControlBg:         rgba(255, 255, 255, 0.10),
 			GlassControlHoverBg:    rgba(255, 255, 255, 0.18),
@@ -399,7 +399,7 @@ func WarmVinyl() Tokens {
 			OverlayBg:              rgb(23, 19, 16),
 			OverlayCardBg:          rgba(38, 32, 27, 0.88),
 			GlassSidebarBg:         rgba(26, 22, 19, 0),
-			GlassCardBg:            rgba(28, 23, 19, 0.66),
+			GlassCardBg:            rgba(28, 23, 19, 0.78),
 			GlassPlayerBarBg:       rgba(26, 22, 19, 0),
 			GlassControlBg:         rgba(246, 228, 200, 0.10),
 			GlassControlHoverBg:    rgba(246, 228, 200, 0.18),

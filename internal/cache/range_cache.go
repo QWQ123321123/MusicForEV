@@ -566,7 +566,12 @@ func (m *Manager) Open(ctx context.Context, req FetchRequest) (*Stream, error) {
 	default:
 		code := resp.StatusCode
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("cache: unexpected HTTP %d from %s", code, sanitizeURLForLog(req.URL))
+		msg := fmt.Sprintf("cache: unexpected HTTP %d from %s", code, sanitizeURLForLog(req.URL))
+		switch code {
+		case http.StatusRequestTimeout, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return nil, domain.TemporaryStreamError(msg)
+		}
+		return nil, errors.New(msg)
 	}
 
 	if rangeCapable {

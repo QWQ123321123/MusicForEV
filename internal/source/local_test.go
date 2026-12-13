@@ -141,3 +141,22 @@ func TestExtractEmbeddedID3v2USLTLyrics(t *testing.T) {
 		t.Fatalf("ExtractEmbeddedLyrics() = %q, want %q", got, lrcText)
 	}
 }
+
+func TestLocalScanPerSongCoverBeforeFolder(t *testing.T) {
+	dir, covers := t.TempDir(), t.TempDir()
+	for file, raw := range map[string][]byte{"one.wav": buildTestWAV(8000, 1), "two.wav": buildTestWAV(8000, 1), "one.png": []byte("first"), "cover.jpg": []byte("other")} {
+		if err := os.WriteFile(filepath.Join(dir, file), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := NewLocalProvider(true).ScanFolders(t.Context(), []string{dir}, covers)
+	if err != nil || len(result.Tracks) != 2 {
+		t.Fatalf("tracks=%d err=%v", len(result.Tracks), err)
+	}
+	for _, tr := range result.Tracks {
+		raw, err := os.ReadFile(filepath.Join(covers, tr.CoverRef))
+		if err != nil || string(raw) != map[string]string{"one": "first", "two": "other"}[tr.Title] {
+			t.Fatalf("wrong art for %s: %q %v", tr.Title, raw, err)
+		}
+	}
+}

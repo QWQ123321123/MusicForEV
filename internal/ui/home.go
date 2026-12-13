@@ -16,7 +16,7 @@ type albumGroup struct {
 	key        string
 	title      string
 	artist     string
-	coverRef   string
+	coverIndex int
 	totalDurMS int64
 	tracks     []domain.Track
 }
@@ -24,7 +24,7 @@ type albumGroup struct {
 type artistGroup struct {
 	key        string
 	name       string
-	coverRef   string
+	coverIndex int
 	albumCount int
 	tracks     []domain.Track
 }
@@ -33,11 +33,7 @@ func catalogTracks(snap domain.Snapshot) []domain.Track {
 	if len(snap.LibraryAllTracks) > 0 {
 		return snap.LibraryAllTracks
 	}
-	f := snap.LibraryFilter
-	filtered := f.LikedOnly || f.IncludeUnavailable || f.MinRating > 0 ||
-		strings.TrimSpace(f.Query) != "" ||
-		len(f.AllTagIDs) > 0 || len(f.AnyTagIDs) > 0 || len(f.ExcludeTagIDs) > 0
-	if filtered {
+	if snap.LibraryFilter.Active() {
 		return nil
 	}
 	return snap.LibraryTracks
@@ -63,8 +59,8 @@ func groupLibraryAlbums(tracks []domain.Track) []albumGroup {
 			g = &albumGroup{key: key, title: title, artist: artist}
 			byKey[key] = g
 		}
-		if g.coverRef == "" && tr.CoverRef != "" {
-			g.coverRef = tr.CoverRef
+		if tr.CoverRef != "" && (len(g.tracks) == 0 || g.tracks[g.coverIndex].CoverRef == "") {
+			g.coverIndex = len(g.tracks)
 		}
 		g.totalDurMS += tr.DurationMS
 		g.tracks = append(g.tracks, tr)
@@ -104,8 +100,8 @@ func groupLibraryArtists(tracks []domain.Track) []artistGroup {
 			byKey[key] = g
 			albumsSeen[key] = map[string]bool{}
 		}
-		if g.coverRef == "" && tr.CoverRef != "" {
-			g.coverRef = tr.CoverRef
+		if tr.CoverRef != "" && (len(g.tracks) == 0 || g.tracks[g.coverIndex].CoverRef == "") {
+			g.coverIndex = len(g.tracks)
 		}
 		alb := strings.ToLower(strings.TrimSpace(tr.Album))
 		if alb != "" && !albumsSeen[key][alb] {
@@ -192,81 +188,83 @@ func (s *Shell) renderAccentPillButton(c *mygoui.Context, tok theme.Tokens, pal 
 	})
 }
 
-// renderEmptyLibraryHero renders the quiet centered folder prompt inspired by MyGo Music when no tracks are indexed.
-func (s *Shell) renderEmptyLibraryHero(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, busy bool) {
-	mygoui.Column(c.Key("empty-library-hero")).
-		Fill().
-		MinHeight(460).
-		Center().
-		Gap(14).
-		Padding(24, 32, 48, 32).
-		Children(func() {
-			badge := mygoui.Box(c.Key("empty-folder-badge")).
-				Width(72).
-				Height(72).
-				Radius(18).
-				Background(toColor(pal.controlBg)).
-				Border(1, toColor(pal.controlBorder)).
-				Center()
-			if pal.hasWallpaper {
-				badge.Shadow(0, 8, 24, 0, toColor(pal.cardShadow))
+// The first run offers two paths; only send users to Discover when a usable source exists.
+func (s *Shell) renderEmptyLibraryHero(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+	m := tok.Metrics
+	w, h := c.Size()
+	compact := h < 680 || snap.Section == domain.NavLibrary
+	pad, gap, disc := m.SpaceXL, m.SpaceMD, 2*m.SpaceXL
+	if compact {
+		pad, gap, disc = m.SpaceMD, m.SpaceSM, m.SpaceXL+m.SpaceMD
+	}
+	target := domain.NavPlugins
+	for _, p := range snap.Plugins {
+		if p.Loaded && (p.Manifest.HasCapability(domain.CapBrowse) || p.Manifest.HasCapability(domain.CapSearch)) {
+			target = domain.NavDiscover
+			break
+		}
+	}
+	hero := mygoui.Column(c.Key("empty-library-hero")).FillWidth().Center().Gap(gap).Padding(pad, m.SpaceMD, pad, m.SpaceMD).Radius(m.RadiusLG).Background(toColor(pal.cardBg)).Border(1, toColor(pal.divider))
+	if snap.Section != domain.NavLibrary {
+		hero.MinHeight(min(h*0.61, w*0.54))
+	}
+	hero.Children(func() {
+		mygoui.Box(c.Key("welcome-disc")).Width(disc).Height(disc).Radius(m.RadiusPill).Background(toColor(pal.accentSoft)).Center().Children(func() {
+			mygoui.Icon(c, iconDisc).Width(disc / 2).Height(disc / 2).TextColor(toColor(pal.accent))
+		})
+		mygoui.Column(c.Key("welcome-copy")).Center().Gap(m.SpaceXS).Children(func() {
+			mygoui.Text(c, "从第一首歌开始").FontSize(m.FontTitle).FontWeight(600).TextColor(toColor(pal.textPrimary))
+			mygoui.Text(c, "选择音乐文件夹，自动整理歌曲、专辑和艺人。\n也可以接入在线音源，发现新的音乐。").FontSize(m.FontBody).LineHeight(1.6).TextAlign(mygoui.Center).TextColor(toColor(pal.textSecondary))
+		})
+		if snap.LibraryBusy {
+			mygoui.Text(c.Key("welcome-scanning"), "正在扫描曲库，读取标签与封面…").FontSize(m.FontSM).TextColor(toColor(pal.accent))
+			return
+		}
+		mygoui.Row(c.Key("welcome-actions")).Gap(m.SpaceSM).AlignItems(mygoui.Center).Justify(mygoui.Center).Wrap().Children(func() {
+			s.renderAccentPillButton(c, tok, pal, mp, "hero-add-folder", iconFolder, "添加本地音乐", "添加本地音乐文件夹", func() { s.dispatch(domain.Action{Kind: domain.ActionAddLocalFolder}) })
+			btn := mygoui.Row(c.Key("hero-online")).
+				Padding(m.SpaceXS*1.5, m.SpaceMD, m.SpaceXS*1.5, m.SpaceMD).
+				Gap(m.SpaceXS).AlignItems(mygoui.Center).
+				Radius(m.RadiusPill).Border(1, toColor(pal.controlBorder)).
+				Cursor(mygoui.CursorPointer).Role(mygoui.RoleButton).Label("探索在线音源").Focusable()
+			bg := pal.controlBg
+			if btn.Pressed() {
+				bg = pal.surfaceActive
+			} else if btn.Hovered() {
+				bg = pal.controlHoverBg
 			}
-			badge.Children(func() {
-				mygoui.Icon(c, iconFolder).Width(30).Height(30).TextColor(toColor(pal.textMuted))
-			})
-
-			title := mygoui.Text(c, "添加音乐文件夹").
-				FontSize(22).
-				FontWeight(600).
-				TextColor(toColor(pal.textPrimary))
-			applyBackdropTextShadow(title, pal, 8)
-
-			desc := mygoui.Text(c, "选择存放音乐的位置，歌曲会立即出现在这里：MP3、FLAC、Ogg、\nWAV 与 M4A 文件，连同标签、封面与歌词。").
-				FontSize(tok.Metrics.FontSM).
-				TextColor(toColor(pal.textMuted)).
-				TextAlign(mygoui.Center).
-				LineHeight(1.65)
-			applyBackdropTextShadow(desc, pal, 6)
-
-			ctaLabel := "添加音乐文件夹"
-			if busy {
-				ctaLabel = "正在扫描曲库…"
-			}
-			mygoui.Box(c).Padding(8, 0, 0, 0).Children(func() {
-				s.renderAccentPillButton(c, tok, pal, mp, "hero-add-folder", iconPlus, ctaLabel, "添加本地音乐文件夹", func() {
-					if !busy {
-						s.dispatch(domain.Action{Kind: domain.ActionAddLocalFolder})
-					}
-				})
-			})
-
-			s.renderGhostButton(c, tok, pal, mp, "hero-goto-plugins", "或安装在线音源插件", "前往插件管理", func() {
-				s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavPlugins})
+			btn.Background(toColor(bg)).Transition(mp.hoverColors).OnClick(func() { s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: target}) }).Children(func() {
+				mygoui.Icon(c, iconCompass).Width(m.FontHeading).Height(m.FontHeading).TextColor(toColor(pal.accent))
+				mygoui.Text(c, "探索在线音源").FontSize(m.FontBody).FontWeight(500).NoWrap().TextColor(toColor(pal.textPrimary))
 			})
 		})
+		if !compact {
+			mygoui.Text(c.Key("welcome-formats"), "MP3   ·   FLAC   ·   WAV   ·   Ogg   ·   M4A").Font(tok.Fonts.Editorial).FontSize(m.FontXS).TextColor(toColor(pal.textMuted))
+		}
+	})
 }
 
 func (s *Shell) renderHomePage(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	tracks := catalogTracks(snap)
-	if len(tracks) == 0 && !snap.LibraryBusy {
-		s.renderEmptyLibraryHero(c, tok, pal, mp, false)
+	if len(tracks) == 0 && snap.Playback.Current == nil {
+		s.renderEmptyLibraryHero(c, tok, pal, mp, snap)
 		return
 	}
 
-	dateCN, dayEN, greeting := greetingForTime(time.Now())
-	albums := groupLibraryAlbums(tracks)
+	now := time.Now()
+	dateCN, dayEN, greeting := greetingForTime(now)
+	view := s.catalog(snap)
+	view.index(tracks, snap.TrackMeta)
+	var albums []albumGroup
+	if !snap.Settings.Home.HideAlbums {
+		albums = view.albumGroups(tracks)
+	}
 	featured := albums
 	if len(featured) > 8 {
 		featured = featured[:8]
 	}
 
-	likedCount := 0
-	for _, m := range snap.TrackMeta {
-		if m.InLibrary && m.Liked {
-			likedCount++
-		}
-	}
-
+	likedCount := len(view.liked)
 	mygoui.Column(c.Key("home-root")).FillWidth().Gap(28).Children(func() {
 		// Editorial date line + calm time-of-day greeting.
 		mygoui.Column(c.Key("home-greeting")).FillWidth().Gap(4).Children(func() {
@@ -275,11 +273,22 @@ func (s *Shell) renderHomePage(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 				applyBackdropTextShadow(dt, pal, 6)
 				en := mygoui.Text(c, "· "+dayEN).Font(tok.Fonts.Editorial).Italic().FontSize(12.5).TextColor(toColor(pal.textMuted)).NoWrap()
 				applyBackdropTextShadow(en, pal, 5)
+				mygoui.Spacer(c)
+				s.renderChoiceChip(c, tok, pal, mp, "", "home-edit", "定制首页", s.editHome, func() { s.editHome = !s.editHome })
 			})
 			gr := mygoui.Text(c, greeting).FontSize(32).FontWeight(700).TextColor(toColor(pal.textPrimary))
 			applyBackdropTextShadow(gr, pal, 10)
 		})
 
+		if s.editHome {
+			s.renderHomeOptions(c, tok, pal, mp, snap.Settings.Home)
+		}
+		s.renderHomeListening(c, tok, pal, mp, snap)
+		s.renderHomeShortcuts(c, tok, pal, mp, snap, tracks, view, now)
+		if len(tracks) == 0 {
+			s.renderEmptyLibraryHero(c, tok, pal, mp, snap)
+			return
+		}
 		// Primary 4-column borderless album cover wall (up to 2 rows on Home).
 		if len(featured) > 0 {
 			mygoui.Column(c.Key("home-albums-section")).FillWidth().Gap(14).Children(func() {
@@ -298,50 +307,50 @@ func (s *Shell) renderHomePage(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 			})
 		}
 
-		// MusicForEV signature quiet listening digest strip (stats + tag shortcuts).
-		mygoui.Column(c.Key("home-digest-section")).FillWidth().Gap(12).Children(func() {
-			mygoui.Row(c.Key("home-digest-head")).FillWidth().AlignItems(mygoui.Center).Children(func() {
-				hd := mygoui.Text(c, "听歌小记").FontSize(tok.Metrics.FontHeading).FontWeight(600).TextColor(toColor(pal.textPrimary))
-				applyBackdropTextShadow(hd, pal, 8)
-				mygoui.Spacer(c)
-				s.renderGhostButton(c, tok, pal, mp, "home-goto-stats", "查看统计", "前往听歌统计", func() {
-					s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavStats})
-				})
-			})
-			card := s.newSurfaceCard(c.Key("home-digest-card"), tok, pal, mp)
-			card.Children(func() {
-				mygoui.Row(c.Key("home-digest-metrics")).FillWidth().Gap(24).Wrap().AlignItems(mygoui.Center).Children(func() {
-					renderDigestMetric(c, tok, pal, statsWindowDigestLabel(snap.Stats.Window), formatStatsDuration(snap.Stats.TotalListenMS))
-					renderDigestMetric(c, tok, pal, "已收录歌曲", fmt.Sprintf("%d 首", len(tracks)))
-					renderDigestMetric(c, tok, pal, "红心收藏", fmt.Sprintf("%d 首", likedCount))
-					renderDigestMetric(c, tok, pal, "个人标签", fmt.Sprintf("%d 个", len(snap.Tags.All)))
-				})
-				if len(snap.Tags.All) > 0 {
-					topTags := append([]domain.TagWithCount(nil), snap.Tags.All...)
-					sort.SliceStable(topTags, func(i, j int) bool {
-						return topTags[i].TrackCount > topTags[j].TrackCount
+		if !snap.Settings.Home.HideDigest {
+			mygoui.Column(c.Key("home-digest-section")).FillWidth().Gap(12).Children(func() {
+				mygoui.Row(c.Key("home-digest-head")).FillWidth().AlignItems(mygoui.Center).Children(func() {
+					hd := mygoui.Text(c, "听歌小记").FontSize(tok.Metrics.FontHeading).FontWeight(600).TextColor(toColor(pal.textPrimary))
+					applyBackdropTextShadow(hd, pal, 8)
+					mygoui.Spacer(c)
+					s.renderGhostButton(c, tok, pal, mp, "home-goto-stats", "查看统计", "前往听歌统计", func() {
+						s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavStats})
 					})
-					if len(topTags) > 6 {
-						topTags = topTags[:6]
-					}
-					mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider))
-					mygoui.Row(c.Key("home-digest-tags")).FillWidth().Gap(6).Wrap().AlignItems(mygoui.Center).Children(func() {
-						mygoui.Text(c, "常用标签").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
-						for _, tg := range topTags {
-							item := tg
-							s.renderChoiceChip(c, tok, pal, mp, "", fmt.Sprintf("home-tag-%d", item.Tag.ID), "#"+item.Tag.Name, false, func() {
-								s.dispatch(domain.Action{Kind: domain.ActionClearTagFilter})
-								s.dispatch(domain.Action{Kind: domain.ActionCycleTagFilter, Int64Value: item.Tag.ID})
-								s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavTags})
-							})
+				})
+				card := s.newSurfaceCard(c.Key("home-digest-card"), tok, pal, mp)
+				card.Children(func() {
+					mygoui.Row(c.Key("home-digest-metrics")).FillWidth().Gap(24).Wrap().AlignItems(mygoui.Center).Children(func() {
+						renderDigestMetric(c, tok, pal, statsWindowDigestLabel(snap.Stats.Window), formatStatsDuration(snap.Stats.TotalListenMS))
+						renderDigestMetric(c, tok, pal, "已收录歌曲", fmt.Sprintf("%d 首", len(tracks)))
+						renderDigestMetric(c, tok, pal, "红心收藏", fmt.Sprintf("%d 首", likedCount))
+						renderDigestMetric(c, tok, pal, "个人标签", fmt.Sprintf("%d 个", len(snap.Tags.All)))
+					})
+					if len(snap.Tags.All) > 0 {
+						topTags := append([]domain.TagWithCount(nil), snap.Tags.All...)
+						sort.SliceStable(topTags, func(i, j int) bool {
+							return topTags[i].TrackCount > topTags[j].TrackCount
+						})
+						if len(topTags) > 6 {
+							topTags = topTags[:6]
 						}
-					})
-				}
+						mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider))
+						mygoui.Row(c.Key("home-digest-tags")).FillWidth().Gap(6).Wrap().AlignItems(mygoui.Center).Children(func() {
+							mygoui.Text(c, "常用标签").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+							for _, tg := range topTags {
+								item := tg
+								s.renderChoiceChip(c, tok, pal, mp, "", fmt.Sprintf("home-tag-%d", item.Tag.ID), "#"+item.Tag.Name, false, func() {
+									s.dispatch(domain.Action{Kind: domain.ActionClearTagFilter})
+									s.dispatch(domain.Action{Kind: domain.ActionCycleTagFilter, Int64Value: item.Tag.ID})
+									s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavTags})
+								})
+							}
+						})
+					}
+				})
 			})
-		})
 
-		// Conditional online plugin recommendations when a browse plugin has returned tracks.
-		if len(snap.Discover.Page.Tracks) > 0 {
+		}
+		if !snap.Settings.Home.HideDiscover && len(snap.Discover.Page.Tracks) > 0 {
 			preview := snap.Discover.Page.Tracks
 			if len(preview) > 4 {
 				preview = preview[:4]
@@ -422,9 +431,12 @@ func (s *Shell) renderAlbumCard(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 			Border(1, toColor(pal.controlBorder)).
 			Shadow(0, 6, 18, 0, toColor(shadowColor)).
 			Center()
+		if art.InViewMargin(tok.Metrics.SpaceXL) {
+			s.collectionArt.add(alb.tracks[alb.coverIndex])
+		}
 		applyButtonPose(art, mp, hovered, pressed, mygoui.Pose{Y: -2, Scale: 1.018}, mygoui.Pose{Scale: 0.975})
 		art.Children(func() {
-			if img := s.coverImage(alb.coverRef); img != nil {
+			if img := s.coverImage(alb.tracks[alb.coverIndex].CoverRef); img != nil {
 				mygoui.Image(c, img).Fill().Fit(mygoui.Cover)
 			} else {
 				mygoui.Icon(c, iconDisc).Width(36).Height(36).TextColor(toColor(pal.textMuted.WithAlpha(0.55)))
@@ -449,11 +461,11 @@ func (s *Shell) renderAlbumCard(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 
 func (s *Shell) renderAlbumsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	tracks := catalogTracks(snap)
-	if len(tracks) == 0 && !snap.LibraryBusy {
-		s.renderEmptyLibraryHero(c, tok, pal, mp, false)
+	if len(tracks) == 0 && snap.Playback.Current == nil {
+		s.renderEmptyLibraryHero(c, tok, pal, mp, snap)
 		return
 	}
-	albums := groupLibraryAlbums(tracks)
+	albums := s.catalog(snap).albumGroups(tracks)
 	if s.selectedAlbumKey != "" {
 		for _, alb := range albums {
 			if alb.key == s.selectedAlbumKey {
@@ -473,6 +485,7 @@ func (s *Shell) renderAlbumsPage(c *mygoui.Context, tok theme.Tokens, pal uiPale
 }
 
 func (s *Shell) renderAlbumDetail(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, alb albumGroup) {
+	s.collectionArt.add(alb.tracks[alb.coverIndex])
 	mygoui.Column(c.Key("album-detail-root")).FillWidth().Gap(22).Children(func() {
 		mygoui.Row(c.Key("album-detail-back-row")).FillWidth().Children(func() {
 			s.renderGhostButton(c, tok, pal, mp, "btn-album-back", "← 返回专辑", "返回专辑列表", func() {
@@ -491,7 +504,7 @@ func (s *Shell) renderAlbumDetail(c *mygoui.Context, tok theme.Tokens, pal uiPal
 				Shadow(0, 10, 28, 0, toColor(theme.Color{R: 18, G: 16, B: 12, A: 0.16})).
 				Center()
 			art.Children(func() {
-				if img := s.coverImage(alb.coverRef); img != nil {
+				if img := s.coverImage(alb.tracks[alb.coverIndex].CoverRef); img != nil {
 					mygoui.Image(c, img).Fill().Fit(mygoui.Cover)
 				} else {
 					mygoui.Icon(c, iconDisc).Width(48).Height(48).TextColor(toColor(pal.textMuted.WithAlpha(0.55)))
@@ -517,11 +530,11 @@ func (s *Shell) renderAlbumDetail(c *mygoui.Context, tok theme.Tokens, pal uiPal
 
 func (s *Shell) renderArtistsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	tracks := catalogTracks(snap)
-	if len(tracks) == 0 && !snap.LibraryBusy {
-		s.renderEmptyLibraryHero(c, tok, pal, mp, false)
+	if len(tracks) == 0 && snap.Playback.Current == nil {
+		s.renderEmptyLibraryHero(c, tok, pal, mp, snap)
 		return
 	}
-	artists := groupLibraryArtists(tracks)
+	artists := s.catalog(snap).artistGroups(tracks)
 	if s.selectedArtistKey != "" {
 		for _, ar := range artists {
 			if ar.key == s.selectedArtistKey {
@@ -559,9 +572,12 @@ func (s *Shell) renderArtistsPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 								Border(1, toColor(pal.controlBorder)).
 								Shadow(0, 5, 16, 0, toColor(theme.Color{R: 20, G: 18, B: 14, A: 0.10})).
 								Center()
+							if avatar.InViewMargin(tok.Metrics.SpaceXL) {
+								s.collectionArt.add(ar.tracks[ar.coverIndex])
+							}
 							applyButtonPose(avatar, mp, hovered, pressed, mygoui.Pose{Y: -2, Scale: 1.02}, mygoui.Pose{Scale: 0.97})
 							avatar.Children(func() {
-								if img := s.coverImage(ar.coverRef); img != nil {
+								if img := s.coverImage(ar.tracks[ar.coverIndex].CoverRef); img != nil {
 									mygoui.Image(c, img).Fill().Fit(mygoui.Cover)
 								} else {
 									mygoui.Text(c, firstRuneUpper(ar.name)).
@@ -588,6 +604,7 @@ func (s *Shell) renderArtistsPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 }
 
 func (s *Shell) renderArtistDetail(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, ar artistGroup) {
+	s.collectionArt.add(ar.tracks[ar.coverIndex])
 	mygoui.Column(c.Key("artist-detail-root")).FillWidth().Gap(22).Children(func() {
 		mygoui.Row(c.Key("artist-detail-back-row")).FillWidth().Children(func() {
 			s.renderGhostButton(c, tok, pal, mp, "btn-artist-back", "← 返回歌手", "返回歌手列表", func() {
@@ -601,7 +618,7 @@ func (s *Shell) renderArtistDetail(c *mygoui.Context, tok theme.Tokens, pal uiPa
 				Border(1, toColor(pal.controlBorder)).
 				Center()
 			avatar.Children(func() {
-				if img := s.coverImage(ar.coverRef); img != nil {
+				if img := s.coverImage(ar.tracks[ar.coverIndex].CoverRef); img != nil {
 					mygoui.Image(c, img).Fill().Fit(mygoui.Cover)
 				} else {
 					mygoui.Text(c, firstRuneUpper(ar.name)).Font(tok.Fonts.Editorial).FontSize(42).TextColor(toColor(pal.textMuted))
@@ -627,14 +644,9 @@ func (s *Shell) renderArtistDetail(c *mygoui.Context, tok theme.Tokens, pal uiPa
 
 func (s *Shell) renderFavoritesPage(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	all := catalogTracks(snap)
-	var favs []domain.Track
-	var totalMS int64
-	for _, tr := range all {
-		if snap.TrackMeta[tr.Key].Liked {
-			favs = append(favs, tr)
-			totalMS += tr.DurationMS
-		}
-	}
+	view := s.catalog(snap)
+	view.index(all, snap.TrackMeta)
+	favs, totalMS := view.liked, view.likedDuration
 	mygoui.Column(c.Key("favorites-root")).FillWidth().Gap(18).Children(func() {
 		mygoui.Row(c.Key("favorites-head")).FillWidth().AlignItems(mygoui.End).Gap(16).Children(func() {
 			mygoui.Column(c).Grow(1).MinWidth(0).Children(func() {
@@ -663,4 +675,35 @@ func (s *Shell) renderFavoritesPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 		}
 		s.renderCollectionTrackRows(c, tok, pal, mp, snap, "fav-tr", favs, "favorites", 0)
 	})
+}
+
+// Keep the current session intact: resuming must not replace the queue or
+// reopen a paused decoder at position zero.
+func (s *Shell) renderHomeListening(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+	p := snap.Playback
+	m := tok.Metrics
+	if tr := p.Current; tr != nil {
+		mygoui.Row(c.Key("home-resume")).FillWidth().AlignItems(mygoui.Center).Gap(m.SpaceMD).Padding(m.SpaceMD).Background(toColor(pal.cardBg)).Border(1, toColor(pal.divider)).Radius(m.RadiusLG).Children(func() {
+			s.renderCoverThumb(c, "resume-cover", tok, pal, tr.CoverRef, m.SpaceXL+m.SpaceMD)
+			mygoui.Column(c.Key("resume-details")).Grow(1).MinWidth(0).Gap(m.SpaceXS).Children(func() {
+				mygoui.Text(c, "继续听 · "+trackDisplayTitle(*tr)).FillWidth().SingleLine().Ellipsis("…").FontWeight(600).FontSize(m.FontBody).TextColor(toColor(pal.textPrimary))
+				detail := formatDurationMS(p.PositionMS) + " / " + formatDurationMS(p.DurationMS)
+				if tr.Artist != "" {
+					detail += "  ·  " + tr.Artist
+				}
+				mygoui.Text(c, detail).FillWidth().SingleLine().Ellipsis("…").FontSize(m.FontXS).TextColor(toColor(pal.textSecondary))
+			})
+			label := "继续播放"
+			kind := domain.ActionTogglePlayPause
+			if p.Status == domain.PlaybackPlaying || p.Status == domain.PlaybackLoading {
+				label = "正在播放"
+				kind = domain.ActionToggleNowPlaying
+			} else if p.LoadError != "" {
+				label = "重新尝试"
+			} else if p.Status == domain.PlaybackStopped {
+				label = "重新播放"
+			}
+			s.renderAccentPillButton(c, tok, pal, mp, "home-continue", nil, label, label, func() { s.dispatch(domain.Action{Kind: kind}) })
+		})
+	}
 }

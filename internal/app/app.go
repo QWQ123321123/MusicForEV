@@ -46,6 +46,7 @@ type Hooks struct {
 	OnLyricOffsetChanged func(key domain.TrackKey, offsetMS int64)
 	OnReloadThemes       func()
 	OnOpenThemesDir      func()
+	OnAutoUpdateChecks   func(bool)
 	OnCheckUpdate        func()
 	OnInstallUpdate      func()
 	OnRelaunchUpdate     func()
@@ -80,9 +81,12 @@ type Controller struct {
 	storage            domain.StorageInfo
 	wallpapers         []domain.WallpaperItem
 	wallpaperBusy      bool
+	catalogRevision    uint64
 	libraryTracks      []domain.Track
 	libraryAllTracks   []domain.Track
 	libraryBusy        bool
+	coverProgress      string
+	libraryFiltering   bool
 	libraryFilter      domain.LibraryFilter
 	trackMeta          map[domain.TrackKey]domain.TrackUserSummary
 	inspectedKey       domain.TrackKey
@@ -114,6 +118,8 @@ type Controller struct {
 	lyricsBusy         bool
 	update             domain.UpdateState
 	statusNotice       string
+	toast              string
+	toastID            uint64
 	saveSeq            uint64
 	repo               SettingsRepository
 	hooks              Hooks
@@ -159,6 +165,7 @@ func New(opts Options) *Controller {
 		settings:         normalized,
 		storage:          opts.Storage,
 		wallpapers:       live,
+		catalogRevision:  1,
 		libraryTracks:    slices.Clone(opts.LibraryTracks),
 		libraryAllTracks: slices.Clone(opts.LibraryTracks),
 		trackMeta:        map[domain.TrackKey]domain.TrackUserSummary{},
@@ -225,7 +232,13 @@ func (c *Controller) SetHooks(hooks Hooks) {
 }
 
 // Snapshot returns a safe copy of current state for a single UI view pass.
-func (c *Controller) Snapshot() domain.Snapshot {
+func (c *Controller) Snapshot() domain.Snapshot { return c.snapshot(false) }
+
+// ViewSnapshot shares immutable library data with the native view. Never mutate
+// its tracks, metadata, tags, smart results or playback queue. Other callers retain detached Snapshot().
+func (c *Controller) ViewSnapshot() domain.Snapshot { return c.snapshot(true) }
+
+func (c *Controller) snapshot(readOnly bool) domain.Snapshot {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	var plugins []domain.PluginInfo
@@ -235,8 +248,11 @@ func (c *Controller) Snapshot() domain.Snapshot {
 			plugins[i] = p.Clone()
 		}
 	}
-	var trackMeta map[domain.TrackKey]domain.TrackUserSummary
-	if len(c.trackMeta) > 0 {
+	tracks, all, trackMeta := c.libraryTracks, c.libraryAllTracks, c.trackMeta
+	tags, smart, playback := c.tags, c.smartPlaylists, c.playback
+	if !readOnly {
+		tracks, all = slices.Clone(tracks), slices.Clone(all)
+		tags, smart, playback = tags.Clone(), smart.Clone(), playback.Clone()
 		trackMeta = make(map[domain.TrackKey]domain.TrackUserSummary, len(c.trackMeta))
 		for k, v := range c.trackMeta {
 			trackMeta[k] = v.Clone()
@@ -254,33 +270,37 @@ func (c *Controller) Snapshot() domain.Snapshot {
 		CommandPaletteOpen: c.commandPaletteOpen,
 		LyricOffsetMS:      c.lyricOffsetMS,
 		StatusNotice:       c.statusNotice,
-		Storage:            c.storage,
-		Wallpapers:         slices.Clone(c.wallpapers),
-		WallpaperBusy:      c.wallpaperBusy,
-		LibraryTracks:      slices.Clone(c.libraryTracks),
-		LibraryAllTracks:   slices.Clone(c.libraryAllTracks),
-		LibraryBusy:        c.libraryBusy,
-		LibraryFilter:      c.libraryFilter.Clone(),
-		TrackMeta:          trackMeta,
-		InspectedKey:       c.inspectedKey,
-		Playlists:          c.playlists.Clone(),
-		Tags:               c.tags.Clone(),
-		SmartPlaylists:     c.smartPlaylists.Clone(),
-		Relink:             c.relink.Clone(),
-		Stats:              c.stats.Clone(),
-		Playback:           c.playback.Clone(),
-		Cache:              c.cacheStats,
-		Downloads:          domain.CloneDownloadRecords(c.downloads),
-		DownloadByKey:      maps.Clone(c.downloadByKey),
-		Plugins:            plugins,
-		SelectedPluginID:   c.selectedPluginID,
-		ImportPreview:      c.importPreview.Clone(),
-		Market:             c.market.Clone(),
-		Discover:           c.discover.Clone(),
-		Search:             c.search.Clone(),
-		CurrentLyrics:      c.currentLyrics.Clone(),
-		LyricsBusy:         c.lyricsBusy,
-		Update:             c.update.Clone(),
+		Toast:              c.toast, ToastID: c.toastID,
+		Storage:          c.storage,
+		Wallpapers:       slices.Clone(c.wallpapers),
+		WallpaperBusy:    c.wallpaperBusy,
+		CatalogRevision:  c.catalogRevision,
+		LibraryTracks:    tracks,
+		LibraryAllTracks: all,
+		LibraryBusy:      c.libraryBusy,
+		CoverProgress:    c.coverProgress,
+		LibraryFiltering: c.libraryFiltering,
+		LibraryFilter:    c.libraryFilter.Clone(),
+		TrackMeta:        trackMeta,
+		InspectedKey:     c.inspectedKey,
+		Playlists:        c.playlists.Clone(),
+		Tags:             tags,
+		SmartPlaylists:   smart,
+		Relink:           c.relink.Clone(),
+		Stats:            c.stats.Clone(),
+		Playback:         playback,
+		Cache:            c.cacheStats,
+		Downloads:        domain.CloneDownloadRecords(c.downloads),
+		DownloadByKey:    maps.Clone(c.downloadByKey),
+		Plugins:          plugins,
+		SelectedPluginID: c.selectedPluginID,
+		ImportPreview:    c.importPreview.Clone(),
+		Market:           c.market.Clone(),
+		Discover:         c.discover.Clone(),
+		Search:           c.search.Clone(),
+		CurrentLyrics:    c.currentLyrics.Clone(),
+		LyricsBusy:       c.lyricsBusy,
+		Update:           c.update.Clone(),
 	}
 }
 
@@ -354,6 +374,12 @@ func (c *Controller) SetWallpaperBusy(busy bool) {
 	c.mu.Unlock()
 }
 
+func (c *Controller) SetCoverProgress(progress string) {
+	c.mu.Lock()
+	c.coverProgress = progress
+	c.mu.Unlock()
+}
+
 // SetLibraryBusy toggles the scanning indicator for local folder imports.
 func (c *Controller) SetLibraryBusy(busy bool) {
 	c.mu.Lock()
@@ -361,10 +387,21 @@ func (c *Controller) SetLibraryBusy(busy bool) {
 	c.mu.Unlock()
 }
 
+// Discard old bulk-action targets as soon as a different query is requested.
+func (c *Controller) beginLibraryFilterLocked() {
+	c.libraryTracks = nil
+	c.libraryFiltering = c.hooks.OnLibraryAction != nil
+	if len(c.libraryAllTracks) == 0 {
+		c.catalogRevision++
+	}
+}
+
 // SetLibraryTracks replaces the visible library track list snapshot.
 func (c *Controller) SetLibraryTracks(tracks []domain.Track) {
 	c.mu.Lock()
+	c.libraryFiltering = false
 	c.libraryTracks = slices.Clone(tracks)
+	c.catalogRevision++
 	c.mu.Unlock()
 }
 
@@ -372,23 +409,66 @@ func (c *Controller) SetLibraryTracks(tracks []domain.Track) {
 func (c *Controller) SetLibraryAllTracks(tracks []domain.Track) {
 	c.mu.Lock()
 	c.libraryAllTracks = slices.Clone(tracks)
+	c.catalogRevision++
 	c.mu.Unlock()
 }
 
-// PatchLibraryTrackCover updates one track's artwork reference in both library
-// snapshots after a background cover fallback resolves, avoiding a full reload.
+// PatchLibraryTrackCover publishes a background match to every local projection.
+// Library, tags and smart lists share immutable slices with previous ViewSnapshots.
 func (c *Controller) PatchLibraryTrackCover(key domain.TrackKey, coverRef string) {
 	if key == "" || coverRef == "" {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, tracks := range [][]domain.Track{c.libraryTracks, c.libraryAllTracks} {
-		for i := range tracks {
-			if tracks[i].Key == key {
-				tracks[i].CoverRef = coverRef
+	changed := false
+	for _, list := range []*[]domain.Track{&c.libraryTracks, &c.libraryAllTracks, &c.tags.Tracks, &c.smartPlaylists.Tracks, &c.search.Tracks} {
+		var next []domain.Track
+		for i := range *list {
+			tr := &(*list)[i]
+			if tr.Key != key || tr.CoverRef == coverRef || strings.HasPrefix(tr.CoverRef, domain.LockedCoverPrefix) {
+				continue
+			}
+			if next == nil {
+				next = slices.Clone(*list)
+			}
+			next[i].CoverRef = coverRef
+		}
+		if next != nil {
+			*list = next
+			changed = true
+		}
+	}
+	// Playlist entries and summaries are detached by both snapshot accessors.
+	// Repeated songs may occupy several positions. Use the entry's playlist ID,
+	// since the selection can already have moved while the new list is loading.
+	var first *domain.Track
+	var playlistID int64
+	for _, e := range c.playlists.Entries {
+		tr := e.Track
+		if tr == nil {
+			continue
+		}
+		if tr.Key == key && tr.CoverRef != coverRef && !strings.HasPrefix(tr.CoverRef, domain.LockedCoverPrefix) {
+			tr.CoverRef = coverRef
+			playlistID = e.Item.PlaylistID
+			changed = true
+		}
+		if first == nil && tr.CoverRef != "" {
+			first = tr
+		}
+	}
+	if playlistID != 0 && first != nil {
+		for i := range c.playlists.Items {
+			summary := &c.playlists.Items[i]
+			if summary.Playlist.ID == playlistID {
+				summary.CoverRef, summary.CoverSourceID = first.CoverRef, first.SourceID
+				break
 			}
 		}
+	}
+	if changed {
+		c.catalogRevision++
 	}
 }
 
@@ -400,6 +480,7 @@ func (c *Controller) SetTrackMeta(meta map[domain.TrackKey]domain.TrackUserSumma
 		next[k] = v.Clone()
 	}
 	c.trackMeta = next
+	c.catalogRevision++
 	c.mu.Unlock()
 }
 
@@ -493,6 +574,13 @@ func (c *Controller) SetPlayback(pb domain.PlaybackSnapshot) {
 	c.mu.Unlock()
 }
 
+// UpdateState reads only the updater projection, without cloning the library.
+func (c *Controller) UpdateState() domain.UpdateState {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.update.Clone()
+}
+
 // SetUpdateState replaces the in-app update flow projection. The update host
 // calls it from the window thread after network work completes.
 func (c *Controller) SetUpdateState(state domain.UpdateState) {
@@ -527,6 +615,13 @@ func (c *Controller) SetDownloads(records []domain.DownloadRecord) {
 		index[rec.TrackKey] = rec
 	}
 	c.mu.Lock()
+	for _, r := range cloned {
+		if r.Status == domain.DownloadCompleted && c.downloadByKey[r.TrackKey].IsActive() {
+			c.toast = "下载完成 · " + r.Title
+			c.toastID++
+			break
+		}
+	}
 	c.downloads = cloned
 	c.downloadByKey = index
 	c.mu.Unlock()
@@ -557,6 +652,14 @@ func (c *Controller) ApplyCacheDir(customDir string, storage domain.StorageInfo,
 	c.mu.Unlock()
 
 	c.enqueueSave(saveRequest{seq: seq, settings: snap})
+}
+
+// SetToast publishes transient success feedback separately from actionable errors.
+func (c *Controller) SetToast(msg string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.toast = msg
+	c.toastID++
 }
 
 // SetNotice displays a non-fatal banner message in the main workspace.
@@ -809,9 +912,27 @@ func (c *Controller) SetDiscover(state domain.DiscoverState) {
 
 // SetSearch replaces the Search view state snapshot.
 func (c *Controller) SetSearch(state domain.SearchState) {
+	next := state.Clone()
 	c.mu.Lock()
-	c.search = state.Clone()
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	// Each provider republishes the entire batch, including the local rows as
+	// they were at query time. A new search first publishes an empty batch.
+	prev := &c.search
+	if prev.Busy && prev.Query == next.Query && prev.SourceID == next.SourceID && prev.Kind == next.Kind && prev.Page == next.Page && len(next.Tracks) > 0 {
+		resolved := make(map[domain.TrackKey]string)
+		for _, tr := range prev.Tracks {
+			if tr.SourceID == "local" && tr.Key != "" && tr.CoverRef != "" {
+				resolved[tr.Key] = tr.CoverRef
+			}
+		}
+		for i := range next.Tracks {
+			tr := &next.Tracks[i]
+			if tr.SourceID == "local" && tr.CoverRef == "" {
+				tr.CoverRef = resolved[tr.Key]
+			}
+		}
+	}
+	c.search = next
 }
 
 // SetLyrics publishes the active track's resolved lyric document and loading flag.
@@ -948,6 +1069,7 @@ func (c *Controller) Dispatch(action domain.Action) {
 		lyricOffsetVal    int64
 		reloadThemesHook  func()
 		openThemesDirHook func()
+		autoUpdateHook    func(bool)
 		checkUpdateHook   func()
 		installUpdateHook func()
 		relaunchUpdHook   func()
@@ -1259,6 +1381,29 @@ func (c *Controller) Dispatch(action domain.Action) {
 			forwardedPlayback.FloatValue = v
 			playbackHook = c.hooks.OnPlaybackAction
 		}
+	case domain.ActionLibraryWidth:
+		if action.Index >= 40 && action.Index <= 80 && c.settings.LibraryTitlePercent != action.Index {
+			c.settings.LibraryTitlePercent = action.Index
+			shouldSave = true
+		}
+	case domain.ActionLibraryAnchor:
+		if c.settings.LibraryAnchor != action.TrackKey {
+			c.settings.LibraryAnchor = action.TrackKey
+			shouldSave = true
+		}
+	case domain.ActionSetHomePreferences:
+		if c.settings.Home != action.Home {
+			c.settings.Home = action.Home
+			shouldSave = true
+		}
+	case domain.ActionSetSound:
+		sound := action.Sound.Normalized()
+		if c.settings.Sound != sound {
+			c.settings.Sound = sound
+			shouldSave = true
+			forwardedPlayback = domain.Action{Kind: domain.ActionSetSound, Sound: sound}
+			playbackHook = c.hooks.OnPlaybackAction
+		}
 	case domain.ActionTogglePreservesPitch:
 		next := !c.settings.PreservesPitch
 		c.settings.PreservesPitch = next
@@ -1299,8 +1444,15 @@ func (c *Controller) Dispatch(action domain.Action) {
 			c.settings.AutoPauseOnDeviceLost = action.BoolValue
 			shouldSave = true
 		}
+	case domain.ActionSetAutoUpdateChecks:
+		disabled := !action.BoolValue
+		if c.settings.DisableAutoUpdateChecks != disabled {
+			c.settings.DisableAutoUpdateChecks = disabled
+			shouldSave = true
+			autoUpdateHook = c.hooks.OnAutoUpdateChecks
+		}
 	case domain.ActionCheckUpdate:
-		if !c.update.Checking && !c.update.Downloading {
+		if !c.update.Checking && !c.update.Downloading && !c.update.Installed {
 			c.update = domain.UpdateState{
 				CurrentVersion: c.update.CurrentVersion,
 				Checking:       true,
@@ -1360,6 +1512,7 @@ func (c *Controller) Dispatch(action domain.Action) {
 				filter.Artist = value
 			}
 			c.libraryFilter = filter
+			c.beginLibraryFilterLocked()
 			c.tags.Filter = domain.LibraryFilter{}
 			c.section = domain.NavLibrary
 			c.nowPlayingOpen = false
@@ -1379,6 +1532,10 @@ func (c *Controller) Dispatch(action domain.Action) {
 		domain.ActionEnqueueTrack,
 		domain.ActionRemoveQueueIndex,
 		domain.ActionClearQueue,
+		domain.ActionUndoClearQueue,
+		domain.ActionDedupeQueue,
+		domain.ActionMoveQueue,
+		domain.ActionSetSleepTimer,
 		domain.ActionPrepareTrack,
 		domain.ActionCancelTrackPrepare,
 		domain.ActionTogglePlayPause,
@@ -1535,6 +1692,7 @@ func (c *Controller) Dispatch(action domain.Action) {
 	case domain.ActionSetLibraryFilter:
 		if action.LibraryFilter != nil {
 			c.libraryFilter = action.LibraryFilter.Clone()
+			c.beginLibraryFilterLocked()
 			forwardedLibrary = action
 			cp := c.libraryFilter.Clone()
 			forwardedLibrary.LibraryFilter = &cp
@@ -1609,6 +1767,7 @@ func (c *Controller) Dispatch(action domain.Action) {
 		domain.ActionDeleteSmartPlaylist,
 		domain.ActionConfirmRelink,
 		domain.ActionRefreshStats,
+		domain.ActionCoverBatch, domain.ActionReplaceCover, domain.ActionLockCover, domain.ActionUnlockCover, domain.ActionRestoreBackup,
 		domain.ActionExportBackup,
 		domain.ActionImportBackup:
 		forwardedLibrary = action
@@ -1694,6 +1853,9 @@ func (c *Controller) Dispatch(action domain.Action) {
 	}
 	if openThemesDirHook != nil {
 		openThemesDirHook()
+	}
+	if autoUpdateHook != nil {
+		autoUpdateHook(action.BoolValue)
 	}
 	if checkUpdateHook != nil {
 		checkUpdateHook()

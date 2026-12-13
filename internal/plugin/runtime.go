@@ -1327,7 +1327,12 @@ func (i *Instance) OpenStream(ctx context.Context, track domain.Track) (*source.
 				MaxBytes:   cand.SizeBytes,
 			})
 			if oerr != nil {
-				lastErr = errors.New(RedactText(oerr.Error()))
+				msg := RedactText(oerr.Error())
+				if source.TemporaryStreamFailure(oerr) {
+					lastErr = domain.TemporaryStreamError(msg)
+				} else {
+					lastErr = errors.New(msg)
+				}
 				continue
 			}
 			var notice string

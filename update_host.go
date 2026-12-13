@@ -14,56 +14,135 @@ import (
 	"musicforev/internal/updater"
 )
 
+const (
+	firstUpdateCheck    = 8 * time.Second
+	updateCheckInterval = 6 * time.Hour
+)
+
+type updateRequest struct {
+	automatic bool
+	cancel    context.CancelFunc
+}
+
 // updateHost owns the in-app update check and signed in-place install. All
 // network and disk work runs off the UI thread; state reaches the UI through
 // win.Update and the controller projection.
 type updateHost struct {
-	win  *mygo.Window
-	ctrl *app.Controller
+	post          func(func())
+	checkFeed     func(context.Context) (*mygo.Update, error)
+	beforeInstall func(context.Context) error
+	ctrl          *app.Controller
 
-	mu       sync.Mutex
-	checking bool
-	pending  *mygo.Update
-	cancel   context.CancelFunc
-	closed   bool
+	mu            sync.Mutex
+	request       *updateRequest
+	autoCancel    context.CancelFunc
+	pending       *mygo.Update
+	installCancel context.CancelFunc
+	closed        bool
 }
 
 func newUpdateHost(win *mygo.Window, ctrl *app.Controller) *updateHost {
 	mygo.Updater.SetSource(updater.NewSource(updater.Options{}))
-	h := &updateHost{win: win, ctrl: ctrl}
+	h := &updateHost{post: win.Update, ctrl: ctrl, checkFeed: mygo.Updater.Check}
 	ctrl.SetUpdateState(domain.UpdateState{CurrentVersion: mygo.App.Version()})
 	return h
 }
 
-// Check asks the feed for a newer signed release. Failures stay in the update
-// card instead of a modal so the user can retry without losing context.
-func (h *updateHost) Check() {
+// SetAutoChecks starts one low-frequency schedule. Manual checks remain
+// available even if the user opts out of background network requests.
+func (h *updateHost) SetAutoChecks(enabled bool) {
 	h.mu.Lock()
-	if h.closed || h.checking {
+	defer h.mu.Unlock()
+	if !enabled {
+		h.stopAutoChecksLocked()
+		return
+	}
+	if h.closed || h.autoCancel != nil || mygo.IsDev() {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	h.autoCancel = cancel
+	go func() {
+		timer := time.NewTimer(firstUpdateCheck)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+				h.post(func() {
+					if ctx.Err() == nil {
+						h.check(true)
+					}
+				})
+				timer.Reset(updateCheckInterval)
+			}
+		}
+	}()
+}
+
+func (h *updateHost) stopAutoChecksLocked() {
+	if h.autoCancel != nil {
+		h.autoCancel()
+		h.autoCancel = nil
+	}
+	if h.request != nil && h.request.automatic {
+		h.cancelCheckLocked()
+	}
+}
+
+func (h *updateHost) cancelCheckLocked() {
+	if h.request != nil {
+		h.request.cancel()
+		h.request = nil
+	}
+}
+
+// Check joins an in-flight automatic request rather than hitting the feed twice.
+func (h *updateHost) Check() { h.check(false) }
+
+func (h *updateHost) check(automatic bool) {
+	before := h.ctrl.UpdateState()
+	h.mu.Lock()
+	if h.closed || h.installCancel != nil || before.Downloading || before.Installed || (automatic && h.autoCancel == nil) {
 		h.mu.Unlock()
 		return
 	}
-	h.checking = true
+	if h.request != nil {
+		if !automatic {
+			h.request.automatic = false
+		}
+		h.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	req := &updateRequest{automatic: automatic, cancel: cancel}
+	h.request = req
 	h.mu.Unlock()
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
-		up, err := mygo.Updater.Check(ctx)
-
-		h.win.Update(func() {
+		up, err := h.checkFeed(ctx)
+		h.post(func() {
 			h.mu.Lock()
-			h.checking = false
-			closed := h.closed
-			if err == nil {
+			// A disabled schedule, installation or shutdown invalidates late results.
+			if h.closed || h.request != req {
+				h.mu.Unlock()
+				return
+			}
+			h.request = nil
+			if req.automatic && (err != nil || (before.Available != nil && up != nil && before.Available.Version == up.Version)) {
+				h.mu.Unlock()
+				return
+			}
+			if err != nil {
+				h.pending = nil
+			} else {
 				h.pending = up
 			}
 			h.mu.Unlock()
-			if closed {
-				return
-			}
 			state := domain.UpdateState{
-				CurrentVersion: h.currentVersion(),
+				CurrentVersion: before.CurrentVersion,
 				Checked:        true,
 			}
 			switch {
@@ -91,18 +170,20 @@ func (h *updateHost) Check() {
 // next to the running executable. The new version starts after Relaunch.
 func (h *updateHost) Install() {
 	h.mu.Lock()
-	if h.closed || h.pending == nil {
+	if h.closed || h.pending == nil || h.installCancel != nil {
 		h.mu.Unlock()
 		return
 	}
+	h.cancelCheckLocked()
 	up := h.pending
 	ctx, cancel := context.WithCancel(context.Background())
-	h.cancel = cancel
+	h.installCancel = cancel
 	h.mu.Unlock()
 
 	go func() {
+		defer cancel()
 		var lastEmit atomic.Int64
-		err := up.Install(ctx, func(downloaded, total int64) {
+		progress := func(downloaded, total int64) {
 			if total > 0 && downloaded < total {
 				now := time.Now().UnixMilli()
 				if now-lastEmit.Load() < 160 {
@@ -110,24 +191,33 @@ func (h *updateHost) Install() {
 				}
 				lastEmit.Store(now)
 			}
-			h.win.Update(func() {
+			h.post(func() {
 				h.mu.Lock()
 				closed := h.closed
 				h.mu.Unlock()
 				if closed {
 					return
 				}
-				state := h.ctrl.Snapshot().Update
+				state := h.ctrl.UpdateState()
 				state.Downloading = true
 				state.Downloaded = downloaded
 				state.Total = total
 				h.ctrl.SetUpdateState(state)
 			})
-		})
-
-		h.win.Update(func() {
+		}
+		var err error
+		if h.beforeInstall != nil {
+			backupCtx, stop := context.WithTimeout(ctx, 45*time.Second)
+			err = h.beforeInstall(backupCtx)
+			stop()
+		}
+		backupFailed := err != nil
+		if !backupFailed {
+			err = up.Install(ctx, progress)
+		}
+		h.post(func() {
 			h.mu.Lock()
-			h.cancel = nil
+			h.installCancel = nil
 			closed := h.closed
 			if err == nil {
 				h.pending = nil
@@ -136,9 +226,11 @@ func (h *updateHost) Install() {
 			if closed {
 				return
 			}
-			state := h.ctrl.Snapshot().Update
+			state := h.ctrl.UpdateState()
 			state.Downloading = false
-			if err != nil {
+			if backupFailed {
+				state.Error = "无法创建更新前备份，已取消安装：" + err.Error()
+			} else if err != nil {
 				state.Error = "下载或安装更新失败：" + friendlyUpdateError(err)
 			} else {
 				state.Error = ""
@@ -155,24 +247,18 @@ func (h *updateHost) Relaunch() {
 	mygo.App.Relaunch()
 }
 
-// Close cancels an install in progress during application shutdown.
+// Close stops the schedule, checks and any install during shutdown.
 func (h *updateHost) Close() {
 	h.mu.Lock()
 	h.closed = true
-	cancel := h.cancel
-	h.cancel = nil
+	h.stopAutoChecksLocked()
+	h.cancelCheckLocked()
+	cancel := h.installCancel
+	h.installCancel = nil
 	h.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-}
-
-func (h *updateHost) currentVersion() string {
-	v := h.ctrl.Snapshot().Update.CurrentVersion
-	if v == "" {
-		v = mygo.App.Version()
-	}
-	return v
 }
 
 func friendlyUpdateError(err error) string {

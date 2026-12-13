@@ -166,3 +166,18 @@ func TestRunSearchTasksReportsProviderTimeout(t *testing.T) {
 		t.Fatalf("fast source results missing after peer timeout: %+v", final.Tracks)
 	}
 }
+
+func TestCollectionDetailMetadataKeepsArtwork(t *testing.T) {
+	card := domain.CatalogCollection{ID: "album", SourceID: "demo", Title: "Card", CoverURL: "https://example.invalid/card.png"}
+	detail := domain.CatalogCollection{ID: card.ID, Title: "Detail"}
+	if got := collectionDetailMetadata(card, detail); got.Title != detail.Title || got.CoverURL != card.CoverURL || got.SourceID != card.SourceID {
+		t.Fatal(got)
+	}
+	detail.CoverURL = "https://example.invalid/full.png"
+	for _, title := range []string{"Detail", ""} {
+		detail.Title = title
+		if got := collectionDetailMetadata(card, detail); got.CoverURL != detail.CoverURL || got.SourceID != card.SourceID || got.Title == "" {
+			t.Fatal(got)
+		}
+	}
+}

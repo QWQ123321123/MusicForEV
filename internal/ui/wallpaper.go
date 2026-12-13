@@ -110,7 +110,7 @@ func (s *Shell) activeEditSlot(tok theme.Tokens) domain.WallpaperSlot {
 	return s.editSlot
 }
 
-func (s *Shell) renderWallpaperBackdrop(c *mygoui.Context, tok theme.Tokens, mp motionProfile, wp domain.WallpaperSettings, activeID string, media WallpaperMedia) {
+func (s *Shell) renderWallpaperBackdrop(c *mygoui.Context, tok theme.Tokens, mp motionProfile, wp domain.WallpaperSettings, activeID string, media WallpaperMedia, usePlaybackWallpaper bool) {
 	mygoui.Box(c.Key("wallpaper-stage")).
 		Absolute().
 		Top(0).
@@ -158,6 +158,10 @@ func (s *Shell) renderWallpaperBackdrop(c *mygoui.Context, tok theme.Tokens, mp 
 						}
 					})
 
+				// Now Playing applies its own uniform scrim to this same image or video.
+				if usePlaybackWallpaper {
+					return
+				}
 				scrim := tok.Colors.WindowBg.WithAlpha(float32(wp.ScrimOpacity))
 				mygoui.Box(c.Key("wallpaper-scrim")).
 					Absolute().
@@ -388,7 +392,7 @@ func (s *Shell) renderWallpaperSettingsCard(c *mygoui.Context, tok theme.Tokens,
 			})
 		})
 
-		s.renderSettingRow(c, tok, pal, "row-wp-overlay", "同步用于正在播放浮层", "默认关闭，保持播放浮层的独立纸感。", func() {
+		s.renderSettingRow(c, tok, pal, "row-wp-overlay", "同步用于正在播放浮层", "开启后，播放页以壁纸为背景，不叠加主界面或流体效果。", func() {
 			label := "仅主界面"
 			if wp.ApplyToNowPlaying {
 				label = "已同步浮层"

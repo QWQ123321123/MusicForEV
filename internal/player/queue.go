@@ -317,7 +317,7 @@ func (q *queueState) Current() (domain.Track, bool) {
 
 // UpdateTrackCover patches the cached cover reference for every queued copy of key.
 func (q *queueState) UpdateTrackCover(key domain.TrackKey, coverRef string) bool {
-	if key == "" || coverRef == "" {
+	if key == "" {
 		return false
 	}
 	changed := false

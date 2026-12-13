@@ -3,18 +3,24 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"io"
+	"os"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 	"musicforev/internal/source"
+	"musicforev/internal/store"
 )
 
 const (
 	localCoverLookupTimeout = 15 * time.Second
 	localCoverSaveTimeout   = 3 * time.Second
+	localCoverRetryDelay    = 5 * time.Minute
 	localCoverMaxDurationMS = 8_000
 	// maxMissingCoverResolve bounds automatic startup artwork lookups so a
 	// library with many art-less local files does not flood plugin searches.
@@ -22,152 +28,221 @@ const (
 	maxMissingCoverResolve = 32
 )
 
-// ensureLocalCover starts a background plugin lookup when a local track has neither
-// embedded nor folder artwork. Must be called on the UI main thread: the in-flight and
-// negative-result maps are owned by it, and every result is committed through win.Update.
-func (h *audioHost) ensureLocalCover(track domain.Track) {
-	if h == nil || h.closed || h.st == nil || h.engine == nil {
-		return
+// ensureLocalCover is called by the window thread. Only the bounded workers
+// read files, query SQLite or invoke a provider.
+func (h *audioHost) ensureLocalCover(track domain.Track) bool {
+	if h == nil || h.closed || h.st == nil || h.engine == nil || track.SourceID != source.LocalSourceID || track.Key == "" || track.CoverRef != "" || !track.Available {
+		return false
 	}
-	if track.SourceID != source.LocalSourceID || track.Key == "" || track.CoverRef != "" {
-		return
+	if h.coverResolveInFlight[track.Key] || time.Now().Before(h.coverResolveMisses[track.Key]) {
+		return false
 	}
-	if h.coverProviders == nil || h.remoteCoverFetcher == nil {
-		return
+	var providers []source.SearchProvider
+	if h.coverProviders != nil && h.remoteCoverFetcher != nil {
+		providers = h.coverProviders()
 	}
-	if h.coverResolveInFlight[track.Key] || h.coverResolveMisses[track.Key] {
-		return
+	if h.coverResolveCtx == nil {
+		h.coverResolveCtx, h.coverResolveCancel = context.WithCancel(context.Background())
 	}
-	providers := h.coverProviders()
-	if len(providers) == 0 {
-		return
-	}
+	parent, gen := h.coverResolveCtx, h.coverResolveGen
 	h.coverResolveInFlight[track.Key] = true
 	go func() {
-		if h.coverResolveSem != nil {
-			h.coverResolveSem <- struct{}{}
+		select {
+		case h.coverResolveSem <- struct{}{}:
 			defer func() { <-h.coverResolveSem }()
-		}
-		h.resolveLocalCover(track, providers)
-	}()
-}
-
-// RequestMissingLocalCovers starts fallback artwork lookups for a bounded
-// batch of in-library local tracks that have no embedded or folder cover. It
-// must be called on the UI main thread. Repeat calls are cheap: in-flight and
-// negative results are remembered until plugins are reloaded.
-func (h *audioHost) RequestMissingLocalCovers(tracks []domain.Track, limit int) {
-	if h == nil || h.closed || limit <= 0 {
-		return
-	}
-	started := 0
-	for _, tr := range tracks {
-		if started >= limit {
+		case <-parent.Done():
 			return
 		}
-		if tr.SourceID != source.LocalSourceID || tr.Key == "" || tr.CoverRef != "" {
-			continue
+		if parent.Err() != nil {
+			return
 		}
-		if h.coverResolveInFlight[tr.Key] || h.coverResolveMisses[tr.Key] {
-			continue
+		name := h.resolveLocalCover(parent, track, providers)
+		if parent.Err() != nil {
+			return
 		}
-		h.ensureLocalCover(tr)
-		started++
+		h.win.Update(func() {
+			if h.closed || gen != h.coverResolveGen {
+				return
+			}
+			delete(h.coverResolveInFlight, track.Key)
+			defer h.pumpMissingViewport()
+			if name == "" {
+				h.coverResolveMisses[track.Key] = time.Now().Add(localCoverRetryDelay)
+				return
+			}
+			delete(h.coverResolveMisses, track.Key)
+			h.engine.UpdateTrackCover(track.Key, name)
+			h.ctrl.PatchLibraryTrackCover(track.Key, name)
+			h.prefetchCoverRefs([]string{name})
+		})
+	}()
+	return true
+}
+
+// RequestMissingLocalCovers bounds both the batch and queued work across refreshes.
+func (h *audioHost) RequestMissingLocalCovers(tracks []domain.Track, limit int) {
+	if h == nil || h.closed {
+		return
+	}
+	limit = min(limit, maxMissingCoverResolve-len(h.coverResolveInFlight))
+	for _, tr := range tracks {
+		if limit <= 0 {
+			return
+		}
+		if h.ensureLocalCover(tr) {
+			limit--
+		}
 	}
 }
 
-// clearCoverMisses allows retries after plugins are enabled, disabled, or reloaded.
+// A rescan or change of plugins invalidates both misses and queued lookups.
 func (h *audioHost) clearCoverMisses() {
 	if h == nil {
 		return
 	}
+	if h.coverResolveCancel != nil {
+		h.coverResolveCancel()
+	}
+	h.coverResolveCtx, h.coverResolveCancel = nil, nil
+	h.coverResolveGen++
+	h.viewportMissing = nil
 	clear(h.coverResolveMisses)
+	clear(h.coverResolveInFlight)
 }
 
-// resolveLocalCover searches enabled plugins for an exact metadata match, downloads the
-// matched cover through that plugin's NetGuard, persists it in the covers cache, and patches
-// the live queue so the Now Playing artwork refreshes without waiting for the next track.
-func (h *audioHost) resolveLocalCover(track domain.Track, providers []source.SearchProvider) {
-	ctx, cancel := context.WithTimeout(context.Background(), localCoverLookupTimeout)
+func (h *audioHost) resolveLocalCover(parent context.Context, track domain.Track, providers []source.SearchProvider) string {
+	ctx, cancel := context.WithTimeout(parent, localCoverLookupTimeout)
 	defer cancel()
-
-	coverName := ""
-	for _, p := range providers {
-		if p == nil || ctx.Err() != nil {
-			continue
-		}
-		pluginID, coverURL := findProviderCover(ctx, track, p)
-		if coverURL == "" {
-			continue
-		}
-		raw, err := h.remoteCoverFetcher(ctx, pluginID, coverURL)
-		if err != nil || !looksLikeCoverImage(raw) {
-			continue
-		}
-		if name := source.PersistCoverBytes(h.currentPaths().CoversCacheDir, raw, ""); name != "" {
-			coverName = name
+	dir := h.currentPaths().CoversCacheDir
+	// A refresh may have read the track just before a previous lookup committed.
+	existing, err := h.st.GetTracksByKeys(ctx, []domain.TrackKey{track.Key})
+	current, ok := existing[track.Key]
+	if err != nil || !ok || current.Title != track.Title || current.Artist != track.Artist || current.Album != track.Album || current.DurationMS != track.DurationMS {
+		return ""
+	}
+	if current.CoverRef != "" {
+		return current.CoverRef
+	}
+	name := h.downloadArtwork(ctx, dir, current)
+	deadline, _ := ctx.Deadline()
+	for i, p := range providers {
+		if name != "" || ctx.Err() != nil {
 			break
 		}
-	}
-
-	if coverName != "" {
-		saveCtx, saveCancel := context.WithTimeout(context.Background(), localCoverSaveTimeout)
-		err := h.st.UpdateTrackCoverRef(saveCtx, track.Key, coverName)
-		saveCancel()
-		if err != nil {
-			coverName = ""
+		if p == nil {
+			continue
 		}
-	}
-
-	h.win.Update(func() {
-		if h.closed {
-			return
+		// Do not let one slow source consume the budget for all remaining sources.
+		attempt, stop := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(providers)-i))
+		pid, ref := findProviderCover(attempt, track, p)
+		if ref != "" && attempt.Err() == nil {
+			name = h.cacheLocalArtwork(attempt, dir, pid, ref)
 		}
-		delete(h.coverResolveInFlight, track.Key)
-		if coverName == "" {
-			if h.coverResolveMisses == nil {
-				h.coverResolveMisses = map[domain.TrackKey]bool{}
+		stop()
+	}
+	if name == "" || parent.Err() != nil {
+		return ""
+	}
+	saveCtx, saveCancel := context.WithTimeout(parent, localCoverSaveTimeout)
+	defer saveCancel()
+	saved, err := h.st.FillLocalCover(saveCtx, track, name)
+	if err != nil || !saved {
+		return ""
+	}
+	return name
+}
+
+func (h *audioHost) downloadArtwork(ctx context.Context, dir string, track domain.Track) string {
+	var extra domain.LocalTrackExtra
+	if json.Unmarshal([]byte(track.ExtraJSON), &extra) != nil || extra.Path == "" {
+		return ""
+	}
+	info, err := os.Stat(extra.Path)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	pid, ref, err := h.st.DownloadCover(ctx, extra.Path, info.Size())
+	if err != nil || pid == "" || !isRemoteCoverURL(ref) {
+		return ""
+	}
+	attempt, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return h.cacheLocalArtwork(attempt, dir, pid, ref)
+}
+
+// Copy valid cached artwork to a content-addressed local name, even offline.
+// An uncached URL must still go through the original plugin's guarded fetcher.
+func (h *audioHost) cacheLocalArtwork(ctx context.Context, dir, pid, ref string) string {
+	persist := func(data []byte) string {
+		if ctx.Err() != nil || !looksLikeCoverImage(data) || len(data) > 4<<20 || !validCoverSize(data) {
+			return ""
+		}
+		if _, err := mygoui.DecodeBitmapScaled(data, coverDecodeMaxSide); err != nil {
+			return ""
+		}
+		return source.PersistCoverBytes(dir, data, "")
+	}
+	if path, err := store.ResolveWallpaperFile(dir, remoteCoverDiskFilename(pid, ref)); err == nil {
+		if f, err := os.Open(path); err == nil {
+			raw, err := io.ReadAll(io.LimitReader(f, (4<<20)+1))
+			_ = f.Close()
+			if err == nil {
+				if name := persist(raw); name != "" {
+					return name
+				}
 			}
-			h.coverResolveMisses[track.Key] = true
-			return
 		}
-		// Patch the queue even when the user has already skipped away: the persisted
-		// ref covers restarts, and the queue copy needs it if the track is replayed.
-		h.engine.UpdateTrackCover(track.Key, coverName)
-		// The library row reads an immutable snapshot; update it and decode the
-		// freshly cached cover so the artwork appears without a full reload.
-		h.ctrl.PatchLibraryTrackCover(track.Key, coverName)
-		h.prefetchCoverRefs([]string{coverName})
-	})
+	}
+	if ctx.Err() != nil || h.remoteCoverFetcher == nil {
+		return ""
+	}
+	raw, err := h.remoteCoverFetcher(ctx, pid, ref)
+	if err != nil {
+		return ""
+	}
+	return persist(raw)
 }
 
 // findProviderCover searches one plugin and returns its ID plus the best exact-match cover URL.
 func findProviderCover(ctx context.Context, track domain.Track, p source.SearchProvider) (string, string) {
-	query := strings.TrimSpace(track.Title)
+	title := strings.TrimSpace(track.Title)
+	if title == "" {
+		return "", ""
+	}
 	artist := strings.TrimSpace(track.Artist)
 	if artist != "" && artist != "未知艺人" {
-		query = strings.TrimSpace(query + " " + artist)
+		ref, err := searchCover(ctx, track, p, title+" "+artist)
+		if err != nil {
+			return "", ""
+		}
+		if ref != "" {
+			return p.ID(), ref
+		}
 	}
-	if query == "" {
+	// Some providers do not accept combined queries. Only relax the query,
+	// never the artist, title and duration checks on returned candidates.
+	if ctx.Err() != nil {
 		return "", ""
 	}
+	ref, _ := searchCover(ctx, track, p, title)
+	if ref == "" {
+		return "", ""
+	}
+	return p.ID(), ref
+}
+
+func searchCover(ctx context.Context, track domain.Track, p source.SearchProvider, query string) (string, error) {
 	page, err := p.Search(ctx, query, domain.CatalogTrack, 1)
 	if err != nil {
-		return "", ""
+		return "", err
 	}
-	best := domain.Track{}
-	bestScore := 0
+	best, bestScore := "", 0
 	for _, cand := range page.Tracks {
-		score, ok := coverMatchScore(track, cand)
-		if !ok || score <= bestScore {
-			continue
+		if score, ok := coverMatchScore(track, cand); ok && score > bestScore {
+			best, bestScore = strings.TrimSpace(cand.CoverRef), score
 		}
-		best, bestScore = cand, score
 	}
-	if bestScore == 0 || strings.TrimSpace(best.CoverRef) == "" {
-		return "", ""
-	}
-	return p.ID(), best.CoverRef
+	return best, nil
 }
 
 // coverMatchScore accepts only candidates whose normalized titles are identical, then

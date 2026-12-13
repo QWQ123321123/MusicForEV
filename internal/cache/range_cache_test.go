@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"musicforev/internal/domain"
 )
 
 func makePayload(size int) []byte {
@@ -368,5 +370,21 @@ func TestSanitizeURLStripsCredentialsAndQuery(t *testing.T) {
 	got := sanitizeURLForLog("https://user:pass@cdn.example.com/a/b.mp3?sig=secret#frag")
 	if got != "https://cdn.example.com/a/b.mp3" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestOpenFailureRetryClassification(t *testing.T) {
+	for _, code := range []int{403, 404, 503, 504} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) }))
+		mgr, err := NewManagerWithChunkSize(t.TempDir(), 1024*1024, 4096)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = mgr.Open(context.Background(), FetchRequest{CacheKey: "err", URL: srv.URL + "?token=private", HTTPClient: srv.Client()})
+		srv.Close()
+		var temporary domain.TemporaryStreamError
+		if err == nil || errors.As(err, &temporary) != (code >= 500) || strings.Contains(err.Error(), "private") {
+			t.Fatal(code, err)
+		}
 	}
 }

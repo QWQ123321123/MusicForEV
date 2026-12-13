@@ -151,3 +151,40 @@ func TestParseAndCoordinatorRejectPoisonedObjectLyrics(t *testing.T) {
 		t.Fatalf("expected self-healed fallback to netease lyrics, got (%+v, %v)", doc, err)
 	}
 }
+
+func TestParseJSONCredits(t *testing.T) {
+	const raw = `{"t":-1,"c":[{"tx":"作曲: "},{"tx":"Falcom Sound Team J.D.K.","id":42}]}`
+	const credit = "作曲: Falcom Sound Team J.D.K."
+	doc := Parse(source.LyricPayload{RawLRC: "\uFEFF" + raw + "\r\n"}, "mock:1")
+	if doc == nil || doc.Format != domain.LyricFormatPlain || len(doc.Lines) != 1 || doc.Lines[0].Text != credit {
+		t.Fatalf("unexpected credit: %+v", doc)
+	}
+	doc = Parse(source.LyricPayload{RawLRC: raw + "\n[00:02.00]正文\n[00:05.00]" + raw, TranslationLRC: "[00:02.00]" + raw}, "mock:1")
+	if doc == nil || len(doc.Lines) != 2 || doc.Lines[0].Text != "正文" || doc.Lines[0].Translation != credit || doc.Lines[1].Text != credit || doc.Lines[1].StartMS != 5000 {
+		t.Fatalf("unexpected timed lyrics: %+v", doc)
+	}
+	line := domain.LyricLine{StartMS: 500, Text: raw, Words: []domain.LyricWord{{Text: raw}}}
+	doc = Parse(source.LyricPayload{Lines: []domain.LyricLine{line}}, "mock:1")
+	if doc == nil || doc.Format != domain.LyricFormatLRC || len(doc.Lines) != 1 || doc.Lines[0].Text != credit || len(doc.Lines[0].Words) != 0 || doc.Lines[0].StartMS != 500 {
+		t.Fatalf("structured credit still has raw karaoke spans: %+v", doc)
+	}
+	for _, text := range []string{`{副歌}`, `{"title":"hello"}`, `{"c":[{"tx":"not a credit"}]}`, `{"t":0,"c":[{"text":"other"}]}`, `{"t":0,broken}`} {
+		doc := Parse(source.LyricPayload{RawLRC: text}, "mock:1")
+		if doc == nil || len(doc.Lines) != 1 || doc.Lines[0].Text != text {
+			t.Fatalf("unrelated text %q was altered: %+v", text, doc)
+		}
+	}
+}
+
+func TestResolveLegacyJSONCreditsOffline(t *testing.T) {
+	const raw = `{"c":[{"tx":"编曲："},{"tx":"A & B"}],"t":0}`
+	cache := &memLyricsCache{items: map[domain.TrackKey]domain.LyricDocument{
+		"mock:1": {TrackKey: "mock:1", SourceID: "mock", Format: domain.LyricFormatPlain, SelectedManually: true,
+			Lines: []domain.LyricLine{{Text: raw}, {Text: "正文", Translation: raw}}},
+	}}
+	coord := NewCoordinator(nil, nil, cache)
+	doc, err := coord.Resolve(context.Background(), domain.Track{Key: "mock:1"}, false)
+	if err != nil || doc == nil || !doc.SelectedManually || len(doc.Lines) != 2 || doc.Lines[0].Text != "编曲：A & B" || doc.Lines[1].Translation != "编曲：A & B" || doc.Lines[1].Text != "正文" {
+		t.Fatalf("unexpected cached credit: %+v err=%v", doc, err)
+	}
+}

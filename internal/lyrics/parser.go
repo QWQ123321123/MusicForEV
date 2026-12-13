@@ -1,8 +1,10 @@
 package lyrics
 
 import (
+	"encoding/json"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +21,48 @@ var (
 	metaTagRe   = regexp.MustCompile(`(?i)^\[(ti|ar|al|au|by|re|ve|length):.*\]$`)
 	wordTagRe   = regexp.MustCompile(`<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>`)
 )
+
+// Some providers put credits in a JSON line rather than an LRC tag. Only
+// unwrap the complete t/c/tx shape; braces alone are valid lyric text.
+func creditText(text string) string {
+	line := strings.TrimSpace(text)
+	if !strings.HasPrefix(line, "{") || !strings.HasSuffix(line, "}") {
+		return text
+	}
+	var credit struct {
+		Time  *int64 `json:"t"`
+		Parts []struct {
+			Text *string `json:"tx"`
+		} `json:"c"`
+	}
+	if err := json.Unmarshal([]byte(line), &credit); err != nil || credit.Time == nil {
+		return text
+	}
+	var b strings.Builder
+	for _, part := range credit.Parts {
+		if part.Text == nil {
+			return text
+		}
+		b.WriteString(*part.Text)
+	}
+	if display := strings.TrimSpace(b.String()); display != "" {
+		return display
+	}
+	return text
+}
+
+// Normalize after translation merging, including on reads of pre-fix caches.
+func normalizeCredits(lines []domain.LyricLine) {
+	for i := range lines {
+		ln := &lines[i]
+		if text := creditText(ln.Text); text != ln.Text {
+			ln.Text = text
+			// Karaoke renderers otherwise redraw the original serialized words.
+			ln.Words = nil
+		}
+		ln.Translation = creditText(ln.Translation)
+	}
+}
 
 func isGarbageLyricText(s string) bool {
 	trimmed := strings.TrimSpace(s)
@@ -47,7 +91,6 @@ func isValidLyricDoc(doc *domain.LyricDocument) bool {
 func Parse(payload source.LyricPayload, trackKey domain.TrackKey) *domain.LyricDocument {
 	if len(payload.Lines) > 0 {
 		lines := make([]domain.LyricLine, 0, len(payload.Lines))
-		hasWords := false
 		for _, ln := range payload.Lines {
 			cp := ln.Clone()
 			cp.Text = strings.TrimSpace(cp.Text)
@@ -66,7 +109,6 @@ func Parse(payload source.LyricPayload, trackKey domain.TrackKey) *domain.LyricD
 				cp.StartMS = 0
 			}
 			if len(cp.Words) > 0 {
-				hasWords = true
 				sort.SliceStable(cp.Words, func(i, j int) bool {
 					return cp.Words[i].StartMS < cp.Words[j].StartMS
 				})
@@ -86,9 +128,10 @@ func Parse(payload source.LyricPayload, trackKey domain.TrackKey) *domain.LyricD
 				mergeTranslations(lines, trans)
 			}
 		}
+		normalizeCredits(lines)
 		format := payload.Format
 		if format == "" {
-			if hasWords {
+			if slices.ContainsFunc(lines, func(line domain.LyricLine) bool { return len(line.Words) > 0 }) {
 				format = domain.LyricFormatWords
 			} else {
 				format = domain.LyricFormatLRC
@@ -137,6 +180,7 @@ func Parse(payload source.LyricPayload, trackKey domain.TrackKey) *domain.LyricD
 			}
 		}
 	}
+	normalizeCredits(lines)
 	return &domain.LyricDocument{
 		TrackKey:   trackKey,
 		SourceID:   payload.SourceID,

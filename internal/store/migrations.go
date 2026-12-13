@@ -258,6 +258,12 @@ var migrations = []migration{
 				ON track_downloads(status, updated_at DESC)`,
 		},
 	},
+	{version: 6, name: "personal_artwork", statements: []string{
+		`CREATE TABLE IF NOT EXISTS cover_overrides (track_key TEXT PRIMARY KEY, filename TEXT NOT NULL)`,
+		`CREATE VIEW IF NOT EXISTS display_tracks AS SELECT t.track_key,t.source_id,t.item_id,t.title,t.artist,t.album,t.album_artist,t.duration_ms,
+ COALESCE(o.filename,t.cover_ref) AS cover_ref,t.replay_gain_db,t.extra_json,t.available,t.updated_at
+ FROM tracks t LEFT JOIN cover_overrides o ON t.track_key=o.track_key`,
+	}},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

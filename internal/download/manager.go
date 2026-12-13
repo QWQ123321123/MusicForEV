@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -53,13 +54,15 @@ type Options struct {
 type Manager struct {
 	opts Options
 
-	mu        sync.Mutex
-	records   map[domain.TrackKey]domain.DownloadRecord
-	queue     []domain.Track
-	activeKey domain.TrackKey
-	cancel    context.CancelFunc
-	lastPost  time.Time
-	closed    bool
+	mu           sync.Mutex
+	records      map[domain.TrackKey]domain.DownloadRecord
+	pending      []domain.TrackKey
+	userCanceled bool
+	queue        []domain.Track
+	activeKey    domain.TrackKey
+	cancel       context.CancelFunc
+	lastPost     time.Time
+	closed       bool
 
 	wake    chan struct{}
 	closeCh chan struct{}
@@ -79,7 +82,7 @@ func New(opts Options) *Manager {
 	return m
 }
 
-// Load restores persisted records, fails interrupted jobs and drops stale part files.
+// Load restores persisted records, deferring interrupted jobs until sources are ready.
 func (m *Manager) Load(ctx context.Context) error {
 	if m.opts.Store == nil {
 		return nil
@@ -90,16 +93,12 @@ func (m *Manager) Load(ctx context.Context) error {
 	}
 	now := time.Now().Unix()
 	for _, rec := range records {
-		if rec.IsActive() {
-			if strings.HasSuffix(strings.ToLower(rec.FilePath), ".part") {
-				_ = os.Remove(rec.FilePath)
-			}
-			rec.Status = domain.DownloadFailed
-			rec.Error = "上次下载被中断，可重新下载"
-			rec.FilePath = ""
-			rec.Downloaded = 0
-			rec.UpdatedAt = now
-			_ = m.storeUpsert(rec)
+		if rec.IsActive() || (rec.Status == domain.DownloadFailed && rec.Downloaded > 0 && strings.HasSuffix(rec.FilePath, ".part")) {
+			rec.Status = domain.DownloadQueued
+			rec.Error = ""
+			m.mu.Lock()
+			m.pending = append(m.pending, rec.TrackKey)
+			m.mu.Unlock()
 		} else if rec.Status == domain.DownloadCompleted {
 			info, statErr := os.Stat(rec.FilePath)
 			if statErr != nil || info.IsDir() {
@@ -117,6 +116,25 @@ func (m *Manager) Load(ctx context.Context) error {
 	}
 	m.post(true)
 	return nil
+}
+
+// ResumePending releases restored jobs once, after plugin registration.
+func (m *Manager) ResumePending() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || len(m.pending) == 0 {
+		return
+	}
+	for _, k := range m.pending {
+		if r, ok := m.records[k]; ok && r.Status == domain.DownloadQueued {
+			m.queue = append(m.queue, recordTrack(r))
+		}
+	}
+	m.pending = nil
+	select {
+	case m.wake <- struct{}{}:
+	default:
+	}
 }
 
 // Enqueue adds tracks to the queue, skipping local files, duplicates and completed
@@ -168,6 +186,12 @@ func (m *Manager) Enqueue(_ context.Context, tracks []domain.Track) int {
 			CreatedAt:  now,
 			UpdatedAt:  now,
 		}
+		if old := m.records[track.Key]; old.Status == domain.DownloadFailed && strings.HasSuffix(old.FilePath, ".part") {
+			rec.FilePath, rec.Downloaded, rec.Total = old.FilePath, old.Downloaded, old.Total
+			if old.Quality.Valid() {
+				rec.Quality = old.Quality
+			}
+		}
 		m.records[track.Key] = rec
 		queued = append(queued, rec)
 		pending = append(pending, track)
@@ -208,7 +232,8 @@ func (m *Manager) Cancel(key domain.TrackKey) {
 		return
 	}
 	m.mu.Lock()
-	if m.activeKey == key {
+	if m.activeKey == key && m.records[key].IsActive() {
+		m.userCanceled = true
 		cancel := m.cancel
 		m.mu.Unlock()
 		if cancel != nil {
@@ -216,24 +241,13 @@ func (m *Manager) Cancel(key domain.TrackKey) {
 		}
 		return
 	}
-	removed := false
-	if _, ok := m.records[key]; ok {
-		delete(m.records, key)
-		removed = true
-	}
-	if len(m.queue) > 0 {
-		kept := m.queue[:0]
-		for _, track := range m.queue {
-			if track.Key == key {
-				removed = true
-				continue
-			}
-			kept = append(kept, track)
-		}
-		m.queue = kept
-	}
+	rec, ok := m.records[key]
+	delete(m.records, key)
+	m.pending = slices.DeleteFunc(m.pending, func(k domain.TrackKey) bool { return k == key })
+	m.queue = slices.DeleteFunc(m.queue, func(track domain.Track) bool { return track.Key == key })
 	m.mu.Unlock()
-	if removed {
+	if ok {
+		m.discardPart(rec)
 		_ = m.storeDelete(key)
 	}
 	m.post(true)
@@ -318,12 +332,12 @@ func (m *Manager) next() (domain.Track, context.Context, bool) {
 	track := m.queue[0]
 	m.queue = m.queue[1:]
 	ctx, cancel := context.WithCancel(context.Background())
+	m.userCanceled = false
 	m.activeKey = track.Key
 	m.cancel = cancel
 	if rec, ok := m.records[track.Key]; ok {
 		rec.Status = domain.DownloadDownloading
 		rec.Error = ""
-		rec.Downloaded = 0
 		rec.UpdatedAt = time.Now().Unix()
 		m.records[track.Key] = rec
 	}
@@ -336,50 +350,27 @@ func (m *Manager) run(ctx context.Context, track domain.Track) {
 	defer func() {
 		m.mu.Lock()
 		if m.activeKey == track.Key {
+			m.cancel()
 			m.activeKey = ""
 			m.cancel = nil
 		}
 		m.mu.Unlock()
 	}()
 
-	finish := func(status domain.DownloadStatus, errMsg, finalPath string, size, total int64) {
-		m.mu.Lock()
-		rec, ok := m.records[track.Key]
-		if ok {
-			rec.Status = status
-			rec.Error = errMsg
-			rec.FilePath = finalPath
-			rec.FileSize = size
-			rec.Downloaded = size
-			if total > 0 {
-				rec.Total = total
-			} else if size > 0 {
-				rec.Total = size
-			}
-			rec.UpdatedAt = time.Now().Unix()
-			m.records[track.Key] = rec
-		}
-		m.mu.Unlock()
-		if ok {
-			_ = m.storeUpsert(rec)
-		}
-		m.post(true)
-	}
-
 	dir := ""
 	if m.opts.Dir != nil {
 		dir = strings.TrimSpace(m.opts.Dir())
 	}
 	if dir == "" {
-		finish(domain.DownloadFailed, "下载目录未配置", "", 0, 0)
+		m.failOrCancel(track, "下载目录未配置")
 		return
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		finish(domain.DownloadFailed, "无法创建下载目录："+err.Error(), "", 0, 0)
+		m.failOrCancel(track, "无法创建下载目录："+err.Error())
 		return
 	}
 	if m.opts.Opener == nil {
-		finish(domain.DownloadFailed, "在线音源未就绪", "", 0, 0)
+		m.failOrCancel(track, "在线音源未就绪")
 		return
 	}
 	if q, ok := m.requestedQuality(track.Key); ok {
@@ -387,36 +378,37 @@ func (m *Manager) run(ctx context.Context, track domain.Track) {
 	}
 	handle, err := m.opts.Opener.OpenStream(ctx, track)
 	if err != nil {
-		m.failOrCancel(ctx, track, "无法获取音频流："+err.Error())
+		_ = handle.Close()
+		m.failOrCancel(track, "无法获取音频流："+err.Error())
 		return
 	}
 	defer handle.Close()
+	if handle == nil || handle.Reader == nil {
+		m.failOrCancel(track, "音源未提供音频数据")
+		return
+	}
 
 	total := handle.ContentSize
 	ext := normalizeExtension(handle.FormatHint)
 	name := BuildFileName(track.Artist, track.Title, ext)
-	dest, err := uniquePath(dir, name)
-	if err != nil {
-		finish(domain.DownloadFailed, err.Error(), "", 0, 0)
-		return
-	}
-	part := dest + ".part"
-	file, err := os.OpenFile(part, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		finish(domain.DownloadFailed, "无法写入下载文件："+err.Error(), "", 0, 0)
-		return
-	}
-	cleanup := func() {
-		_ = file.Close()
-		_ = os.Remove(part)
-	}
 
-	// Persist the part path so a crash cleanup can find it on the next start.
+	m.mu.Lock()
+	old := m.records[track.Key]
+	m.mu.Unlock()
+	file, written, err := openPart(dir, ext, old, handle.Reader, total)
+	if err != nil {
+		m.failOrCancel(track, "无法准备续传文件："+err.Error())
+		return
+	}
+	part := file.Name()
+	cleanup := func() { _ = file.Close() }
+	// Store the path before copying; the actual length on disk wins after a crash.
 	m.mu.Lock()
 	rec, hasRec := m.records[track.Key]
 	if hasRec {
 		rec.Status = domain.DownloadDownloading
 		rec.FilePath = part
+		rec.Downloaded = written
 		rec.Total = total
 		rec.UpdatedAt = time.Now().Unix()
 		m.records[track.Key] = rec
@@ -427,18 +419,23 @@ func (m *Manager) run(ctx context.Context, track domain.Track) {
 	}
 
 	buf := make([]byte, copyBufferSize)
-	var written int64
+
 	for {
 		if err := ctx.Err(); err != nil {
 			cleanup()
-			m.cancelRecord(track.Key, part)
+			m.failOrCancel(track, "下载中断")
 			return
 		}
 		n, readErr := handle.Reader.Read(buf)
 		if n > 0 {
+			if total > 0 && int64(n) > total-written {
+				cleanup()
+				m.failOrCancel(track, "音频长度超出预期，可重试下载")
+				return
+			}
 			if _, err := file.Write(buf[:n]); err != nil {
 				cleanup()
-				m.failOrCancel(ctx, track, "写入下载文件失败："+err.Error())
+				m.failOrCancel(track, "写入下载文件失败："+err.Error())
 				return
 			}
 			written += int64(n)
@@ -449,26 +446,47 @@ func (m *Manager) run(ctx context.Context, track domain.Track) {
 				break
 			}
 			cleanup()
-			m.failOrCancel(ctx, track, "下载中断："+readErr.Error())
+			m.failOrCancel(track, "下载中断："+readErr.Error())
 			return
 		}
 	}
+	if written == 0 || (total > 0 && written != total) {
+		cleanup()
+		m.failOrCancel(track, "音频长度不符，可重试下载")
+		return
+	}
 	if err := file.Sync(); err != nil {
 		cleanup()
-		m.failOrCancel(ctx, track, "写入下载文件失败："+err.Error())
+		m.failOrCancel(track, "写入下载文件失败："+err.Error())
 		return
 	}
 	if err := file.Close(); err != nil {
-		_ = os.Remove(part)
-		m.failOrCancel(ctx, track, "写入下载文件失败："+err.Error())
+		m.failOrCancel(track, "写入下载文件失败："+err.Error())
+		return
+	}
+	if ctx.Err() != nil {
+		m.failOrCancel(track, "下载中断")
+		return
+	}
+	dest, err := uniquePath(dir, name)
+	if err != nil {
+		m.failOrCancel(track, err.Error())
 		return
 	}
 	if err := os.Rename(part, dest); err != nil {
-		_ = os.Remove(part)
-		m.failOrCancel(ctx, track, "保存下载文件失败："+err.Error())
+		m.failOrCancel(track, "保存下载文件失败："+err.Error())
 		return
 	}
-	finish(domain.DownloadCompleted, "", dest, written, total)
+	m.mu.Lock()
+	rec = m.records[track.Key]
+	rec.Status = domain.DownloadCompleted
+	rec.FilePath = dest
+	rec.FileSize, rec.Downloaded, rec.Total = written, written, written
+	rec.UpdatedAt = time.Now().Unix()
+	m.records[track.Key] = rec
+	m.mu.Unlock()
+	_ = m.storeUpsert(rec)
+	m.post(true)
 }
 
 func (m *Manager) requestedQuality(key domain.TrackKey) (domain.StreamQuality, bool) {
@@ -496,36 +514,27 @@ func (m *Manager) updateProgress(key domain.TrackKey, written, total int64) {
 	m.post(false)
 }
 
-func (m *Manager) cancelRecord(key domain.TrackKey, part string) {
-	if part != "" {
-		_ = os.Remove(part)
-	}
-	m.mu.Lock()
-	delete(m.records, key)
-	m.mu.Unlock()
-	_ = m.storeDelete(key)
-	m.post(true)
-}
-
-func (m *Manager) failOrCancel(ctx context.Context, track domain.Track, message string) {
-	if ctx.Err() != nil {
-		m.cancelRecord(track.Key, "")
-		return
-	}
+func (m *Manager) failOrCancel(track domain.Track, message string) {
 	m.mu.Lock()
 	rec, ok := m.records[track.Key]
-	if ok {
+	canceled := m.userCanceled
+	if canceled {
+		delete(m.records, track.Key)
+	} else if ok {
 		rec.Status = domain.DownloadFailed
 		rec.Error = truncateMessage(message)
-		rec.Downloaded = 0
-		if strings.HasSuffix(strings.ToLower(rec.FilePath), ".part") {
-			rec.FilePath = ""
+		if m.closed {
+			rec.Status = domain.DownloadQueued
+			rec.Error = ""
 		}
 		rec.UpdatedAt = time.Now().Unix()
 		m.records[track.Key] = rec
 	}
 	m.mu.Unlock()
-	if ok {
+	if canceled {
+		m.discardPart(rec)
+		_ = m.storeDelete(track.Key)
+	} else if ok {
 		_ = m.storeUpsert(rec)
 	}
 	m.post(true)

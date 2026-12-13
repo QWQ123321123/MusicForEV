@@ -49,8 +49,27 @@ func (m TagFilterMode) Next() TagFilterMode {
 	}
 }
 
+type LibraryIssue string
+
+const (
+	IssueMissing    LibraryIssue = "missing"
+	IssueIncomplete LibraryIssue = "incomplete"
+	IssueDuplicate  LibraryIssue = "duplicate"
+	IssueUntagged   LibraryIssue = "untagged"
+)
+
+type LibrarySort string
+
+const (
+	SortTitle    LibrarySort = "title"
+	SortRating   LibrarySort = "rating"
+	SortDuration LibrarySort = "duration"
+)
+
 // LibraryFilter selects personal library tracks using strictly parameterized AND / OR / NOT tag predicates.
 type LibraryFilter struct {
+	Issue              LibraryIssue
+	Sort               LibrarySort
 	AllTagIDs          []int64
 	AnyTagIDs          []int64
 	ExcludeTagIDs      []int64
@@ -62,6 +81,13 @@ type LibraryFilter struct {
 	// from a clicked track credit (local albums/artists).
 	Album  string
 	Artist string
+}
+
+// Active also covers sorting: a sorted result must not replace the home catalog.
+func (f LibraryFilter) Active() bool {
+	return f.Issue != "" || f.Sort != "" || f.LikedOnly || f.IncludeUnavailable || f.MinRating > 0 ||
+		strings.TrimSpace(f.Query) != "" || f.Album != "" || f.Artist != "" ||
+		len(f.AllTagIDs)+len(f.AnyTagIDs)+len(f.ExcludeTagIDs) > 0
 }
 
 // Clone detaches tag ID slices.

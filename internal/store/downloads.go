@@ -77,6 +77,22 @@ func (s *Store) UpdateDownloadStatus(ctx context.Context, key domain.TrackKey, s
 	return nil
 }
 
+// DownloadCover returns the original artwork for a completed download that was
+// scanned back into the local library. A reused path alone is not a match.
+func (s *Store) DownloadCover(ctx context.Context, path string, size int64) (sourceID, ref string, err error) {
+	if path == "" || size <= 0 {
+		return "", "", nil
+	}
+	rows, err := s.db.Query(ctx, `SELECT t.source_id, t.cover_ref
+		FROM track_downloads d JOIN tracks t ON t.track_key = d.track_key
+		WHERE d.file_path = ? AND d.file_size = ? AND d.status = ? AND t.cover_ref != ''
+		ORDER BY d.updated_at DESC LIMIT 1`, path, size, string(domain.DownloadCompleted))
+	if err != nil || len(rows.Values) == 0 {
+		return "", "", err
+	}
+	return asString(rows.Values[0][0]), asString(rows.Values[0][1]), nil
+}
+
 // GetDownload loads one record; found is false when no row exists.
 func (s *Store) GetDownload(ctx context.Context, key domain.TrackKey) (domain.DownloadRecord, bool, error) {
 	if key == "" {

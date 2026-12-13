@@ -32,6 +32,7 @@ main.go
   - 不得直接访问 SQLite、磁盘文件、HTTP 网络、`audio.Player` 或 JS 插件运行时。
   - 所有颜色、字体、间距、圆角、边框与透明/磨砂参数必须通过 `internal/theme` Tokens 读取，不得在业务组件中散落硬编码色值。
   - Now Playing 样式必须通过统一 `Renderer` 接口注册，禁止用不断膨胀的 `switch` 把各皮肤渲染细节耦合在主壳体中。
+- `Controller.ViewSnapshot()` 供原生视图和只读宿主使用。曲库、元数据、标签、智能歌单和播放队列可共享底层数据，禁止原地修改或排序；需要独立副本调用 `Snapshot()`。更新共享数据用写时复制或整体替换，曲库投影变化时推进 `CatalogRevision`，不得让筛选结果污染首页全库。
 - `internal/player`：只消费 `domain.Track` 与统一 `audio.Decoder` / `io.ReadSeeker`，不感知具体音源是本地文件还是第三方插件；启动播放前配置 `audio.SetLatency(audio.LatencyPlayback)`。
 - `internal/source` 与 `internal/plugin`：所有音源与在线歌词必须实现 `internal/source` 统一接口，插件运行时不得向上反向依赖 `internal/ui` 或 `internal/player`。
 
@@ -74,9 +75,13 @@ main.go
 ## 5. 曲库数据完整性与配置规范
 
 - **数据源与个人数据解耦**：所有曲目使用统一键 `track_key = "<source_id>:<item_id>"`，不做激进自动合并。在线曲目采用“试听不污染，操作即入库”（`in_library` 标记），未入库试听仍计入 `play_events`。个人元数据（多标签、评分、红心、备注、单曲增益、歌词偏移、A-B 书签、歌单引用与 `play_events` 听歌流水）与音源侧缓存元数据分表存储；刷新、禁用或卸载插件时，**不得**级联删除用户的个人数据。手动换源（`RelinkTrack`）必须在单事务内原子迁移上述关联数据。
+- **应用偏好**：`schema_version: 2` 的 `sound`（五段 `bands_db`、`preamp_db` 各 ±12 dB、`balance` ±100、`mono`、`enabled`）和 `home`（六项 `hide_*`）为可选字段。旧设置缺失时音效旁路、首页板块默认可见；这些偏好不进入曲库 JSON 备份。音效参数只读发布，滤波历史由各解码器独占，跳转后重置。
+- **曲库显示与增量扫描**：SQLite v6 在 `cover_overrides` 保存独立锁图引用，展示用 `display_tracks`，增量索引和自动封面更新仍读写 `tracks`。锁图原件存储在 `DataDir/artwork/`，不得作为可淘汰缓存处理。`scan_stamp` 只用于本机增量扫描，目录不可访问时不得据此批量标记缺源。配置 v2 增加可选 `library_title_percent`（40–80，默认 60）和 `library_anchor`（未筛选列表首行 TrackKey）。
+- **恢复约定**：`kv_settings.playback_checkpoint` 保存变化的非空会话，正常退出及保存空队列时须在同一事务写 `playback_session` 并清检查点。`DataDir/backups/` 内仅轮换符合程序命名的每日、导入前、更新前备份，共保留 7 份。导入和安装更新前的保护备份失败须停止操作。JSON v1 双向上限 64 MiB，采用合并恢复；可选 `locked_cover` 只备份引用，本机存在对应原件才恢复。不得导出扫描指纹、应用偏好或封面二进制。
 - **备份脱敏**：应用内 JSON 整库导出/导入必须带 `schema_version`，且严禁包含插件 Token、Cookie、密码等敏感凭据。
 - **数据库迁移**：SQLite 表结构变更必须通过只增不改、幂等且带事务的版本迁移实现；禁止破坏性清空用户库。
 - **智能歌单防注入**：智能歌单规则 AST 只允许白名单字段、白名单运算符与受控逻辑组合（`all`/`any`/`none`），编译 SQL 时所有值必须走参数化占位符，严禁将用户输入直接拼入 SQL 语句或 `ORDER BY` 裸片段。
+- **应用更新偏好**：`disable_auto_update_checks` 为可选布尔字段，缺省为 `false`（正式版默认自动检查）。自动检查仅提醒，下载、安装与重启均须由用户主动触发。
 - **配置文件兼容**：主题 JSON 与应用/布局配置必须包含 `schema_version`，读取时对缺失或非法字段回退到安全默认值并给出清晰非崩溃提示；文件监视热加载必须做防抖，写入配置采用“写临时文件再原子替换”。
 - **资源生命周期**：所有 `audio.Player`（流式）、打开的文件、HTTP `Response.Body`、SQLite `Rows`/`Stmt` 与 `mygo.NowPlaying.Control` 返回的 release 函数必须有明确所有者并确保释放，防止句柄与 goroutine 泄漏。
 
@@ -90,5 +95,6 @@ main.go
   - 修改 `internal/player`、`internal/cache`、`internal/plugin`、`internal/stats` 或其他共享并发状态时，额外运行 `CGO_ENABLED=0 go test -race <packages>`。
   - UI 行为、布局逻辑或回归修复需配套 `ui.NewTester` 测试，覆盖元素消失/重现帧、焦点、输入与快捷键。
   - 如某项视觉/系统行为（着色器、毛玻璃、穿透悬浮窗、托盘、WASAPI 音频输出、媒体键）未在真实桌面窗口中人工确认，必须在最终汇报中如实说明验证边界。
+- **验收边界**：Windows 上 `-race` 要求 CGO；记录纯 Go 竞态命令的限制后，可仅对竞态测试启用 CGO，不改变正式构建。基准、兼容矩阵与实机复核清单见 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)。
 - **文档同步**：修改目录边界、`plugin.json` 契约、SQLite schema 或快捷键/主题配置格式时，同步更新对应文档与本文件。
 - **Git 提交约定**：使用 Conventional Commits 风格（如 `feat(player): ...`、`feat(plugin): ...`、`feat(ui): ...`、`fix(store): ...`、`docs: ...`、`chore: ...`）。严禁提交 `build/`、`.mygo/`、编译出的二进制、`*.db`/`*.sqlite*`、缓存目录或任何本地凭据。

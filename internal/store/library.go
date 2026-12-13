@@ -1,10 +1,12 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,7 +43,7 @@ func normalizeTrackIdentity(tr domain.Track) (domain.Track, error) {
 // from ever being written to SQLite or exported JSON backups.
 func sanitizePersistableCoverRef(raw string) string {
 	ref := strings.TrimSpace(raw)
-	if ref == "" {
+	if ref == "" || strings.HasPrefix(ref, domain.LockedCoverPrefix) {
 		return ""
 	}
 	lower := strings.ToLower(ref)
@@ -301,7 +303,15 @@ func (s *Store) LoadTrackUserSummaries(ctx context.Context) (map[domain.TrackKey
 func (s *Store) FilterLibraryTracks(ctx context.Context, filter domain.LibraryFilter) ([]domain.Track, error) {
 	clauses := []string{"m.in_library = 1"}
 	var args []any
-	if !filter.IncludeUnavailable {
+	switch filter.Issue {
+	case domain.IssueMissing:
+		clauses = append(clauses, "t.available = 0")
+	case domain.IssueIncomplete:
+		clauses = append(clauses, "(TRIM(t.title) = '' OR TRIM(t.artist) = '' OR TRIM(t.album) = '')")
+	case domain.IssueUntagged:
+		clauses = append(clauses, "NOT EXISTS (SELECT 1 FROM track_tags tt WHERE tt.track_key=t.track_key)")
+	}
+	if !filter.IncludeUnavailable && filter.Issue != domain.IssueMissing {
 		clauses = append(clauses, "t.available = 1")
 	}
 	if filter.LikedOnly {
@@ -342,18 +352,69 @@ func (s *Store) FilterLibraryTracks(ctx context.Context, filter domain.LibraryFi
 		clauses = append(clauses, "LOWER(t.artist) = LOWER(?)")
 		args = append(args, artist)
 	}
+	order := "LOWER(t.artist), LOWER(t.album), LOWER(t.title)"
+	switch filter.Sort {
+	case domain.SortTitle:
+		order = "LOWER(t.title), LOWER(t.artist)"
+	case domain.SortRating:
+		order = "m.rating DESC, " + order
+	case domain.SortDuration:
+		order = "t.duration_ms DESC, " + order
+	default:
+		if filter.Issue == domain.IssueDuplicate {
+			order = "LOWER(TRIM(t.artist)), LOWER(TRIM(t.title)), t.duration_ms"
+		}
+	}
 	query := `SELECT
 		t.track_key, t.source_id, t.item_id, t.title, t.artist, t.album, t.album_artist,
 		t.duration_ms, t.cover_ref, t.replay_gain_db, t.extra_json, t.available, t.updated_at
-		FROM tracks t
+		FROM display_tracks t
 		INNER JOIN track_user_meta m ON m.track_key = t.track_key
 		WHERE ` + strings.Join(clauses, " AND ") + `
-		ORDER BY LOWER(t.artist) ASC, LOWER(t.album) ASC, LOWER(t.title) ASC`
+		ORDER BY ` + order + `, t.track_key`
 	rows, err := s.db.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: filter library tracks: %w", err)
 	}
-	return decodeTracks(rows.Values), nil
+	tracks := decodeTracks(rows.Values)
+	if filter.Issue == domain.IssueDuplicate {
+		tracks = duplicateCandidates(tracks)
+	}
+	return tracks, ctx.Err()
+}
+
+// Only flag candidates within the current result. Never merge across sources or
+// rewrite user data. Avoid fuzzy matches on unknown artists or durations.
+func duplicateCandidates(tracks []domain.Track) []domain.Track {
+	type identity struct{ artist, title string }
+	groups := make(map[identity][]int)
+	for i, tr := range tracks {
+		k := identity{strings.ToLower(strings.TrimSpace(tr.Artist)), strings.ToLower(strings.TrimSpace(tr.Title))}
+		if k.artist != "" && k.title != "" && tr.DurationMS > 0 {
+			groups[k] = append(groups[k], i)
+		}
+	}
+	keep := make([]bool, len(tracks))
+	for _, ids := range groups {
+		if len(ids) < 2 {
+			continue
+		}
+		slices.SortFunc(ids, func(a, b int) int { return cmp.Compare(tracks[a].DurationMS, tracks[b].DurationMS) })
+		for i := 1; i < len(ids); i++ {
+			a, b := ids[i-1], ids[i]
+			if tracks[b].DurationMS-tracks[a].DurationMS <= 2000 {
+				keep[a], keep[b] = true, true
+			}
+		}
+	}
+	out := tracks[:0]
+	for i, ok := range keep {
+		if ok {
+			out = append(out, tracks[i])
+		}
+	}
+	clear(tracks[len(out):])
+	return out
 }
 
 // SearchAvailableTracks returns available cached tracks (excluding excludeKey) as candidates for manual cross-source relinking.
@@ -372,7 +433,7 @@ func (s *Store) SearchAvailableTracks(ctx context.Context, query string, exclude
 	sqlStr := `SELECT
 		track_key, source_id, item_id, title, artist, album, album_artist,
 		duration_ms, cover_ref, replay_gain_db, extra_json, available, updated_at
-		FROM tracks
+		FROM display_tracks
 		WHERE ` + strings.Join(clauses, " AND ") + `
 		ORDER BY updated_at DESC, LOWER(title) ASC
 		LIMIT ?`
@@ -399,6 +460,8 @@ func (s *Store) RelinkTrack(ctx context.Context, oldKey domain.TrackKey, newTrac
 	}
 	batch := []sqlite.Statement{
 		upStmt,
+		{SQL: `INSERT OR REPLACE INTO cover_overrides(track_key,filename) SELECT ?,filename FROM cover_overrides WHERE track_key=?`, Args: []any{string(norm.Key), string(oldKey)}},
+		{SQL: `DELETE FROM cover_overrides WHERE track_key=?`, Args: []any{string(oldKey)}},
 		{
 			SQL: `INSERT INTO track_user_meta (
 				track_key, in_library, liked, rating, note, gain_offset_db, lyric_offset_ms,

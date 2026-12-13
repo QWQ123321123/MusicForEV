@@ -12,12 +12,14 @@ import (
 
 const softClipKnee = 0.98
 
-// DSPStage processes interleaved float32 PCM samples in place (reserved for future PEQ / effects).
+// DSPStage processes interleaved float32 PCM samples in place (before user sound settings).
 type DSPStage func(buf []float32, sampleRate, channels int)
 
 // dspDecoder wraps an audio.Decoder with atomic cross-source loudness balancing, soft clipping,
 // an RMS envelope readout for ambient visuals, optional in-place DSP stages, and deterministic close propagation.
 type dspDecoder struct {
+	control    *soundControl
+	tone       toneProcessor
 	inner      audio.Decoder
 	closer     io.Closer
 	stages     []DSPStage
@@ -97,6 +99,7 @@ func (d *dspDecoder) SetPosition(frame int64) error {
 	if err := d.inner.SetPosition(frame); err != nil {
 		return err
 	}
+	d.tone = toneProcessor{}
 	d.energyBits.Store(0)
 	return nil
 }
@@ -113,6 +116,9 @@ func (d *dspDecoder) Read(buf []float32) (int, error) {
 					stage(samples, sr, ch)
 				}
 			}
+		}
+		if d.control != nil {
+			d.tone.apply(samples, d.inner.SampleRate(), d.inner.Channels(), d.control.Load())
 		}
 		gain := math.Float64frombits(d.gainBits.Load())
 		var sumSq float64

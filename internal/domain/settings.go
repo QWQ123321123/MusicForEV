@@ -34,8 +34,41 @@ func (a CloseAction) Valid() bool {
 	return a == CloseActionTray || a == CloseActionQuit
 }
 
+// SoundSettings uses signed dB, except for Balance (-100 left to +100 right).
+// Zero values preserve the legacy audio path for older settings files.
+type SoundSettings struct {
+	Enabled bool   `json:"enabled"`
+	Bands   [5]int `json:"bands_db"`
+	Preamp  int    `json:"preamp_db"`
+	Balance int    `json:"balance"`
+	Mono    bool   `json:"mono"`
+}
+
+func (s SoundSettings) Normalized() SoundSettings {
+	for i, v := range s.Bands {
+		s.Bands[i] = max(-12, min(12, v))
+	}
+	s.Preamp = max(-12, min(12, s.Preamp))
+	s.Balance = max(-100, min(100, s.Balance))
+	return s
+}
+
+// HomePreferences uses opt-out flags so absent fields keep existing sections visible.
+type HomePreferences struct {
+	HideDaily    bool `json:"hide_daily"`
+	HideRecent   bool `json:"hide_recent"`
+	HideLiked    bool `json:"hide_liked"`
+	HideAlbums   bool `json:"hide_albums"`
+	HideDigest   bool `json:"hide_digest"`
+	HideDiscover bool `json:"hide_discover"`
+}
+
 // AppSettings holds versioned user preferences persisted outside secret storage.
 type AppSettings struct {
+	LibraryTitlePercent    int               `json:"library_title_percent,omitempty"`
+	LibraryAnchor          TrackKey          `json:"library_anchor,omitempty"`
+	Sound                  SoundSettings     `json:"sound"`
+	Home                   HomePreferences   `json:"home"`
 	SchemaVersion          int               `json:"schema_version"`
 	ThemeID                string            `json:"theme_id"`
 	ThemeMode              ThemeMode         `json:"theme_mode"`
@@ -60,12 +93,14 @@ type AppSettings struct {
 	PreservesPitch         bool              `json:"preserves_pitch"`
 	// AutoPauseOnDeviceLost pauses playback when the active output device disappears,
 	// as when Bluetooth headphones disconnect or wired headphones are unplugged.
-	AutoPauseOnDeviceLost bool                `json:"auto_pause_on_device_lost"`
-	EnabledPlugins        map[string]bool     `json:"enabled_plugins,omitempty"`
-	PluginGainDB          map[string]float64  `json:"plugin_gain_db,omitempty"`
-	LyricsSourcePriority  []string            `json:"lyrics_source_priority,omitempty"`
-	LocalNetworkGrants    map[string][]string `json:"local_network_grants,omitempty"`
-	ProcessGrants         map[string][]string `json:"process_grants,omitempty"`
+	AutoPauseOnDeviceLost bool `json:"auto_pause_on_device_lost"`
+	// Missing in older settings: automatic release checks are enabled by default.
+	DisableAutoUpdateChecks bool                `json:"disable_auto_update_checks,omitempty"`
+	EnabledPlugins          map[string]bool     `json:"enabled_plugins,omitempty"`
+	PluginGainDB            map[string]float64  `json:"plugin_gain_db,omitempty"`
+	LyricsSourcePriority    []string            `json:"lyrics_source_priority,omitempty"`
+	LocalNetworkGrants      map[string][]string `json:"local_network_grants,omitempty"`
+	ProcessGrants           map[string][]string `json:"process_grants,omitempty"`
 }
 
 // DefaultSettings returns safe baseline settings matching the agreed product defaults.
@@ -134,6 +169,16 @@ func (s AppSettings) Normalize() (AppSettings, []string) {
 	def := DefaultSettings()
 	out := s.Clone()
 	var warnings []string
+	if n := out.LibraryTitlePercent; n != 0 && (n < 40 || n > 80) {
+		out.LibraryTitlePercent = 0
+		warnings = append(warnings, "曲库列宽无效，已恢复默认比例")
+	}
+	if out.LibraryAnchor != "" {
+		if _, _, err := out.LibraryAnchor.Parse(); err != nil {
+			out.LibraryAnchor = ""
+			warnings = append(warnings, "曲库位置无效，已返回顶部")
+		}
+	}
 	legacySchema := out.SchemaVersion < SettingsSchemaVersion
 
 	if out.SchemaVersion <= 0 {
@@ -211,6 +256,10 @@ func (s AppSettings) Normalize() (AppSettings, []string) {
 	if math.IsNaN(out.CrossfadeSec) || math.IsInf(out.CrossfadeSec, 0) || out.CrossfadeSec < 0 || out.CrossfadeSec > 12 {
 		out.CrossfadeSec = def.CrossfadeSec
 		warnings = append(warnings, "切歌淡变时长超出范围，已回退为 2.5 秒")
+	}
+	if sound := out.Sound.Normalized(); sound != out.Sound {
+		out.Sound = sound
+		warnings = append(warnings, "均衡器增益或声道平衡超出范围，已限制到有效值")
 	}
 	if math.IsNaN(out.PlaybackSpeed) || math.IsInf(out.PlaybackSpeed, 0) || out.PlaybackSpeed < 0.5 || out.PlaybackSpeed > 4.0 {
 		out.PlaybackSpeed = def.PlaybackSpeed

@@ -122,10 +122,10 @@ func (h *downloadHost) enqueue(tracks []domain.Track) {
 		return
 	}
 	if added == 1 {
-		h.ctrl.SetNotice("已加入下载队列")
+		h.ctrl.SetToast("已加入下载队列")
 		return
 	}
-	h.ctrl.SetNotice("已加入下载队列，共 " + strconv.Itoa(added) + " 首")
+	h.ctrl.SetToast("已加入下载队列，共 " + strconv.Itoa(added) + " 首")
 }
 
 func (h *downloadHost) reveal(key domain.TrackKey) {

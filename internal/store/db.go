@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -12,7 +13,10 @@ import (
 
 // Store owns the application's SQLite connection and persistence operations.
 type Store struct {
-	db *sqlite.DB
+	db         *sqlite.DB
+	artworkDir string
+	backupDir  string
+	backupMu   sync.Mutex
 }
 
 // Open opens (or creates) the SQLite database at dbPath (or ":memory:") and applies pending migrations.
@@ -43,6 +47,10 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("store: enable foreign keys: %w", err)
 	}
 	s := &Store{db: db}
+	if dbPath != ":memory:" {
+		s.backupDir = filepath.Join(filepath.Dir(dbPath), "backups")
+		s.artworkDir = ArtworkDir(filepath.Dir(dbPath))
+	}
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err

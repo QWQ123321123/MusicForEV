@@ -93,6 +93,9 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 					Role(mygoui.RoleButton).
 					Label("选择歌单 " + pl.Playlist.Name).
 					Focusable()
+				if row.InViewMargin(tok.Metrics.SpaceXL) {
+					s.collectionArt.addCard(pl.CoverSourceID, pl.CoverRef)
+				}
 				bg := theme.Color{}
 				border := theme.Color{}
 				switch {
@@ -155,7 +158,9 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 			}
 			head.Children(func() {
 				mygoui.Row(c.Key("pl-head-hero")).FillWidth().Gap(14).AlignItems(mygoui.Center).Children(func() {
-					s.renderCoverThumb(c, "pl-head-cover", tok, pal, playlistCoverRef(selected, st.Entries), 64)
+					sourceID, ref := playlistCover(selected, st.Entries)
+					s.collectionArt.addCard(sourceID, ref)
+					s.renderCoverThumb(c, "pl-head-cover", tok, pal, ref, 64)
 					mygoui.Column(c.Key("pl-head-body")).Grow(1).Shrink(1).MinWidth(0).Gap(8).Children(func() {
 						mygoui.Row(c.Key("pl-rename-row")).FillWidth().Gap(8).AlignItems(mygoui.Center).Wrap().Children(func() {
 							mygoui.TextInput(c.Key("pl-rename-input"), &s.playlistRenameText).
@@ -223,6 +228,9 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 						Padding(0, 14, 0, 16).
 						Gap(10).
 						AlignItems(mygoui.Center)
+					if row.InViewMargin(tok.Metrics.SpaceXL) {
+						s.collectionArt.add(disp)
+					}
 					if row.Hovered() {
 						s.noteTrackHover(disp)
 						row.Background(toColor(pal.surfaceHover))
@@ -311,7 +319,7 @@ func (s *Shell) renderPlaylistsPage(c *mygoui.Context, tok theme.Tokens, pal uiP
 						})
 
 						if idx+1 < len(st.Entries) {
-							mygoui.Box(c).Absolute().Right(14).Bottom(0).Left(16).Height(1).IgnoreInput(true).Background(toColor(pal.divider.WithAlpha(0.45)))
+							mygoui.Box(c).Absolute().Right(14).Bottom(0).Left(16).Height(1).IgnoreInput(true).Background(toColor(pal.divider))
 						}
 					})
 				}
@@ -692,16 +700,16 @@ func (s *Shell) renderConfirmDangerButton(c *mygoui.Context, tok theme.Tokens, p
 
 // playlistCoverRef prefers the summary's stored artwork and falls back to the
 // first loaded entry that has a cached cover.
-func playlistCoverRef(summary *domain.PlaylistSummary, entries []domain.PlaylistEntry) string {
+func playlistCover(summary *domain.PlaylistSummary, entries []domain.PlaylistEntry) (sourceID, ref string) {
 	if summary != nil && summary.CoverRef != "" {
-		return summary.CoverRef
+		return summary.CoverSourceID, summary.CoverRef
 	}
 	for _, e := range entries {
-		if ref := e.DisplayTrack().CoverRef; ref != "" {
-			return ref
+		if tr := e.Track; tr != nil && tr.CoverRef != "" {
+			return tr.SourceID, tr.CoverRef
 		}
 	}
-	return ""
+	return "", ""
 }
 
 func formatStatsDuration(ms int64) string {

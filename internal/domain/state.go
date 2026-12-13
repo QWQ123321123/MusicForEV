@@ -77,12 +77,17 @@ type Snapshot struct {
 	CommandPaletteOpen bool
 	LyricOffsetMS      int64
 	StatusNotice       string
+	Toast              string
+	ToastID            uint64
 	Storage            StorageInfo
 	Wallpapers         []WallpaperItem
 	WallpaperBusy      bool
+	CatalogRevision    uint64
 	LibraryTracks      []Track
 	LibraryAllTracks   []Track
 	LibraryBusy        bool
+	CoverProgress      string
+	LibraryFiltering   bool
 	LibraryFilter      LibraryFilter
 	TrackMeta          map[TrackKey]TrackUserSummary
 	InspectedKey       TrackKey
@@ -153,6 +158,10 @@ const (
 	ActionPlayNext                  ActionKind = "play_next"
 	ActionEnqueueTrack              ActionKind = "enqueue_track"
 	ActionRemoveQueueIndex          ActionKind = "remove_queue_index"
+	ActionUndoClearQueue            ActionKind = "undo_clear_queue"
+	ActionDedupeQueue               ActionKind = "dedupe_queue"
+	ActionMoveQueue                 ActionKind = "move_queue"
+	ActionSetSleepTimer             ActionKind = "set_sleep_timer"
 	ActionClearQueue                ActionKind = "clear_queue"
 	ActionPrepareTrack              ActionKind = "prepare_track"
 	ActionCancelTrackPrepare        ActionKind = "cancel_track_prepare"
@@ -166,10 +175,13 @@ const (
 	ActionCycleRepeat               ActionKind = "cycle_repeat"
 	ActionToggleShuffle             ActionKind = "toggle_shuffle"
 	ActionSetPlaybackSpeed          ActionKind = "set_playback_speed"
+	ActionSetSound                  ActionKind = "set_sound"
+	ActionSetHomePreferences        ActionKind = "set_home_preferences"
 	ActionTogglePreservesPitch      ActionKind = "toggle_preserves_pitch"
 	ActionSetCrossfadeEnabled       ActionKind = "set_crossfade_enabled"
 	ActionSetCrossfadeSec           ActionKind = "set_crossfade_sec"
 	ActionSetAutoPauseOnDeviceLost  ActionKind = "set_auto_pause_on_device_lost"
+	ActionSetAutoUpdateChecks       ActionKind = "set_auto_update_checks"
 	ActionCheckUpdate               ActionKind = "check_update"
 	ActionInstallUpdate             ActionKind = "install_update"
 	ActionRelaunchUpdate            ActionKind = "relaunch_update"
@@ -268,6 +280,13 @@ const (
 	ActionConfirmRelink             ActionKind = "confirm_relink"
 	ActionSetStatsWindow            ActionKind = "set_stats_window"
 	ActionRefreshStats              ActionKind = "refresh_stats"
+	ActionCoverBatch                ActionKind = "cover_batch"
+	ActionReplaceCover              ActionKind = "replace_cover"
+	ActionLockCover                 ActionKind = "lock_cover"
+	ActionUnlockCover               ActionKind = "unlock_cover"
+	ActionLibraryWidth              ActionKind = "library_width"
+	ActionLibraryAnchor             ActionKind = "library_anchor"
+	ActionRestoreBackup             ActionKind = "restore_backup"
 	ActionExportBackup              ActionKind = "export_backup"
 	ActionImportBackup              ActionKind = "import_backup"
 	ActionDismissNotice             ActionKind = "dismiss_notice"
@@ -275,6 +294,8 @@ const (
 
 // Action represents a single user intent dispatched from internal/ui to internal/app.
 type Action struct {
+	Sound         SoundSettings
+	Home          HomePreferences
 	Kind          ActionKind
 	Section       NavSection
 	ThemeMode     ThemeMode

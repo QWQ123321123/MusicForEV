@@ -5,9 +5,11 @@ import (
 	"context"
 	"io"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/audio"
@@ -280,8 +282,137 @@ func TestQueuePeekNextMatchesAdvanceWithoutMutation(t *testing.T) {
 	}
 }
 
+func TestEngineLoadTimeoutStopsAndAllowsRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var attempts int
+		var notices []string
+		var stopped atomic.Int32
+		var streamCtx context.Context
+		eng := New(Options{
+			Opener: funcOpener(func(ctx context.Context, _ domain.Track) (*source.StreamHandle, error) {
+				attempts++
+				if attempts == 1 {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				streamCtx = ctx
+				return &source.StreamHandle{Reader: bytes.NewReader(nil)}, nil
+			}),
+			decodeFunc: func(io.ReadSeeker) (audio.Decoder, string, error) {
+				return &fakeDecoder{}, "fake", nil
+			},
+			buildBackend: func(dec audio.Decoder) playerBackend {
+				return &fakeBackend{dec: dec, dur: 4 * time.Minute}
+			},
+			OnChange: func(s domain.PlaybackSnapshot) {
+				if s.Status == domain.PlaybackStopped {
+					stopped.Add(1)
+				}
+			},
+			OnError: func(msg string) { notices = append(notices, msg) },
+		})
+		defer eng.Close()
+
+		track := sampleTrack("slow", 240000)
+		eng.PlayTracks([]domain.Track{track}, 0)
+		synctest.Wait()
+		if got := eng.Snapshot().Status; got != domain.PlaybackLoading {
+			t.Fatalf("expected loading before timeout, got %v", got)
+		}
+		time.Sleep(defaultLoadTimeout)
+		synctest.Wait()
+		snap := eng.Snapshot()
+		if snap.Status != domain.PlaybackStopped || stopped.Load() != 1 || snap.Current == nil || snap.Current.Key != track.Key {
+			t.Fatalf("timeout should publish stopped once and keep the track queued: %+v", snap)
+		}
+		if len(notices) != 1 || !strings.Contains(notices[0], "超时") {
+			t.Fatalf("expected one timeout notice, got %v", notices)
+		}
+
+		eng.Play()
+		synctest.Wait()
+		time.Sleep(defaultLoadTimeout + time.Second)
+		synctest.Wait()
+		if eng.Snapshot().Status != domain.PlaybackPlaying || streamCtx == nil || streamCtx.Err() != nil || len(notices) != 1 {
+			t.Fatalf("retry should keep playing past the load deadline: status=%v notices=%v", eng.Snapshot().Status, notices)
+		}
+	})
+}
+
+func TestEngineLoadTimeoutDiscardsLateDecoder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		closer := &trackingCloser{}
+		dec := &fakeDecoder{}
+		var errors atomic.Int32
+		eng := New(Options{
+			Opener: funcOpener(func(context.Context, domain.Track) (*source.StreamHandle, error) {
+				return &source.StreamHandle{Reader: bytes.NewReader(nil), Closer: closer}, nil
+			}),
+			decodeFunc: func(io.ReadSeeker) (audio.Decoder, string, error) {
+				<-gate // A decoder may not observe cancellation until it returns.
+				return dec, "fake", nil
+			},
+			buildBackend: func(audio.Decoder) playerBackend {
+				t.Error("late decoder must not start playback")
+				return nil
+			},
+			OnError: func(string) { errors.Add(1) },
+		})
+		defer eng.Close()
+		eng.PlayTracks([]domain.Track{sampleTrack("slow", 60000)}, 0)
+		synctest.Wait()
+		time.Sleep(defaultLoadTimeout)
+		synctest.Wait()
+		if eng.Snapshot().Status != domain.PlaybackStopped || errors.Load() != 1 {
+			t.Error("timeout must stop loading even while decode is blocked")
+		}
+		close(gate)
+		synctest.Wait()
+		if !dec.closed.Load() || closer.closed.Load() != 1 || errors.Load() != 1 || eng.Snapshot().Status != domain.PlaybackStopped {
+			t.Fatal("late result must only release the decoder and stream")
+		}
+	})
+}
+
+func TestEngineCanceledLoadsStaySilent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		eng := New(Options{
+			Opener: funcOpener(func(ctx context.Context, _ domain.Track) (*source.StreamHandle, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}),
+			OnError: func(msg string) { t.Errorf("unexpected error after cancellation: %s", msg) },
+		})
+		defer eng.Close()
+		eng.PlayTracks([]domain.Track{sampleTrack("a", 60000), sampleTrack("b", 60000)}, 0)
+		time.Sleep(defaultLoadTimeout / 2)
+		eng.PlayQueueIndex(1)
+		time.Sleep(defaultLoadTimeout / 2)
+		synctest.Wait()
+		if snap := eng.Snapshot(); snap.Status != domain.PlaybackLoading || snap.QueueIndex != 1 {
+			t.Fatalf("previous timeout affected the next track: %+v", snap)
+		}
+		eng.Pause()
+		time.Sleep(defaultLoadTimeout)
+		synctest.Wait()
+		if got := eng.Snapshot().Status; got != domain.PlaybackPaused {
+			t.Fatalf("expected paused, got %v", got)
+		}
+		eng.Play()
+		synctest.Wait()
+		eng.Stop()
+		time.Sleep(defaultLoadTimeout)
+		synctest.Wait()
+		if got := eng.Snapshot().Status; got != domain.PlaybackStopped {
+			t.Fatalf("expected stopped, got %v", got)
+		}
+	})
+}
+
 func TestEngineStaleGenerationDiscardedAndClosed(t *testing.T) {
 	firstGate := make(chan struct{})
+	started := make(chan struct{})
 	firstCloser := &trackingCloser{}
 	secondCloser := &trackingCloser{}
 	var mu sync.Mutex
@@ -290,6 +421,7 @@ func TestEngineStaleGenerationDiscardedAndClosed(t *testing.T) {
 	eng := New(Options{
 		Opener: funcOpener(func(ctx context.Context, track domain.Track) (*source.StreamHandle, error) {
 			if track.ItemID == "slow" {
+				close(started)
 				<-firstGate
 				return &source.StreamHandle{Reader: bytes.NewReader(nil), Closer: firstCloser}, nil
 			}
@@ -312,6 +444,7 @@ func TestEngineStaleGenerationDiscardedAndClosed(t *testing.T) {
 	slow := sampleTrack("slow", 10000)
 	fast := sampleTrack("fast", 10000)
 	eng.PlayTracks([]domain.Track{slow, fast}, 0)
+	<-started // Exercise an in-flight open, not a canceled, unstarted job.
 	eng.PlayQueueIndex(1)
 
 	waitFor(t, time.Second, func() bool {
@@ -574,5 +707,24 @@ func TestEngineUpdateTrackCoverPatchesQueueAndSnapshot(t *testing.T) {
 	eng.UpdateTrackCover("local:missing", "other.jpg")
 	if snap := eng.Snapshot(); snap.Current.CoverRef != "resolved-cover.jpg" {
 		t.Fatalf("unknown key must not touch current cover, got %+v", snap.Current)
+	}
+}
+
+func TestQueueRefreshAndUnlockArtwork(t *testing.T) {
+	tr := sampleTrack("art", 1000)
+	tr.SourceID = "local"
+	tr.Key = "local:art"
+	tr.CoverRef = "locked-0123456789abcdef.jpg"
+	e := New(Options{})
+	defer e.Close()
+	e.RestoreSession(map[domain.TrackKey]domain.Track{tr.Key: tr}, domain.PlaybackSession{QueueKeys: []domain.TrackKey{tr.Key, tr.Key}, CurrentIndex: 1})
+	e.RefreshQueueCovers(map[domain.TrackKey]string{tr.Key: "new.jpg"})
+	pb := e.Snapshot()
+	if len(pb.Queue) != 2 || pb.Queue[0].CoverRef != "new.jpg" || pb.Queue[1].CoverRef != "new.jpg" || pb.Current.CoverRef != "new.jpg" {
+		t.Fatal(pb.Queue)
+	}
+	e.ReplaceTrackCover(tr.Key, "")
+	if e.Snapshot().Current.CoverRef != "" {
+		t.Fatal("explicit unlock retained obsolete picture")
 	}
 }

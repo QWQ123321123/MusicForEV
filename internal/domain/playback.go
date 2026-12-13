@@ -50,6 +50,7 @@ const (
 
 // LocalTrackExtra encodes JSON metadata stored in Track.ExtraJSON for source_id "local".
 type LocalTrackExtra struct {
+	ScanStamp string `json:"scan_stamp,omitempty"`
 	Path      string `json:"path"`
 	Folder    string `json:"folder,omitempty"`
 	Codec     string `json:"codec,omitempty"`
@@ -112,8 +113,10 @@ func (s PlaybackSession) Normalize() PlaybackSession {
 	} else {
 		if out.CurrentIndex < 0 {
 			out.CurrentIndex = 0
+			out.PositionMS = 0
 		} else if out.CurrentIndex >= len(out.QueueKeys) {
 			out.CurrentIndex = len(out.QueueKeys) - 1
+			out.PositionMS = 0
 		}
 		if out.PositionMS < 0 {
 			out.PositionMS = 0
@@ -130,6 +133,13 @@ func (s PlaybackSession) Normalize() PlaybackSession {
 
 // PlaybackSnapshot is the immutable playback state exposed to internal/ui for each frame.
 type PlaybackSnapshot struct {
+	LoadError    string
+	LoadErrorID  uint64 // Identifies one failed load, including retries with the same message.
+	SleepMode    SleepMode
+	SleepUntilMS int64
+	SleepFade    bool
+	UndoClearID  uint64
+
 	Status           PlaybackStatus
 	Current          *Track
 	NextTrack        *Track // what auto-advance would select next, nil when the queue ends
@@ -178,3 +188,22 @@ type CacheStats struct {
 	MaxBytes   int64
 	EntryCount int
 }
+
+// TemporaryStreamError preserves the retry classification across redaction
+// without wrapping the original URL, headers or underlying transport error.
+type TemporaryStreamError string
+
+func (e TemporaryStreamError) Error() string { return string(e) }
+
+// SleepMode is session-only and never persisted with the user's playhead.
+type SleepMode string
+
+const (
+	SleepOff     SleepMode = ""
+	SleepMinutes SleepMode = "minutes"
+	SleepTrack   SleepMode = "track"
+	SleepQueue   SleepMode = "queue"
+)
+
+// LockedCoverPrefix distinguishes user-owned artwork from replaceable cache entries.
+const LockedCoverPrefix = "locked-"

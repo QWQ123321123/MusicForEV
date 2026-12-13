@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,6 +50,7 @@ type Options struct {
 	CrossfadeOn    bool
 	CrossfadeSec   float64
 	PluginGains    map[string]float64
+	Sound          domain.SoundSettings
 	DSPStages      []DSPStage
 
 	// Test seams (left nil in production).
@@ -109,7 +111,7 @@ type activeStream struct {
 	bufferedRatio func() float64
 	offEnd        func()
 	fadeInCancel  context.CancelFunc
-	currentVol    float64
+	fadeGain      float64
 }
 
 func (a *activeStream) cancelFadeIn() {
@@ -129,16 +131,21 @@ type Engine struct {
 	onPrefsChanged func(domain.TrackKey, domain.TrackAudioPrefs)
 	decodeFunc     func(io.ReadSeeker) (audio.Decoder, string, error)
 	buildBackend   func(audio.Decoder) playerBackend
+	sound          soundControl
 	stages         []DSPStage
 	tickInterval   time.Duration
 	fadeStep       time.Duration
 	manualFade     time.Duration
 
-	mu                 sync.Mutex
-	closed             bool
-	generation         uint64
-	loadCancel         context.CancelFunc
-	queue              *queueState
+	mu         sync.Mutex
+	closed     bool
+	generation uint64
+	loadCancel context.CancelFunc
+	queue      *queueState
+	loadError  string
+	sleep      sleepState
+	undo       *clearedQueue
+
 	status             domain.PlaybackStatus
 	positionMS         int64
 	durationMS         int64
@@ -158,13 +165,15 @@ type Engine struct {
 	loopActive         bool
 	active             *activeStream
 	tickerCancel       context.CancelFunc
-	faders             map[*faderHandle]struct{}
+	fading             *faderHandle
 
 	wg sync.WaitGroup
 }
 
 type faderHandle struct {
-	cancel context.CancelFunc
+	backend playerBackend
+	gain    float64
+	cancel  context.CancelFunc
 }
 
 type cancelCloser struct {
@@ -218,7 +227,7 @@ func New(opts Options) *Engine {
 	for k, v := range opts.PluginGains {
 		gains[k] = clampGainDB(v)
 	}
-	return &Engine{
+	e := &Engine{
 		opener:           opts.Opener,
 		prefsLookup:      opts.PrefsLookup,
 		onChange:         opts.OnChange,
@@ -238,27 +247,36 @@ func New(opts Options) *Engine {
 		crossfadeEnabled: opts.CrossfadeOn,
 		crossfadeSec:     cfSec,
 		pluginGains:      gains,
-		faders:           map[*faderHandle]struct{}{},
 	}
+	e.SetSound(opts.Sound)
+	return e
+}
+
+// SetSound publishes one immutable configuration to both sides of a crossfade.
+func (e *Engine) SetSound(settings domain.SoundSettings) {
+	next := settings.Normalized()
+	e.sound.Store(&next)
 }
 
 // RestoreSession reloads saved queue items, volume, mode flags, and a lazy paused playhead without opening audio output.
 func (e *Engine) RestoreSession(tracksByKey map[domain.TrackKey]domain.Track, raw domain.PlaybackSession) {
 	session := raw.Normalize()
 	tracks := make([]domain.Track, 0, len(session.QueueKeys))
-	mappedIndex := -1
+	// Count survivors before the saved slot. If it is gone, use the next
+	// surviving track (or the last one), but never borrow the old playhead.
+	mappedIndex := 0
+	var pos int64
 	for i, key := range session.QueueKeys {
 		tr, ok := tracksByKey[key]
 		if !ok {
 			continue
 		}
-		if i == session.CurrentIndex {
-			mappedIndex = len(tracks)
+		if i < session.CurrentIndex {
+			mappedIndex++
+		} else if i == session.CurrentIndex && tr.Key == key {
+			pos = session.PositionMS
 		}
 		tracks = append(tracks, tr)
-	}
-	if len(tracks) > 0 && mappedIndex < 0 {
-		mappedIndex = min(session.CurrentIndex, len(tracks)-1)
 	}
 
 	e.mu.Lock()
@@ -271,6 +289,8 @@ func (e *Engine) RestoreSession(tracksByKey map[domain.TrackKey]domain.Track, ra
 	toClose := e.detachActiveLocked(0)
 	e.stopTickerLocked()
 
+	e.loadError = ""
+	e.dropUndoLocked()
 	e.volume = clampUnit(session.Volume)
 	e.muted = session.Muted
 	e.queue.SetRepeat(session.RepeatMode)
@@ -284,7 +304,6 @@ func (e *Engine) RestoreSession(tracksByKey map[domain.TrackKey]domain.Track, ra
 		cur, _ := e.queue.Set(tracks, mappedIndex)
 		e.status = domain.PlaybackPaused
 		e.durationMS = max(cur.DurationMS, 0)
-		pos := max(session.PositionMS, 0)
 		if e.durationMS > 0 && pos > e.durationMS {
 			pos = e.durationMS
 		}
@@ -424,6 +443,10 @@ func (e *Engine) RemoveQueueIndex(idx int) {
 	var toClose playerBackend
 	var snap domain.PlaybackSnapshot
 	if removedCurrent {
+		if len(e.queue.items) == 0 && e.sleepAtBoundaryLocked() {
+			e.cancelSleepLocked()
+		}
+		e.loadError = ""
 		if hasNext && wasPlaying {
 			toClose, snap = e.startTrackLocked(next, 0, e.manualFadeIfPlayingLocked(), 0)
 		} else {
@@ -463,6 +486,9 @@ func (e *Engine) ClearQueue() {
 	e.cancelLoadLocked()
 	toClose := e.detachActiveLocked(0)
 	e.stopTickerLocked()
+	e.rememberClearLocked()
+	e.loadError = ""
+	e.cancelSleepLocked()
 	e.queue.Clear()
 	e.status = domain.PlaybackStopped
 	e.positionMS = 0
@@ -491,9 +517,8 @@ func (e *Engine) Play() {
 	if e.active != nil {
 		if e.status != domain.PlaybackPlaying {
 			e.active.cancelFadeIn()
-			vol := e.effectiveVolumeLocked()
-			e.active.currentVol = vol
-			e.active.backend.SetVolume(vol)
+			e.active.fadeGain = 1
+			e.active.backend.SetVolume(e.effectiveVolumeLocked())
 			e.active.backend.Play()
 			e.status = domain.PlaybackPlaying
 			e.ensureTickerLocked()
@@ -513,7 +538,7 @@ func (e *Engine) Play() {
 		return
 	}
 	startMS := int64(0)
-	if e.status == domain.PlaybackPaused && e.positionMS > 0 {
+	if (e.status == domain.PlaybackPaused || e.loadError != "") && e.positionMS > 0 {
 		startMS = e.positionMS
 	}
 	toClose, snap := e.startTrackLocked(tr, startMS, 0, 0)
@@ -530,17 +555,21 @@ func (e *Engine) Pause() {
 		e.mu.Unlock()
 		return
 	}
+	e.pauseLocked()
+	snap := e.snapshotLocked()
+	e.mu.Unlock()
+	e.emitChange(snap)
+}
+
+func (e *Engine) pauseLocked() {
+	e.retireFadeLocked()
 	if e.status == domain.PlaybackLoading {
 		e.generation++
 		e.cancelLoadLocked()
 		e.status = domain.PlaybackPaused
-		snap := e.snapshotLocked()
-		e.mu.Unlock()
-		e.emitChange(snap)
 		return
 	}
 	if e.active == nil || e.status != domain.PlaybackPlaying {
-		e.mu.Unlock()
 		return
 	}
 	e.refreshActiveMetricsLocked()
@@ -548,10 +577,6 @@ func (e *Engine) Pause() {
 	e.active.backend.Pause()
 	e.status = domain.PlaybackPaused
 	e.stopTickerLocked()
-	snap := e.snapshotLocked()
-	e.mu.Unlock()
-
-	e.emitChange(snap)
 }
 
 // TogglePlayPause flips between playing and paused states.
@@ -577,6 +602,7 @@ func (e *Engine) Stop() {
 	e.cancelLoadLocked()
 	toClose := e.detachActiveLocked(0)
 	e.stopTickerLocked()
+	e.loadError = ""
 	e.status = domain.PlaybackStopped
 	e.positionMS = 0
 	e.bufferedRatio = 0
@@ -627,9 +653,8 @@ func (e *Engine) Prev() {
 			e.positionMS = 0
 			e.crossfadeTriggered = false
 			if e.status != domain.PlaybackPlaying {
-				vol := e.effectiveVolumeLocked()
-				e.active.currentVol = vol
-				e.active.backend.SetVolume(vol)
+				e.active.fadeGain = 1
+				e.active.backend.SetVolume(e.effectiveVolumeLocked())
 				e.active.backend.Play()
 				e.status = domain.PlaybackPlaying
 				e.ensureTickerLocked()
@@ -693,12 +718,7 @@ func (e *Engine) SetVolume(v float64) {
 	if e.volume > 0 && e.muted {
 		e.muted = false
 	}
-	if e.active != nil {
-		e.active.cancelFadeIn()
-		eff := e.effectiveVolumeLocked()
-		e.active.currentVol = eff
-		e.active.backend.SetVolume(eff)
-	}
+	e.applyVolumeLocked()
 	snap := e.snapshotLocked()
 	e.mu.Unlock()
 
@@ -713,16 +733,22 @@ func (e *Engine) ToggleMute() {
 		return
 	}
 	e.muted = !e.muted
-	if e.active != nil {
-		e.active.cancelFadeIn()
-		eff := e.effectiveVolumeLocked()
-		e.active.currentVol = eff
-		e.active.backend.SetVolume(eff)
-	}
+	e.applyVolumeLocked()
 	snap := e.snapshotLocked()
 	e.mu.Unlock()
 
 	e.emitChange(snap)
+}
+
+// Keep the two fade envelopes independent of changes to the master volume.
+func (e *Engine) applyVolumeLocked() {
+	volume := e.effectiveVolumeLocked()
+	if e.active != nil {
+		e.active.backend.SetVolume(volume * e.active.fadeGain)
+	}
+	if e.fading != nil {
+		e.fading.backend.SetVolume(volume * e.fading.gain)
+	}
 }
 
 // SetRepeat assigns the queue repeat mode.
@@ -882,8 +908,47 @@ func (e *Engine) SetTrackGainDB(db float64) {
 
 // UpdateTrackCover patches the cached cover reference for a queued track and republishes the snapshot.
 func (e *Engine) UpdateTrackCover(key domain.TrackKey, coverRef string) {
+	if coverRef != "" {
+		e.ReplaceTrackCover(key, coverRef)
+	}
+}
+
+// RefreshQueueCovers applies a library refresh with one notification, including duplicate queue entries.
+// Do not replace transient online artwork with a missing sanitized database URL.
+func (e *Engine) RefreshQueueCovers(refs map[domain.TrackKey]string) {
+	if len(refs) == 0 {
+		return
+	}
 	e.mu.Lock()
-	if e.closed || key == "" || coverRef == "" {
+	if e.closed {
+		e.mu.Unlock()
+		return
+	}
+	changed := false
+	for i, tr := range e.queue.items {
+		ref, ok := refs[tr.Key]
+		if !ok || tr.CoverRef == ref {
+			continue
+		}
+		if tr.SourceID != "local" && ref == "" && !strings.HasPrefix(tr.CoverRef, domain.LockedCoverPrefix) {
+			continue
+		}
+		e.queue.items[i].CoverRef = ref
+		changed = true
+	}
+	if !changed {
+		e.mu.Unlock()
+		return
+	}
+	snap := e.snapshotLocked()
+	e.mu.Unlock()
+	e.emitChange(snap)
+}
+
+// ReplaceTrackCover also permits an explicit return to a missing automatic cover.
+func (e *Engine) ReplaceTrackCover(key domain.TrackKey, coverRef string) {
+	e.mu.Lock()
+	if e.closed || key == "" {
 		e.mu.Unlock()
 		return
 	}
@@ -989,13 +1054,12 @@ func (e *Engine) Close() {
 		return
 	}
 	e.closed = true
+	e.dropUndoLocked()
+	e.cancelSleepLocked()
 	e.generation++
 	e.cancelLoadLocked()
 	toClose := e.detachActiveLocked(0)
 	e.stopTickerLocked()
-	for f := range e.faders {
-		f.cancel()
-	}
 	e.status = domain.PlaybackStopped
 	e.mu.Unlock()
 
@@ -1010,6 +1074,8 @@ func (e *Engine) startTrackLocked(track domain.Track, seekMS int64, fadeOut, fad
 	toClose := e.detachActiveLocked(fadeOut)
 	e.stopTickerLocked()
 
+	e.dropUndoLocked()
+	e.loadError = ""
 	e.status = domain.PlaybackLoading
 	e.positionMS = max(seekMS, 0)
 	e.durationMS = max(track.DurationMS, 0)
@@ -1022,32 +1088,35 @@ func (e *Engine) startTrackLocked(track domain.Track, seekMS int64, fadeOut, fad
 	e.crossfadeTriggered = false
 
 	streamCtx, streamCancel := context.WithCancel(context.Background())
-	openTimer := time.AfterFunc(defaultLoadTimeout, streamCancel)
+	// Report timeout even when the opener or decoder is slow to return after cancellation.
+	e.wg.Add(1)
+	openTimer := time.AfterFunc(defaultLoadTimeout, func() {
+		defer e.wg.Done()
+		e.failLoad(gen, fmt.Errorf("《%s》加载超时，请重试", trackTitle(track)))
+	})
+	stopTimeout := func() {
+		if openTimer.Stop() {
+			e.wg.Done() // The timer callback will not run.
+		}
+	}
 	e.loadCancel = func() {
-		openTimer.Stop()
+		stopTimeout()
 		streamCancel()
 	}
 	snap := e.snapshotLocked()
 
 	e.wg.Add(1)
-	go e.loadTrackAsync(streamCtx, openTimer, streamCancel, gen, track, seekMS, fadeIn)
+	go e.loadTrackAsync(streamCtx, stopTimeout, streamCancel, gen, track, fadeIn)
 	return toClose, snap
 }
 
-func (e *Engine) loadTrackAsync(ctx context.Context, openTimer *time.Timer, streamCancel context.CancelFunc, gen uint64, track domain.Track, seekMS int64, fadeIn time.Duration) {
+func (e *Engine) loadTrackAsync(ctx context.Context, stopTimeout func(), streamCancel context.CancelFunc, gen uint64, track domain.Track, fadeIn time.Duration) {
 	defer e.wg.Done()
-	started := false
-	defer func() {
-		openTimer.Stop()
-		if !started {
-			streamCancel()
-		}
-	}()
 	if e.opener == nil {
 		e.failLoad(gen, fmt.Errorf("未配置音频流提供者"))
 		return
 	}
-	handle, err := e.opener.OpenStream(ctx, track)
+	handle, err := openWithRetry(ctx, e.opener, track)
 	if err != nil {
 		if ctx.Err() != nil {
 			return
@@ -1097,8 +1166,7 @@ func (e *Engine) loadTrackAsync(ctx context.Context, openTimer *time.Timer, stre
 	}
 	// Stop the open/decode timeout now that playback is starting; the stream's own lifetime
 	// is governed by handle.Close() when the track finishes, switches, or stops.
-	openTimer.Stop()
-	started = true
+	stopTimeout()
 	e.loadCancel = nil
 	e.trackGainDB = prefs.GainOffsetDB
 	e.loopStartMS = prefs.LoopStartMS
@@ -1107,6 +1175,7 @@ func (e *Engine) loadTrackAsync(ctx context.Context, openTimer *time.Timer, stre
 	e.loopActive = prefs.LoopEndMS > prefs.LoopStartMS
 	totalGain := e.totalGainDBLocked(track)
 	dsp := newDSPDecoder(dec, cancelCloser{inner: handle, cancel: streamCancel}, totalGain, e.stages...)
+	dsp.control = &e.sound
 	backend := e.buildBackend(dsp)
 	if backend == nil {
 		e.mu.Unlock()
@@ -1115,32 +1184,30 @@ func (e *Engine) loadTrackAsync(ctx context.Context, openTimer *time.Timer, stre
 		return
 	}
 
-	targetVol := e.effectiveVolumeLocked()
-	startVol := targetVol
-	if fadeIn > 0 && targetVol > 0 {
-		startVol = 0
+	fadeGain := 1.0
+	if fadeIn > 0 {
+		fadeGain = 0
 	}
-	backend.SetVolume(startVol)
+	backend.SetVolume(e.effectiveVolumeLocked() * fadeGain)
 	backend.SetSpeed(e.speed)
 	backend.SetPreservesPitch(e.preservesPitch)
 	dur := backend.Duration()
 	if dur > 0 {
 		e.durationMS = dur.Milliseconds()
 	}
-	if seekMS > 0 {
-		clamped := seekMS
-		if e.durationMS > 0 && clamped > e.durationMS {
-			clamped = e.durationMS
-		}
-		backend.Seek(time.Duration(clamped) * time.Millisecond)
-		e.positionMS = clamped
+	// The user may have moved the playhead (including back to zero) during open/decode.
+	if e.durationMS > 0 {
+		e.positionMS = min(e.positionMS, e.durationMS)
+	}
+	if e.positionMS > 0 {
+		backend.Seek(time.Duration(e.positionMS) * time.Millisecond)
 	}
 	act := &activeStream{
 		gen:           gen,
 		backend:       backend,
 		dsp:           dsp,
 		bufferedRatio: handle.BufferedRatio,
-		currentVol:    startVol,
+		fadeGain:      fadeGain,
 	}
 	act.offEnd = backend.OnEnd(func() {
 		go e.handleTrackEnd(gen)
@@ -1152,7 +1219,7 @@ func (e *Engine) loadTrackAsync(ctx context.Context, openTimer *time.Timer, stre
 		e.bufferedRatio = clampUnit(act.bufferedRatio())
 	}
 	backend.Play()
-	if fadeIn > 0 && targetVol > 0 {
+	if fadeIn > 0 {
 		e.startFadeInLocked(act, fadeIn)
 	}
 	e.ensureTickerLocked()
@@ -1164,12 +1231,17 @@ func (e *Engine) loadTrackAsync(ctx context.Context, openTimer *time.Timer, stre
 
 func (e *Engine) failLoad(gen uint64, err error) {
 	e.mu.Lock()
-	if e.closed || gen != e.generation {
+	// A timer already firing can race with successful playback or another failure.
+	if e.closed || gen != e.generation || e.status != domain.PlaybackLoading {
 		e.mu.Unlock()
 		return
 	}
 	e.cancelLoadLocked()
+	e.retireFadeLocked()
 	e.status = domain.PlaybackStopped
+	if err != nil {
+		e.loadError = err.Error()
+	}
 	e.bufferedRatio = 0
 	snap := e.snapshotLocked()
 	e.mu.Unlock()
@@ -1186,7 +1258,13 @@ func (e *Engine) handleTrackEnd(gen uint64) {
 		e.mu.Unlock()
 		return
 	}
-	tr, ok := e.queue.AdvanceNext(false)
+	var tr domain.Track
+	var ok bool
+	if e.sleepAtEndLocked() {
+		e.cancelSleepLocked()
+	} else {
+		tr, ok = e.queue.AdvanceNext(e.sleep.mode == domain.SleepQueue)
+	}
 	var toClose playerBackend
 	var snap domain.PlaybackSnapshot
 	if ok {
@@ -1244,6 +1322,9 @@ func (e *Engine) onTick(ctx context.Context) {
 	}
 	e.refreshActiveMetricsLocked()
 	var toClose playerBackend
+	if e.sleep.fade && time.Until(e.sleep.deadline) <= 30*time.Second {
+		e.applyVolumeLocked()
+	}
 	if e.shouldTriggerCrossfadeLocked() {
 		e.crossfadeTriggered = true
 		if next, ok := e.queue.AdvanceNext(false); ok {
@@ -1259,7 +1340,7 @@ func (e *Engine) onTick(ctx context.Context) {
 }
 
 func (e *Engine) shouldTriggerCrossfadeLocked() bool {
-	if e.crossfadeTriggered || !e.crossfadeEnabled || e.crossfadeSec <= 0 {
+	if e.sleepAtEndLocked() || e.crossfadeTriggered || !e.crossfadeEnabled || e.crossfadeSec <= 0 {
 		return false
 	}
 	if e.queue.repeat == domain.RepeatOne || e.loopActive || e.durationMS <= 0 {
@@ -1283,6 +1364,7 @@ func (e *Engine) manualFadeIfPlayingLocked() time.Duration {
 }
 
 func (e *Engine) detachActiveLocked(fadeOut time.Duration) playerBackend {
+	e.retireFadeLocked()
 	act := e.active
 	if act == nil {
 		return nil
@@ -1293,29 +1375,32 @@ func (e *Engine) detachActiveLocked(fadeOut time.Duration) playerBackend {
 		act.offEnd()
 		act.offEnd = nil
 	}
-	startVol := act.currentVol
-	if fadeOut > 0 && startVol > 0 && !e.closed {
-		e.startFadeOutLocked(act.backend, startVol, fadeOut)
+	if fadeOut > 0 && act.fadeGain > 0 && e.effectiveVolumeLocked() > 0 && !e.closed {
+		e.startFadeOutLocked(act.backend, act.fadeGain, fadeOut)
 		return nil
 	}
 	return act.backend
 }
 
-func (e *Engine) startFadeOutLocked(backend playerBackend, startVol float64, dur time.Duration) {
+// Silence the outgoing track synchronously. Its worker alone owns Close, outside e.mu.
+func (e *Engine) retireFadeLocked() {
+	if f := e.fading; f != nil {
+		e.fading = nil
+		f.backend.Pause()
+		f.cancel()
+	}
+}
+
+func (e *Engine) startFadeOutLocked(backend playerBackend, startGain float64, dur time.Duration) {
 	ctx, cancel := context.WithCancel(context.Background())
-	handle := &faderHandle{cancel: cancel}
-	e.faders[handle] = struct{}{}
+	handle := &faderHandle{backend: backend, gain: startGain, cancel: cancel}
+	e.fading = handle
 	step := e.fadeStep
 	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
-		defer func() {
-			closeBackendSafe(backend)
-			cancel()
-			e.mu.Lock()
-			delete(e.faders, handle)
-			e.mu.Unlock()
-		}()
+		defer closeBackendSafe(backend)
+		defer cancel()
 		start := time.Now()
 		ticker := time.NewTicker(step)
 		defer ticker.Stop()
@@ -1325,12 +1410,20 @@ func (e *Engine) startFadeOutLocked(backend playerBackend, startVol float64, dur
 				return
 			case now := <-ticker.C:
 				progress := float64(now.Sub(start)) / float64(dur)
-				if progress >= 1 {
-					backend.SetVolume(0)
+				e.mu.Lock()
+				if e.fading != handle {
+					e.mu.Unlock()
 					return
 				}
-				gain := startVol * math.Cos(progress*math.Pi/2)
-				backend.SetVolume(max(gain, 0))
+				if progress >= 1 {
+					e.fading = nil
+					backend.SetVolume(0)
+					e.mu.Unlock()
+					return
+				}
+				handle.gain = startGain * math.Cos(progress*math.Pi/2)
+				backend.SetVolume(e.effectiveVolumeLocked() * handle.gain)
+				e.mu.Unlock()
 			}
 		}
 	}()
@@ -1360,15 +1453,14 @@ func (e *Engine) startFadeInLocked(act *activeStream, dur time.Duration) {
 				}
 				target := e.effectiveVolumeLocked()
 				if progress >= 1 {
-					act.currentVol = target
+					act.fadeGain = 1
 					act.backend.SetVolume(target)
 					act.fadeInCancel = nil
 					e.mu.Unlock()
 					return
 				}
-				vol := target * math.Sin(progress*math.Pi/2)
-				act.currentVol = vol
-				act.backend.SetVolume(vol)
+				act.fadeGain = math.Sin(progress * math.Pi / 2)
+				act.backend.SetVolume(target * act.fadeGain)
 				e.mu.Unlock()
 			}
 		}
@@ -1379,7 +1471,7 @@ func (e *Engine) applyLoopLocked() {
 	if e.active == nil {
 		return
 	}
-	if e.loopActive && e.loopEndMS > e.loopStartMS {
+	if !e.sleepAtBoundaryLocked() && e.loopActive && e.loopEndMS > e.loopStartMS {
 		start := time.Duration(e.loopStartMS) * time.Millisecond
 		end := time.Duration(e.loopEndMS) * time.Millisecond
 		e.active.backend.SetLoopRange(start, end)
@@ -1423,6 +1515,9 @@ func (e *Engine) effectiveVolumeLocked() float64 {
 	if e.muted {
 		return 0
 	}
+	if e.sleep.fade {
+		return clampUnit(e.volume) * clampUnit(time.Until(e.sleep.deadline).Seconds()/30)
+	}
 	return clampUnit(e.volume)
 }
 
@@ -1451,11 +1546,29 @@ func (e *Engine) snapshotLocked() domain.PlaybackSnapshot {
 		energy = e.active.dsp.Energy()
 	}
 	var next *domain.Track
-	if tr, ok := e.queue.PeekNext(false); ok {
+	if tr, ok := e.queue.PeekNext(e.sleep.mode == domain.SleepQueue); ok && !e.sleepAtEndLocked() {
 		cp := tr
 		next = &cp
 	}
+	var undoID uint64
+	if e.undo != nil {
+		undoID = e.undo.id
+	}
+	var deadline int64
+	if !e.sleep.deadline.IsZero() {
+		deadline = e.sleep.deadline.UnixMilli()
+	}
+	var loadErrorID uint64
+	if e.loadError != "" {
+		loadErrorID = e.generation
+	}
 	return domain.PlaybackSnapshot{
+		LoadErrorID:      loadErrorID,
+		LoadError:        e.loadError,
+		SleepMode:        e.sleep.mode,
+		SleepUntilMS:     deadline,
+		SleepFade:        e.sleep.fade,
+		UndoClearID:      undoID,
 		Status:           e.status,
 		Current:          current,
 		NextTrack:        next,

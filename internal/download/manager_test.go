@@ -234,37 +234,137 @@ func TestManagerCancelQueuedJobDeletesRecord(t *testing.T) {
 	waitForRecord(t, st, trackA.Key, domain.DownloadCompleted)
 }
 
-func TestManagerLoadFailsInterruptedAndRemovesPart(t *testing.T) {
-	dir := t.TempDir()
-	part := filepath.Join(dir, "interrupted.part")
-	if err := os.WriteFile(part, []byte("partial"), 0o644); err != nil {
-		t.Fatalf("write part file: %v", err)
-	}
-	st := newFakeStore()
-	key := domain.TrackKey("plug:interrupted")
-	st.put(domain.DownloadRecord{
-		TrackKey: key,
-		SourceID: "plug",
-		ItemID:   "interrupted",
-		Title:    "Interrupted",
-		Quality:  domain.StreamQualityHigh,
-		Status:   domain.DownloadDownloading,
-		FilePath: part,
-	})
-	m := New(Options{Store: st, Dir: func() string { return dir }})
-	defer m.Close()
+type countedReader struct {
+	*bytes.Reader
+	read int
+}
 
-	if err := m.Load(context.Background()); err != nil {
-		t.Fatalf("Load failed: %v", err)
+func (r *countedReader) Read(b []byte) (int, error) {
+	n, err := r.Reader.Read(b)
+	r.read += n
+	return n, err
+}
+
+func TestResumeAfterShortRead(t *testing.T) {
+	for _, mode := range []string{"resume", "changed", "cancel", "retry"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			st := newFakeStore()
+			data := bytes.Repeat([]byte("abcd"), 10000)
+			reader := &countedReader{Reader: bytes.NewReader(data)}
+			calls := 0
+			opts := Options{Store: st, Dir: func() string { return dir }, Opener: &fakeOpener{open: func(context.Context, domain.Track) (*source.StreamHandle, error) {
+				calls++
+				var r io.ReadSeeker = reader
+				if calls == 1 {
+					r = bytes.NewReader(data[:30000])
+				}
+				return &source.StreamHandle{Reader: r, ContentSize: int64(len(data)), FormatHint: "mp3"}, nil
+			}}}
+			m := New(opts)
+			m.Enqueue(context.Background(), []domain.Track{testTrack})
+			rec := waitForRecord(t, st, testTrack.Key, domain.DownloadFailed)
+			if rec.Downloaded != 30000 || rec.FilePath == "" {
+				t.Fatal(rec)
+			}
+			if mode == "retry" {
+				m.Retry(testTrack.Key)
+			} else {
+				m.Close()
+				if mode == "changed" {
+					data[0] = 'x'
+				}
+				m = New(opts)
+				if err := m.Load(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "cancel" {
+					m.Cancel(testTrack.Key)
+					m.ResumePending()
+					m.Close()
+					if _, err := os.Stat(rec.FilePath); !os.IsNotExist(err) || calls != 1 {
+						t.Fatal(err, calls)
+					}
+					return
+				}
+				m.ResumePending()
+				m.ResumePending()
+			}
+			defer m.Close()
+			done := waitForRecord(t, st, testTrack.Key, domain.DownloadCompleted)
+			got, err := os.ReadFile(done.FilePath)
+			if err != nil || !bytes.Equal(got, data) {
+				t.Fatal("corrupt download", err)
+			}
+			if mode != "changed" && reader.read >= len(data) {
+				t.Fatal("re-downloaded prefix")
+			}
+		})
 	}
-	rec, ok := st.get(key)
-	if !ok || rec.Status != domain.DownloadFailed {
-		t.Fatalf("interrupted record = %+v (ok=%v), want failed", rec, ok)
+}
+
+type interruptedReader struct {
+	*bytes.Reader
+	ctx     context.Context
+	blocked chan struct{}
+}
+
+func (r *interruptedReader) Read(buf []byte) (int, error) {
+	if r.Len() != 0 {
+		return r.Reader.Read(buf)
 	}
-	if rec.FilePath != "" || rec.Downloaded != 0 {
-		t.Fatalf("interrupted record kept part state: %+v", rec)
-	}
-	if _, err := os.Stat(part); !os.IsNotExist(err) {
-		t.Fatalf("part file still exists: %v", err)
+	close(r.blocked)
+	<-r.ctx.Done()
+	return 0, r.ctx.Err()
+}
+
+func TestActiveDownloadCloseVersusCancel(t *testing.T) {
+	for _, action := range []string{"close", "cancel"} {
+		t.Run(action, func(t *testing.T) {
+			dir, st := t.TempDir(), newFakeStore()
+			blocked := make(chan struct{})
+			opts := Options{Store: st, Dir: func() string { return dir }, Opener: &fakeOpener{open: func(ctx context.Context, _ domain.Track) (*source.StreamHandle, error) {
+				return &source.StreamHandle{Reader: &interruptedReader{bytes.NewReader([]byte("first")), ctx, blocked}, ContentSize: 10, FormatHint: "mp3"}, nil
+			}}}
+			m := New(opts)
+			defer m.Close()
+			m.Enqueue(context.Background(), []domain.Track{testTrack})
+			select {
+			case <-blocked:
+			case <-time.After(3 * time.Second):
+				t.Fatal("worker did not reach second read")
+			}
+			partial := m.Records()[0]
+			if action == "cancel" {
+				m.Cancel(testTrack.Key)
+			}
+			m.Close()
+			r, ok := st.get(testTrack.Key)
+			if action == "cancel" {
+				if _, err := os.Stat(partial.FilePath); ok || !os.IsNotExist(err) {
+					t.Fatal("canceled download was retained", r, err)
+				}
+				return
+			}
+			if !ok || r.Status != domain.DownloadQueued || r.Downloaded != 5 {
+				t.Fatal(r)
+			}
+			if got, err := os.ReadFile(r.FilePath); err != nil || string(got) != "first" {
+				t.Fatal(string(got), err)
+			}
+			opts.Opener = &fakeOpener{open: func(context.Context, domain.Track) (*source.StreamHandle, error) {
+				return &source.StreamHandle{Reader: bytes.NewReader([]byte("first-last")), ContentSize: 10, FormatHint: "mp3"}, nil
+			}}
+			resumed := New(opts)
+			defer resumed.Close()
+			if err := resumed.Load(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			resumed.ResumePending()
+			done := waitForRecord(t, st, testTrack.Key, domain.DownloadCompleted)
+			if got, err := os.ReadFile(done.FilePath); err != nil || string(got) != "first-last" {
+				t.Fatal(string(got), err)
+			}
+		})
 	}
 }

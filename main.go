@@ -89,6 +89,7 @@ func main() {
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		quitting.Store(true)
 		if libHost != nil {
+			libHost.stopPeriodicJobs()
 			libHost.FlushStats()
 		}
 		if audHost != nil {
@@ -189,7 +190,10 @@ func main() {
 		if libErr != nil {
 			log.Printf("list library tracks: %v", libErr)
 		}
-		session, sessErr := st.LoadPlaybackSession(initCtx)
+		session, recovered, sessErr := st.LoadRecoverableSession(initCtx)
+		if recovered {
+			warnings = append(warnings, "上次未正常退出，已尝试恢复最近的播放队列和进度，不会自动播放")
+		}
 		if sessErr != nil {
 			log.Printf("load playback session: %v", sessErr)
 			session = domain.DefaultPlaybackSession()
@@ -237,7 +241,7 @@ func main() {
 			audio:     func() *audioHost { return audHost },
 			themes:    func() *themeHost { return thmHost },
 		}
-		shell := ui.NewShell(ctrl.Snapshot, ctrl.Dispatch, mediaProvider)
+		shell := ui.NewShell(ctrl.ViewSnapshot, ctrl.Dispatch, mediaProvider)
 
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:         domain.AppName,
@@ -271,14 +275,18 @@ func main() {
 		thmHost = newThemeHost(win, ctrl, paths)
 		ovHost = newOverlayHost(win, ctrl, mediaProvider, &quitting)
 		updHost = newUpdateHost(win, ctrl)
+		updHost.beforeInstall = st.BackupBeforeUpdate
 		thmHost.onThemesReloaded = func() {
 			ovHost.Invalidate()
 		}
 		plgHost.onPluginsChanged = func() {
+			libHost.batchGate.cancelCurrent()
+			ctrl.SetCoverProgress("")
+			dlHost.mgr.ResumePending()
 			mktHost.ReloadCached()
 			libHost.RefreshAll()
 			audHost.clearCoverMisses()
-			if pb := ctrl.Snapshot().Playback; pb.Current != nil && pb.Current.CoverRef == "" {
+			if pb := ctrl.ViewSnapshot().Playback; pb.Current != nil && pb.Current.CoverRef == "" {
 				audHost.ensureLocalCover(*pb.Current)
 			}
 		}
@@ -287,7 +295,7 @@ func main() {
 		}
 		audHost.onPlaybackSnapshot = libHost.OnPlaybackSnapshot
 		audHost.onPlaybackContext = libHost.SetPlaybackContext
-		audHost.onLibraryScanned = libHost.RefreshAll
+		audHost.onLibraryScanned = func() { libHost.batchGate.cancelCurrent(); ctrl.SetCoverProgress(""); libHost.RefreshAll() }
 		audHost.onOverlayInvalidate = ovHost.Invalidate
 
 		ctrl.SetHooks(app.Hooks{
@@ -342,8 +350,9 @@ func main() {
 			OnLibraryAction: func(action domain.Action) {
 				libHost.HandleAction(action)
 			},
-			OnSectionShown: func(section domain.NavSection) {
-				audHost.warmSectionCovers(section)
+			OnSectionShown: func(domain.NavSection) {
+				// The next committed viewport replaces the old page and sidebar pins.
+				audHost.resetViewport()
 			},
 			OnFullscreenChanged: func(full bool) {
 				win.SetFullScreen(full)
@@ -360,6 +369,7 @@ func main() {
 			OnOpenThemesDir: func() {
 				thmHost.OpenDir()
 			},
+			OnAutoUpdateChecks: updHost.SetAutoChecks,
 			OnCheckUpdate: func() {
 				updHost.Check()
 			},
@@ -372,11 +382,15 @@ func main() {
 		})
 		wpHost.Sync()
 		thmHost.Start()
-		audHost.RestoreInitialState(libraryTracks, sessionTracks, session)
+		audHost.RestoreInitialState(sessionTracks, session)
 		audHost.StartDeviceWatch()
 		plgHost.Start()
 		mktHost.Start()
 		libHost.Start()
+		if len(settings.LocalFolders) > 0 {
+			audHost.RescanLocal()
+		}
+		updHost.SetAutoChecks(!settings.DisableAutoUpdateChecks)
 		ovHost.Sync()
 
 		// Register system-wide global shortcuts for desktop floating lyrics toggle and click-through unlock.
@@ -503,6 +517,7 @@ func main() {
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					win.Update(func() {
 						showWindow()
+						shell.OpenUpdateSettings()
 						ctrl.Dispatch(domain.Action{Kind: domain.ActionCheckUpdate})
 					})
 				},

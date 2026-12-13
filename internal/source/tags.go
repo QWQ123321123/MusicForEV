@@ -89,7 +89,7 @@ func PersistCoverBytes(coversDir string, data []byte, ext string) string {
 		return ""
 	}
 	dst := filepath.Join(coversDir, name)
-	if _, err := os.Stat(dst); err == nil {
+	if info, err := os.Lstat(dst); err == nil && info.Mode().IsRegular() && info.Size() == int64(len(data)) {
 		return name
 	}
 	tmp, err := os.CreateTemp(coversDir, ".cover-*.tmp")

@@ -2,14 +2,27 @@ package source
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 
 	"musicforev/internal/domain"
 )
+
+// TemporaryStreamFailure excludes cancellation, permission and codec errors.
+func TemporaryStreamFailure(err error) bool {
+	var ne net.Error
+	var temporary domain.TemporaryStreamError
+	return errors.As(err, &temporary) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ETIMEDOUT) ||
+		(errors.As(err, &ne) && (ne.Timeout() || ne.Temporary()))
+}
 
 // StreamHandle binds an open seekable audio stream to its owner-managed Closer and optional buffering metric.
 type StreamHandle struct {

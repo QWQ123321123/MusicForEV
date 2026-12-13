@@ -111,7 +111,7 @@ func (s *Shell) renderDiscoverPage(c *mygoui.Context, tok theme.Tokens, pal uiPa
 		if len(disc.Page.Collections) > 0 {
 			mygoui.Column(c.Key("discover-collections-wrap")).FillWidth().Gap(10).Children(func() {
 				mygoui.Text(c, "合集与专辑").FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
-				s.renderCollectionGrid(c, tok, pal, mp, "disc-col", disc.Page.Collections)
+				s.renderCollectionGrid(c, tok, pal, mp, "disc-col", disc.SourceID, disc.Page.Collections)
 			})
 		}
 
@@ -171,6 +171,7 @@ func collectionSourceName(snap domain.Snapshot, sourceID string) string {
 
 func (s *Shell) renderCollectionDetail(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, page domain.CollectionPage) {
 	col := page.Collection
+	s.collectionArt.addCard(col.SourceID, col.CoverURL)
 	tracks := page.Tracks
 	mygoui.Column(c.Key("collection-detail")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
 		mygoui.Row(c.Key("col-detail-bar")).FillWidth().Gap(10).AlignItems(mygoui.Center).Children(func() {
@@ -351,7 +352,7 @@ func (s *Shell) renderSearchPage(c *mygoui.Context, tok theme.Tokens, pal uiPale
 		if len(sr.Collections) > 0 {
 			mygoui.Column(c.Key("search-col-wrap")).FillWidth().Gap(10).Children(func() {
 				mygoui.Text(c, "匹配合集").FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
-				s.renderCollectionGrid(c, tok, pal, mp, "sr-col", sr.Collections)
+				s.renderCollectionGrid(c, tok, pal, mp, "sr-col", sr.SourceID, sr.Collections)
 			})
 		}
 
@@ -383,10 +384,13 @@ func collectionPlaceholderIcon(kind domain.CatalogKind) *mygoui.SVG {
 	}
 }
 
-func (s *Shell) renderCollectionGrid(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, prefix string, cols []domain.CatalogCollection) {
+func (s *Shell) renderCollectionGrid(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, prefix, defaultSourceID string, cols []domain.CatalogCollection) {
 	mygoui.Row(c.Key(prefix + "-grid")).FillWidth().Wrap().Gap(16).Children(func() {
 		for i, col := range cols {
 			item := col
+			if item.SourceID == "" {
+				item.SourceID = defaultSourceID
+			}
 			coverImg := s.coverImage(item.CoverURL)
 			card := mygoui.Column(c.Key(fmt.Sprintf("%s-%d-%s", prefix, i, item.ID))).
 				Width(182).
@@ -401,6 +405,9 @@ func (s *Shell) renderCollectionGrid(c *mygoui.Context, tok theme.Tokens, pal ui
 				Role(mygoui.RoleButton).
 				Label("打开合集 " + item.Title).
 				Focusable()
+			if card.InViewMargin(tok.Metrics.SpaceXL) {
+				s.collectionArt.addCard(item.SourceID, item.CoverURL)
+			}
 			hovered := card.Hovered()
 			pressed := card.Pressed()
 			if pressed {
@@ -483,6 +490,19 @@ func (s *Shell) renderCatalogTrackList(c *mygoui.Context, tok theme.Tokens, pal 
 				Padding(0, 14, 0, 16).
 				Gap(10).
 				AlignItems(mygoui.Center)
+			if row.InViewMargin(tok.Metrics.SpaceXL) {
+				art := item
+				if art.SourceID == "" {
+					if page := snap.Discover.Collection; page != nil {
+						art.SourceID = page.Collection.SourceID
+					} else if snap.Section == domain.NavSearch {
+						art.SourceID = snap.Search.SourceID
+					} else {
+						art.SourceID = snap.Discover.SourceID
+					}
+				}
+				s.collectionArt.add(art)
+			}
 			hovered := row.Hovered()
 			pressed := row.Pressed()
 			if hovered {
@@ -591,7 +611,7 @@ func (s *Shell) renderCatalogTrackList(c *mygoui.Context, tok theme.Tokens, pal 
 					s.dispatch(domain.Action{Kind: domain.ActionEnqueueTrack, Track: &cp})
 				})
 				if idx+1 < len(tracks) {
-					mygoui.Box(c).Absolute().Right(14).Bottom(0).Left(16).Height(1).IgnoreInput(true).Background(toColor(pal.divider.WithAlpha(0.45)))
+					mygoui.Box(c).Absolute().Right(14).Bottom(0).Left(16).Height(1).IgnoreInput(true).Background(toColor(pal.divider))
 				}
 			})
 		}

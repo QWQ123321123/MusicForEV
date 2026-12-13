@@ -296,6 +296,9 @@ func (s *Shell) renderCollectionTrackRows(c *mygoui.Context, tok theme.Tokens, p
 				Padding(0, 14, 0, 16).
 				Gap(10).
 				AlignItems(mygoui.Center)
+			if row.InViewMargin(tok.Metrics.SpaceXL) {
+				s.collectionArt.add(tr)
+			}
 			hovered := row.Hovered()
 			if hovered {
 				s.noteTrackHover(tr)
@@ -340,7 +343,7 @@ func (s *Shell) renderCollectionTrackRows(c *mygoui.Context, tok theme.Tokens, p
 					s.dispatch(domain.Action{Kind: domain.ActionEnqueueTrack, Track: &cp})
 				})
 				if idx+1 < limit {
-					mygoui.Box(c).Absolute().Right(14).Bottom(0).Left(16).Height(1).IgnoreInput(true).Background(toColor(pal.divider.WithAlpha(0.45)))
+					mygoui.Box(c).Absolute().Right(14).Bottom(0).Left(16).Height(1).IgnoreInput(true).Background(toColor(pal.divider))
 				}
 			})
 		}

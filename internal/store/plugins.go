@@ -200,7 +200,7 @@ func (s *Store) SearchLibraryTracks(ctx context.Context, query string, limit int
 	rows, err := s.db.Query(ctx, `SELECT
 		t.track_key, t.source_id, t.item_id, t.title, t.artist, t.album, t.album_artist,
 		t.duration_ms, t.cover_ref, t.replay_gain_db, t.extra_json, t.available, t.updated_at
-		FROM tracks t
+		FROM display_tracks t
 		INNER JOIN tracks_fts f ON f.rowid = t.rowid
 		INNER JOIN track_user_meta m ON m.track_key = t.track_key
 		WHERE m.in_library = 1 AND t.available = 1 AND tracks_fts MATCH ?
@@ -213,7 +213,7 @@ func (s *Store) SearchLibraryTracks(ctx context.Context, query string, limit int
 	rows, err = s.db.Query(ctx, `SELECT
 		t.track_key, t.source_id, t.item_id, t.title, t.artist, t.album, t.album_artist,
 		t.duration_ms, t.cover_ref, t.replay_gain_db, t.extra_json, t.available, t.updated_at
-		FROM tracks t
+		FROM display_tracks t
 		INNER JOIN track_user_meta m ON m.track_key = t.track_key
 		WHERE m.in_library = 1 AND t.available = 1
 			AND (t.title LIKE ? ESCAPE '\' OR t.artist LIKE ? ESCAPE '\' OR t.album LIKE ? ESCAPE '\')

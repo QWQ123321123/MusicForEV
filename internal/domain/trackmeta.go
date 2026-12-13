@@ -89,3 +89,23 @@ func (t Track) ArtistRefs() []ArtistRef {
 	}
 	return out
 }
+
+// BackupExtraJSON keeps only portable metadata, not plugin-specific request data or scan stamps.
+func (t Track) BackupExtraJSON() string {
+	if t.ExtraJSON == "" || t.ExtraJSON == "{}" {
+		return "{}"
+	}
+	var data any
+	if t.SourceID == "local" {
+		var local LocalTrackExtra
+		if json.Unmarshal([]byte(t.ExtraJSON), &local) != nil {
+			return "{}"
+		}
+		local.ScanStamp = ""
+		data = local
+	} else {
+		data = t.extraMeta()
+	}
+	raw, _ := json.Marshal(data)
+	return string(raw)
+}

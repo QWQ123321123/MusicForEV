@@ -15,7 +15,9 @@ import (
 	"musicforev/internal/smartplaylist"
 )
 
-const maxBackupBytes = 64 << 20 // 64 MiB defensive upper bound for imported JSON backups.
+const maxBackupBytes = 64 << 20 // Inclusive limit on the full JSON file, in both directions.
+
+var errBackupTooLarge = fmt.Errorf("备份文件超过大小上限（最大 %d MiB）", maxBackupBytes>>20)
 
 type backupDocument struct {
 	SchemaVersion  int                   `json:"schema_version"`
@@ -32,6 +34,7 @@ type backupDocument struct {
 }
 
 type backupTrack struct {
+	LockedCover  string  `json:"locked_cover,omitempty"`
 	TrackKey     string  `json:"track_key"`
 	SourceID     string  `json:"source_id"`
 	ItemID       string  `json:"item_id"`
@@ -147,15 +150,16 @@ func (s *Store) ExportBackupJSON(ctx context.Context, w io.Writer) (domain.Backu
 	trackRows, err := s.db.Query(ctx, `SELECT
 		track_key, source_id, item_id, title, artist, album, album_artist,
 		duration_ms, cover_ref, replay_gain_db, extra_json, available, updated_at
-		FROM tracks ORDER BY track_key ASC`)
+		 ,COALESCE((SELECT filename FROM cover_overrides o WHERE o.track_key=tracks.track_key),'') FROM tracks ORDER BY track_key ASC`)
 	if err != nil {
 		return summary, fmt.Errorf("store: export tracks: %w", err)
 	}
 	for _, r := range trackRows.Values {
-		if len(r) < 13 {
+		if len(r) < 14 {
 			continue
 		}
 		doc.Tracks = append(doc.Tracks, backupTrack{
+			LockedCover:  asString(r[13]),
 			TrackKey:     asString(r[0]),
 			SourceID:     asString(r[1]),
 			ItemID:       asString(r[2]),
@@ -164,9 +168,9 @@ func (s *Store) ExportBackupJSON(ctx context.Context, w io.Writer) (domain.Backu
 			Album:        asString(r[5]),
 			AlbumArtist:  asString(r[6]),
 			DurationMS:   asInt64(r[7]),
-			CoverRef:     asString(r[8]),
+			CoverRef:     sanitizePersistableCoverRef(asString(r[8])),
 			ReplayGainDB: asFloat64(r[9]),
-			ExtraJSON:    asString(r[10]),
+			ExtraJSON:    domain.Track{SourceID: asString(r[1]), ExtraJSON: asString(r[10])}.BackupExtraJSON(),
 			Available:    asInt64(r[11]) != 0,
 			UpdatedAt:    asInt64(r[12]),
 		})
@@ -340,10 +344,8 @@ func (s *Store) ExportBackupJSON(ctx context.Context, w io.Writer) (domain.Backu
 		})
 	}
 
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(doc); err != nil {
-		return summary, fmt.Errorf("store: encode backup json: %w", err)
+	if err := writeBackupJSON(w, &doc, maxBackupBytes); err != nil {
+		return summary, err
 	}
 	summary.Tracks = len(doc.Tracks)
 	summary.UserMeta = len(doc.TrackUserMeta)
@@ -356,16 +358,45 @@ func (s *Store) ExportBackupJSON(ctx context.Context, w io.Writer) (domain.Backu
 	return summary, nil
 }
 
+func writeBackupJSON(w io.Writer, doc *backupDocument, limit int) error {
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return fmt.Errorf("store: encode backup json: %w", err)
+	}
+	// Include the trailing newline used by the original JSON encoder.
+	if len(raw)+1 > limit {
+		return errBackupTooLarge
+	}
+	raw = append(raw, '\n')
+	n, err := w.Write(raw)
+	if err == nil && n != len(raw) {
+		err = io.ErrShortWrite
+	}
+	return err
+}
+
+func readBackupJSON(r io.Reader, limit int) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if err != nil {
+		return nil, fmt.Errorf("store: read backup json: %w", err)
+	}
+	if len(raw) > limit {
+		return nil, errBackupTooLarge
+	}
+	return raw, nil
+}
+
 // ImportBackupJSON validates and idempotently merges a schema_version=1 sanitized backup JSON inside a single transaction.
 func (s *Store) ImportBackupJSON(ctx context.Context, r io.Reader) (domain.BackupSummary, error) {
 	var summary domain.BackupSummary
-	raw, err := io.ReadAll(io.LimitReader(r, maxBackupBytes+1))
+	raw, err := readBackupJSON(r, maxBackupBytes)
 	if err != nil {
-		return summary, fmt.Errorf("store: read backup json: %w", err)
+		return summary, err
 	}
-	if len(raw) > maxBackupBytes {
-		return summary, fmt.Errorf("备份文件超过大小上限（最大 %d MiB）", maxBackupBytes>>20)
-	}
+	return s.importBackup(ctx, raw, false)
+}
+func (s *Store) importBackup(ctx context.Context, raw []byte, protect bool) (domain.BackupSummary, error) {
+	var summary domain.BackupSummary
 	var doc backupDocument
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return summary, errors.New("备份文件无法解析")
@@ -389,7 +420,7 @@ func (s *Store) ImportBackupJSON(ctx context.Context, r io.Reader) (domain.Backu
 			DurationMS:   t.DurationMS,
 			CoverRef:     t.CoverRef,
 			ReplayGainDB: t.ReplayGainDB,
-			ExtraJSON:    t.ExtraJSON,
+			ExtraJSON:    domain.Track{SourceID: t.SourceID, ExtraJSON: t.ExtraJSON}.BackupExtraJSON(),
 			Available:    t.Available,
 		}
 		if t.UpdatedAt > 0 {
@@ -404,6 +435,9 @@ func (s *Store) ImportBackupJSON(ctx context.Context, r io.Reader) (domain.Backu
 			continue
 		}
 		batch = append(batch, stmt)
+		if s.hasArtwork(t.LockedCover) {
+			batch = append(batch, sqlite.Statement{SQL: `INSERT OR IGNORE INTO cover_overrides(track_key,filename) VALUES (?,?)`, Args: []any{t.TrackKey, t.LockedCover}})
+		}
 		summary.Tracks++
 	}
 
@@ -620,6 +654,11 @@ func (s *Store) ImportBackupJSON(ctx context.Context, r io.Reader) (domain.Backu
 
 	if len(batch) == 0 {
 		return summary, errors.New("备份文件中没有可导入的有效记录")
+	}
+	if protect {
+		if err := s.snapshot(ctx, "import", time.Now()); err != nil {
+			return domain.BackupSummary{}, fmt.Errorf("未能创建导入前保护备份，已取消导入：%w", err)
+		}
 	}
 	if _, err := s.db.Transaction(ctx, batch); err != nil {
 		return domain.BackupSummary{}, fmt.Errorf("store: import backup transaction: %w", err)

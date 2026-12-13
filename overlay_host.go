@@ -38,7 +38,7 @@ func (h *overlayHost) ensureWindow(locked bool) {
 	if h.closed || h.win != nil {
 		return
 	}
-	h.view = ui.NewLyricsOverlayView(h.ctrl.Snapshot, func(action domain.Action) {
+	h.view = ui.NewLyricsOverlayView(h.ctrl.ViewSnapshot, func(action domain.Action) {
 		h.mainWin.Update(func() {
 			h.ctrl.Dispatch(action)
 		})
@@ -79,7 +79,7 @@ func (h *overlayHost) Sync() {
 	if h == nil || h.closed {
 		return
 	}
-	snap := h.ctrl.Snapshot()
+	snap := h.ctrl.ViewSnapshot()
 	wantVisible := snap.Settings.LyricOverlayVisible
 	wantLocked := snap.Settings.LyricOverlayLocked
 

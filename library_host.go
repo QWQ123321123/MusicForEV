@@ -4,8 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"os"
-	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -28,6 +27,8 @@ type libraryHost struct {
 	audHost *audioHost
 	tracker *stats.Tracker
 
+	artGates     map[domain.TrackKey]*genGate
+	batchGate    genGate
 	refreshGate  genGate
 	libraryGate  genGate
 	tagsGate     genGate
@@ -36,8 +37,10 @@ type libraryHost struct {
 	relinkGate   genGate
 	statsGate    genGate
 
-	mu     sync.Mutex
-	closed bool
+	mu       sync.Mutex
+	closed   bool
+	stopJobs context.CancelFunc
+	jobs     sync.WaitGroup
 }
 
 func newLibraryHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, audHost *audioHost) *libraryHost {
@@ -58,6 +61,10 @@ func (h *libraryHost) isClosed() bool {
 
 // Start seeds default built-in smart playlists once and loads initial collection and statistics snapshots.
 func (h *libraryHost) Start() {
+	jobs, cancelJobs := context.WithCancel(context.Background())
+	h.stopJobs = cancelJobs
+	h.jobs.Go(func() { h.dailyBackups(jobs) })
+	h.jobs.Go(func() { h.checkpointPlayback(jobs) })
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if err := h.st.EnsureDefaultSmartPlaylists(ctx); err != nil {
@@ -66,6 +73,58 @@ func (h *libraryHost) Start() {
 		cancel()
 		h.RefreshAll()
 	}()
+}
+
+func (h *libraryHost) dailyBackups(ctx context.Context) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		attempt, stop := context.WithTimeout(ctx, 45*time.Second)
+		err := h.st.DailyBackup(attempt)
+		stop()
+		if err != nil && ctx.Err() == nil {
+			h.postNotice("自动备份未完成：" + err.Error())
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (h *libraryHost) checkpointPlayback(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	var previous domain.PlaybackSession
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		session := h.audHost.engine.Session()
+		if reflect.DeepEqual(previous, session) {
+			continue
+		}
+		attempt, stop := context.WithTimeout(ctx, 3*time.Second)
+		err := h.st.SaveCheckpoint(attempt, session)
+		stop()
+		if err == nil {
+			previous = session
+		} else if ctx.Err() == nil {
+			log.Printf("playback checkpoint: %v", err)
+		}
+	}
+}
+
+// Stop periodic writes before the final session is committed.
+func (h *libraryHost) stopPeriodicJobs() {
+	if h.stopJobs != nil {
+		h.stopJobs()
+		h.jobs.Wait()
+		h.stopJobs = nil
+	}
 }
 
 // SetPlaybackContext records which workspace initiated the current playback queue for listening stats.
@@ -126,6 +185,12 @@ func (h *libraryHost) Close() {
 	h.mu.Lock()
 	h.closed = true
 	h.mu.Unlock()
+	h.stopPeriodicJobs()
+	for _, gate := range h.artGates {
+		gate.cancelCurrent()
+	}
+	clear(h.artGates)
+	h.batchGate.cancelCurrent()
 	h.refreshGate.cancelCurrent()
 	h.libraryGate.cancelCurrent()
 	h.tagsGate.cancelCurrent()
@@ -140,8 +205,10 @@ func (h *libraryHost) RefreshAll() {
 	if h == nil || h.isClosed() {
 		return
 	}
-	snap := h.ctrl.Snapshot()
 	gen, ctx, cancel := h.refreshGate.next(context.Background(), 8*time.Second)
+	// Don't cancel a pending filter until the full refresh actually succeeds.
+	filterGen := h.libraryGate.generation()
+	snap := h.ctrl.ViewSnapshot()
 	go func() {
 		defer cancel()
 		libTracks, err := h.st.FilterLibraryTracks(ctx, snap.LibraryFilter)
@@ -150,11 +217,25 @@ func (h *libraryHost) RefreshAll() {
 			return
 		}
 		allLibTracks := libTracks
-		if isLibraryFilterActive(snap.LibraryFilter) {
+		if snap.LibraryFilter.Active() {
 			allLibTracks, err = h.st.FilterLibraryTracks(ctx, domain.LibraryFilter{})
 			if err != nil {
 				log.Printf("refresh unfiltered library tracks: %v", err)
-				allLibTracks = libTracks
+				return
+			}
+		}
+		// Only retain artwork for queued tracks; avoid a full catalog map on the window thread.
+		var queueRefs map[domain.TrackKey]string
+		if len(snap.Playback.Queue) > 0 {
+			queued := make(map[domain.TrackKey]bool, len(snap.Playback.Queue))
+			for _, tr := range snap.Playback.Queue {
+				queued[tr.Key] = true
+			}
+			queueRefs = make(map[domain.TrackKey]string, len(queued))
+			for _, tr := range allLibTracks {
+				if queued[tr.Key] {
+					queueRefs[tr.Key] = tr.CoverRef
+				}
 			}
 		}
 		meta, err := h.st.LoadTrackUserSummaries(ctx)
@@ -168,10 +249,13 @@ func (h *libraryHost) RefreshAll() {
 			return
 		}
 		tagFilter := pruneDeletedTagIDs(snap.Tags.Filter, allTags)
-		tagTracks, err := h.st.FilterLibraryTracks(ctx, tagFilter)
-		if err != nil {
-			log.Printf("refresh tag tracks: %v", err)
-			return
+		tagTracks := allLibTracks
+		if tagFilter.Active() {
+			tagTracks, err = h.st.FilterLibraryTracks(ctx, tagFilter)
+			if err != nil {
+				log.Printf("refresh tag tracks: %v", err)
+				return
+			}
 		}
 		playlists, err := h.st.ListPlaylists(ctx)
 		if err != nil {
@@ -219,7 +303,12 @@ func (h *libraryHost) RefreshAll() {
 			if h.isClosed() || !h.refreshGate.isCurrent(gen) {
 				return
 			}
-			h.ctrl.SetLibraryTracks(libTracks)
+			// Filter dispatch and this commit are serialized on the window thread.
+			currentFilter := h.libraryGate.isCurrent(filterGen)
+			if currentFilter {
+				h.libraryGate.cancelCurrent()
+				h.ctrl.SetLibraryTracks(libTracks)
+			}
 			h.ctrl.SetLibraryAllTracks(allLibTracks)
 			h.ctrl.SetTrackMeta(meta)
 			h.ctrl.SetTagsState(allTags, tagFilter, tagTracks)
@@ -227,23 +316,21 @@ func (h *libraryHost) RefreshAll() {
 			h.ctrl.SetSmartPlaylists(smartState)
 			h.ctrl.SetStats(report)
 			if h.audHost != nil {
-				// Only warm what the first frame can show: the library rows and
-				// the playlist cards. Playlist entries, liked rows, and smart
-				// playlist previews are fetched when the user actually opens
-				// them; prefetching every section here used to evict the
-				// visible library artwork before it could render.
-				h.audHost.prefetchTrackCovers(libTracks, initialCoverPrefetch)
-				h.audHost.prefetchPlaylistCovers(playlists)
+				if h.audHost.engine != nil {
+					h.audHost.engine.RefreshQueueCovers(queueRefs)
+				}
 				// Local files without embedded/folder art get a bounded plugin
 				// fallback lookup once the providers are loaded.
-				h.audHost.RequestMissingLocalCovers(libTracks, maxMissingCoverResolve)
+				if h.ctrl.ViewSnapshot().Section != domain.NavLibrary {
+					h.audHost.RequestMissingLocalCovers(allLibTracks[:min(len(allLibTracks), startupMissingCoverLimit)], maxMissingCoverResolve)
+				}
 			}
 		})
 	}()
 }
 
 func (h *libraryHost) refreshMetaAndStats() {
-	snap := h.ctrl.Snapshot()
+	snap := h.ctrl.ViewSnapshot()
 	gen, ctx, cancel := h.statsGate.next(context.Background(), 5*time.Second)
 	go func() {
 		defer cancel()
@@ -273,13 +360,12 @@ func (h *libraryHost) reloadFilteredLibrary(filter domain.LibraryFilter) {
 				return
 			}
 			if err != nil {
+				h.ctrl.SetLibraryTracks(nil)
 				h.ctrl.SetNotice("筛选曲库失败：" + err.Error())
 				return
 			}
 			h.ctrl.SetLibraryTracks(tracks)
-			if h.audHost != nil {
-				h.audHost.prefetchTrackCovers(tracks, initialCoverPrefetch)
-			}
+
 		})
 	}()
 }
@@ -304,9 +390,6 @@ func (h *libraryHost) reloadTagTracks(filter domain.LibraryFilter) {
 				return
 			}
 			h.ctrl.SetTagsState(allTags, clean, tracks)
-			if h.audHost != nil {
-				h.audHost.prefetchTrackCovers(tracks, initialCoverPrefetch)
-			}
 		})
 	}()
 }
@@ -334,10 +417,6 @@ func (h *libraryHost) reloadPlaylistItems(playlistID int64) {
 				return
 			}
 			h.ctrl.SetPlaylists(playlists, sel, entries)
-			if h.audHost != nil {
-				h.audHost.prefetchPlaylistCovers(playlists)
-				h.audHost.prefetchTrackCovers(playlistEntryTracks(entries), initialCoverPrefetch)
-			}
 		})
 	}()
 }
@@ -356,9 +435,6 @@ func (h *libraryHost) evaluateSmartDraft(sp domain.SmartPlaylist) {
 				return
 			}
 			h.ctrl.SetSmartPreview(count, "", tracks)
-			if h.audHost != nil {
-				h.audHost.prefetchTrackCovers(tracks, initialCoverPrefetch)
-			}
 		})
 	}()
 }
@@ -393,6 +469,12 @@ func (h *libraryHost) HandleAction(action domain.Action) {
 		return
 	}
 	switch action.Kind {
+	case domain.ActionReplaceCover, domain.ActionLockCover, domain.ActionUnlockCover:
+		if action.Track != nil {
+			h.editArtwork(*action.Track, action.Kind)
+		}
+	case domain.ActionCoverBatch:
+		h.coverBatch(action.BoolValue)
 	case domain.ActionSetLibraryFilter:
 		if action.LibraryFilter != nil {
 			h.reloadFilteredLibrary(*action.LibraryFilter)
@@ -497,10 +579,9 @@ func (h *libraryHost) HandleAction(action domain.Action) {
 		h.reloadTagTracks(domain.LibraryFilter{})
 	case domain.ActionCreatePlaylist:
 		name := action.StringValue
-		var track *domain.Track
+		tracks := slices.Clone(action.Tracks)
 		if action.Track != nil {
-			tr := *action.Track
-			track = &tr
+			tracks = append(tracks, *action.Track)
 		}
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -511,11 +592,13 @@ func (h *libraryHost) HandleAction(action domain.Action) {
 				return
 			}
 			msg := fmt.Sprintf("已创建歌单“%s”", pl.Name)
-			if track != nil {
-				if _, err := h.st.AddTracksToPlaylist(ctx, pl.ID, []domain.Track{*track}); err != nil {
+			partial := false
+			if len(tracks) > 0 {
+				if n, err := h.st.AddTracksToPlaylist(ctx, pl.ID, tracks); err != nil {
+					partial = true
 					msg = fmt.Sprintf("已创建歌单“%s”，但加入曲目失败：%v", pl.Name, err)
 				} else {
-					msg = fmt.Sprintf("已创建歌单“%s”并加入 1 首曲目", pl.Name)
+					msg = fmt.Sprintf("已创建歌单“%s”并加入 %d 首曲目", pl.Name, n)
 				}
 			}
 			h.win.Update(func() {
@@ -523,7 +606,11 @@ func (h *libraryHost) HandleAction(action domain.Action) {
 					return
 				}
 				h.ctrl.SetPlaylists(h.ctrl.Snapshot().Playlists.Items, pl.ID, nil)
-				h.ctrl.SetNotice(msg)
+				if partial {
+					h.ctrl.SetNotice(msg)
+				} else {
+					h.ctrl.SetToast(msg)
+				}
 			})
 			h.reloadPlaylistItems(pl.ID)
 		}()
@@ -637,7 +724,7 @@ func (h *libraryHost) HandleAction(action domain.Action) {
 				cur := h.ctrl.Snapshot().SmartPlaylists
 				cur.SelectedID = id
 				h.ctrl.SetSmartPlaylists(cur)
-				h.ctrl.SetNotice(fmt.Sprintf("已保存智能歌单“%s”", strings.TrimSpace(sp.Name)))
+				h.ctrl.SetToast(fmt.Sprintf("已保存智能歌单“%s”", strings.TrimSpace(sp.Name)))
 			})
 			h.RefreshAll()
 		}()
@@ -674,6 +761,9 @@ func (h *libraryHost) HandleAction(action domain.Action) {
 					return
 				}
 				h.ctrl.SetRelink(nil)
+				if h.audHost != nil && h.audHost.engine != nil {
+					h.audHost.engine.RelinkFailedTrack(oldKey, newTrack)
+				}
 				if h.ctrl.Snapshot().InspectedKey == oldKey {
 					h.ctrl.SetInspectedKey(newTrack.Key)
 				}
@@ -685,8 +775,8 @@ func (h *libraryHost) HandleAction(action domain.Action) {
 		h.refreshMetaAndStats()
 	case domain.ActionExportBackup:
 		h.exportBackup()
-	case domain.ActionImportBackup:
-		h.importBackup()
+	case domain.ActionImportBackup, domain.ActionRestoreBackup:
+		h.importBackup(action.Kind == domain.ActionRestoreBackup)
 	}
 }
 
@@ -700,7 +790,11 @@ func (h *libraryHost) runMutation(fn func(ctx context.Context) (string, error)) 
 			return
 		}
 		if notice != "" {
-			h.postNotice(notice)
+			h.win.Update(func() {
+				if !h.isClosed() {
+					h.ctrl.SetToast(notice)
+				}
+			})
 		}
 		h.RefreshAll()
 	}()
@@ -723,32 +817,11 @@ func (h *libraryHost) exportBackup() {
 		if target == "" {
 			return
 		}
-		tmpPath := filepath.Join(filepath.Dir(target), fmt.Sprintf(".%s.tmp.%d.%d", filepath.Base(target), os.Getpid(), time.Now().UnixNano()))
-		f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err != nil {
-			h.postNotice("创建备份临时文件失败：" + err.Error())
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		summary, expErr := h.st.ExportBackupJSON(ctx, f)
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		summary, err := h.st.ExportBackupFile(ctx, target)
 		cancel()
-		syncErr := f.Sync()
-		closeErr := f.Close()
-		if expErr != nil || syncErr != nil || closeErr != nil {
-			_ = os.Remove(tmpPath)
-			firstErr := expErr
-			if firstErr == nil {
-				firstErr = syncErr
-			}
-			if firstErr == nil {
-				firstErr = closeErr
-			}
-			h.postNotice("导出备份失败：" + firstErr.Error())
-			return
-		}
-		if err := os.Rename(tmpPath, target); err != nil {
-			_ = os.Remove(tmpPath)
-			h.postNotice("保存备份文件失败：" + err.Error())
+		if err != nil {
+			h.postNotice("导出备份失败：" + err.Error())
 			return
 		}
 		h.postNotice(fmt.Sprintf("已导出备份：%d 首曲目、%d 个标签、%d 个歌单、%d 个智能歌单、%d 条听歌记录（不含插件账号与密码）",
@@ -756,11 +829,16 @@ func (h *libraryHost) exportBackup() {
 	}()
 }
 
-func (h *libraryHost) importBackup() {
+func (h *libraryHost) importBackup(restore bool) {
 	go func() {
+		title, path := "导入 MusicForEV 备份", ""
+		if restore {
+			title = "选择自动备份并合并恢复"
+			path = h.st.BackupDir()
+		}
 		selected, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent:  h.win,
-			Title:   "导入 MusicForEV 备份",
+			Parent: h.win,
+			Title:  title, DefaultPath: path,
 			Filters: []mygo.FileFilter{{Name: "备份文件", Extensions: []string{"json"}}},
 		})
 		if err != nil {
@@ -770,15 +848,9 @@ func (h *libraryHost) importBackup() {
 		if len(selected) == 0 || strings.TrimSpace(selected[0]) == "" {
 			return
 		}
-		f, err := os.Open(selected[0])
-		if err != nil {
-			h.postNotice("读取备份文件失败：" + err.Error())
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		summary, impErr := h.st.ImportBackupJSON(ctx, f)
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		summary, impErr := h.st.ImportWithProtection(ctx, selected[0])
 		cancel()
-		_ = f.Close()
 		if impErr != nil {
 			h.postNotice("导入备份失败：" + impErr.Error())
 			return
@@ -822,12 +894,6 @@ func resolveSmartID(items []domain.SmartPlaylist, preferred int64) int64 {
 		return items[0].ID
 	}
 	return 0
-}
-
-func isLibraryFilterActive(f domain.LibraryFilter) bool {
-	return f.LikedOnly || f.IncludeUnavailable || f.MinRating > 0 ||
-		strings.TrimSpace(f.Query) != "" ||
-		len(f.AllTagIDs) > 0 || len(f.AnyTagIDs) > 0 || len(f.ExcludeTagIDs) > 0
 }
 
 func pruneDeletedTagIDs(filter domain.LibraryFilter, all []domain.TagWithCount) domain.LibraryFilter {

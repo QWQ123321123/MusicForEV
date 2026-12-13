@@ -48,6 +48,12 @@ func (g *genGate) next(parent context.Context, timeout time.Duration) (uint64, c
 	return gen, ctx, cancel
 }
 
+func (g *genGate) generation() uint64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.gen
+}
+
 func (g *genGate) cancelCurrent() {
 	g.mu.Lock()
 	g.gen++
@@ -1015,11 +1021,23 @@ func (h *pluginHost) loadBrowse(sourceID, cursor, section string, appendPage boo
 				next.Page = page
 			}
 			h.ctrl.SetDiscover(next)
-			if err == nil {
-				h.prefetchPageCovers(sourceID, next.Page.Collections, next.Page.Tracks)
-			}
 		})
 	}()
+}
+
+// Some providers return artwork only in the grid, or only in the detail response.
+func collectionDetailMetadata(card, detail domain.CatalogCollection) domain.CatalogCollection {
+	if detail.Title == "" {
+		if detail.CoverURL != "" {
+			card.CoverURL = detail.CoverURL
+		}
+		return card
+	}
+	if detail.CoverURL == "" {
+		detail.CoverURL = card.CoverURL
+	}
+	detail.SourceID = card.SourceID
+	return detail
 }
 
 func (h *pluginHost) loadCollection(col domain.CatalogCollection) {
@@ -1052,20 +1070,12 @@ func (h *pluginHost) loadCollection(col domain.CatalogCollection) {
 			if err != nil {
 				next.CollectionError = err.Error()
 			} else {
-				if page.Collection.Title == "" {
-					page.Collection = col
-				}
+				page.Collection = collectionDetailMetadata(col, page.Collection)
 				next.Collection = &page
 				next.CollectionReq = nil
 				next.CollectionError = ""
 			}
 			h.ctrl.SetDiscover(next)
-			if err == nil && next.Collection != nil {
-				// The overlay covers the section page; keep its artwork from being
-				// evicted by the remaining prefetches of the page underneath.
-				h.audHost.pinCollectionPage(next.Collection.Collection, next.Collection.Tracks)
-				h.prefetchPageCovers(col.SourceID, []domain.CatalogCollection{next.Collection.Collection}, next.Collection.Tracks)
-			}
 		})
 	}()
 }
@@ -1240,55 +1250,9 @@ func (h *pluginHost) runSearch(rawQuery, sourceID string, kind domain.CatalogKin
 					Tracks:      batch.Tracks,
 					Collections: batch.Collections,
 				})
-				if len(batch.Tracks) > 0 || len(batch.Collections) > 0 {
-					h.prefetchPageCovers(sourceID, batch.Collections, batch.Tracks)
-				}
 			})
 		})
 	}()
-}
-
-func (h *pluginHost) prefetchPageCovers(defaultSourceID string, cols []domain.CatalogCollection, tracks []domain.Track) {
-	if h == nil || h.audHost == nil {
-		return
-	}
-	byPlugin := map[string][]string{}
-	for _, c := range cols {
-		if c.CoverURL == "" {
-			continue
-		}
-		pid := c.SourceID
-		if pid == "" {
-			pid = defaultSourceID
-		}
-		if pid != "" && pid != source.LocalSourceID {
-			byPlugin[pid] = append(byPlugin[pid], c.CoverURL)
-		}
-	}
-	for _, tr := range tracks {
-		if tr.CoverRef == "" {
-			continue
-		}
-		pid := tr.SourceID
-		if pid == "" {
-			pid = defaultSourceID
-		}
-		if pid != "" && pid != source.LocalSourceID {
-			byPlugin[pid] = append(byPlugin[pid], tr.CoverRef)
-		}
-	}
-	for pid, urls := range byPlugin {
-		h.audHost.PrefetchRemoteCovers(pid, urls)
-	}
-	if h.ctrl != nil {
-		snap := h.ctrl.Snapshot()
-		// Results can land while the user is still on the search or Discover page,
-		// after the section was warmed with the previous query. Keep the new rows
-		// pinned so prefetch churn cannot evict artwork that is on screen.
-		if snap.Discover.Collection == nil && (snap.Section == domain.NavSearch || snap.Section == domain.NavDiscover) {
-			h.audHost.pinBrowseCovers(cols, tracks)
-		}
-	}
 }
 
 func openSafeExternalURL(raw string, onErr func(string)) {

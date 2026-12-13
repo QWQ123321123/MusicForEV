@@ -97,3 +97,36 @@ func TestPlaybackSessionRoundTrip(t *testing.T) {
 		t.Fatalf("LoadPlaybackSession = (%+v, %v), want %+v", got, err, want)
 	}
 }
+
+func TestRescanRetainsFallbackWithoutOverwritingReplacement(t *testing.T) {
+	st := openMemoryStore(t)
+	ctx := t.Context()
+	tr := domain.Track{Key: "local:same-path", SourceID: "local", ItemID: "same-path", Title: "Original", Artist: "Artist", Available: true}
+	scan := func(song domain.Track, want string) {
+		t.Helper()
+		if err := st.SyncLocalTracks(ctx, []domain.Track{song}); err != nil {
+			t.Fatal(err)
+		}
+		tracks, err := st.ListLibraryTracks(ctx)
+		if err != nil || len(tracks) != 1 || tracks[0].CoverRef != want {
+			t.Fatalf("want %q, got %+v err=%v", want, tracks, err)
+		}
+	}
+	scan(tr, "")
+	if ok, err := st.FillLocalCover(ctx, tr, "fallback.jpg"); !ok || err != nil {
+		t.Fatalf("fill: %v %v", ok, err)
+	}
+	scan(tr, "fallback.jpg")
+	embedded := tr
+	embedded.CoverRef = "embedded.png"
+	scan(embedded, "embedded.png")
+	if ok, err := st.FillLocalCover(ctx, tr, "late.jpg"); ok || err != nil {
+		t.Fatalf("overwrite embedded: %v %v", ok, err)
+	}
+	different := tr
+	different.Title = "Replacement"
+	scan(different, "")
+	if ok, err := st.FillLocalCover(ctx, tr, "late.jpg"); ok || err != nil {
+		t.Fatalf("overwrite replacement: %v %v", ok, err)
+	}
+}

@@ -143,6 +143,23 @@ func TestControllerWallpaperBindingsAndCleanup(t *testing.T) {
 	ctrl.Close()
 }
 
+func TestControllerAutoUpdatePreference(t *testing.T) {
+	repo := &stubRepo{}
+	ctrl := New(Options{Settings: domain.DefaultSettings(), Repo: repo})
+	var changes []bool
+	ctrl.SetHooks(Hooks{OnAutoUpdateChecks: func(enabled bool) { changes = append(changes, enabled) }})
+	for _, enabled := range []bool{true, false, false, true, false} {
+		ctrl.Dispatch(domain.Action{Kind: domain.ActionSetAutoUpdateChecks, BoolValue: enabled})
+	}
+	ctrl.Close()
+	if len(changes) != 3 || changes[0] || !changes[1] || changes[2] {
+		t.Fatalf("unexpected scheduler transitions: %v", changes)
+	}
+	if len(repo.saved) == 0 || !repo.saved[len(repo.saved)-1].DisableAutoUpdateChecks {
+		t.Fatal("automatic check opt-out not persisted")
+	}
+}
+
 func TestControllerUpdateFlowGuards(t *testing.T) {
 	repo := &stubRepo{}
 	var checks, installs, relaunches int
@@ -190,6 +207,10 @@ func TestControllerUpdateFlowGuards(t *testing.T) {
 		t.Fatal("relaunch must wait until the update is staged")
 	}
 	ctrl.SetUpdateState(domain.UpdateState{CurrentVersion: "0.1.0", Installed: true})
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionCheckUpdate})
+	if checks != 1 || !ctrl.UpdateState().Installed {
+		t.Fatal("checking must not discard a staged update")
+	}
 	ctrl.Dispatch(domain.Action{Kind: domain.ActionRelaunchUpdate})
 	if relaunches != 1 {
 		t.Fatalf("expected relaunch dispatch once installed, got %d", relaunches)

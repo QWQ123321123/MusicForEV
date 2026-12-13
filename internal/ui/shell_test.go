@@ -8,6 +8,8 @@ import (
 
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
+	"musicforev/internal/lyrics"
+	"musicforev/internal/source"
 )
 
 type stubWallpaperMedia struct {
@@ -69,6 +71,10 @@ func newTestShellWithMedia(initial domain.Snapshot, media WallpaperMediaProvider
 		},
 		func(action domain.Action) {
 			switch action.Kind {
+			case domain.ActionSetSound:
+				state.Settings.Sound = action.Sound
+			case domain.ActionSetHomePreferences:
+				state.Settings.Home = action.Home
 			case domain.ActionNavigate:
 				state.Section = action.Section
 				state.NowPlayingOpen = false
@@ -160,6 +166,8 @@ func newTestShellWithMedia(initial domain.Snapshot, media WallpaperMediaProvider
 				state.Playback.CrossfadeEnabled = action.BoolValue
 			case domain.ActionSetAutoPauseOnDeviceLost:
 				state.Settings.AutoPauseOnDeviceLost = action.BoolValue
+			case domain.ActionSetAutoUpdateChecks:
+				state.Settings.DisableAutoUpdateChecks = !action.BoolValue
 			case domain.ActionCheckUpdate:
 				state.Update.Checked = true
 				state.Update.Checking = true
@@ -271,10 +279,12 @@ func TestShellNavigationDirectionAndSettingsControls(t *testing.T) {
 	}
 	tt.SetSize(1120, 2600)
 	settleTransitions(tt)
+	selectSettingsTab(t, tt, "数据管理")
 	if !tt.HasText(`D:\MusicForEV\data`) {
 		t.Fatalf("expected storage path rendered in settings, texts=%q", tt.Texts())
 	}
 
+	selectSettingsTab(t, tt, "外观")
 	if err := tt.Click("墨韵深色"); err != nil {
 		t.Fatalf("select dark mode failed: %v", err)
 	}
@@ -642,7 +652,10 @@ func TestShellLibraryQueueAndPlaybackControls(t *testing.T) {
 	if err := tt.Click("下一首播放 夜风"); err != nil {
 		t.Fatalf("play next click failed: %v", err)
 	}
-	if err := tt.Click("加入队列 夜风"); err != nil {
+	if err := tt.Click("更多操作 夜风"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("加入队列"); err != nil {
 		t.Fatalf("enqueue click failed: %v", err)
 	}
 	if err := tt.Click("播放"); err != nil {
@@ -711,12 +724,14 @@ func TestShellLibraryQueueAndPlaybackControls(t *testing.T) {
 	}
 	tt.SetSize(1120, 2600)
 	settleTransitions(tt)
-	if !tt.HasText("播放与缓存") || !tt.HasText("AAC-LC") {
+	selectSettingsTab(t, tt, "播放")
+	if !tt.HasText("播放选项") || !tt.HasText("AAC-LC") {
 		t.Fatalf("expected playback & cache card and AAC status in settings, texts=%q", tt.Texts())
 	}
 	if err := tt.Click("已关闭"); err != nil {
 		t.Fatalf("toggle crossfade failed: %v", err)
 	}
+	selectSettingsTab(t, tt, "下载与缓存")
 	if err := tt.Click("清空在线音频缓存"); err != nil {
 		t.Fatalf("clear cache arm click failed: %v", err)
 	}
@@ -1162,7 +1177,10 @@ func TestShellPlaylistsTagsSmartAndStatsFlow(t *testing.T) {
 	settleTransitions(tt)
 
 	// Library inspector open/close toggle (disappear/reappear verification).
-	if err := tt.Click("曲目详情 Night Rain"); err != nil {
+	if err := tt.RightClick("Night Rain"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("曲目详情"); err != nil {
 		t.Fatalf("open track inspector failed: %v", err)
 	}
 	tt.Frame()
@@ -1262,6 +1280,7 @@ func TestShellPlaylistsTagsSmartAndStatsFlow(t *testing.T) {
 	}
 	tt.SetSize(1180, 3500)
 	settleTransitions(tt)
+	selectSettingsTab(t, tt, "数据管理")
 	if err := tt.Click("导出备份"); err != nil {
 		t.Fatalf("click export backup failed: %v", err)
 	}
@@ -1365,7 +1384,7 @@ func TestShellMyGoMusicLayoutAndIcons(t *testing.T) {
 	})
 	emptyTT.SetSize(1160, 760)
 	settleTransitions(emptyTT)
-	if !emptyTT.HasText("添加音乐文件夹") || !emptyTT.HasText("未在播放") {
+	if !emptyTT.HasText("添加本地音乐") || !emptyTT.HasText("未在播放") {
 		t.Fatalf("expected centered empty home prompt and idle player bar: %q", emptyTT.Texts())
 	}
 	settingsRect, okS := emptyTT.Find("设置")
@@ -3194,7 +3213,7 @@ func TestShellTagFilterEmptyStateAvoidsFolderHero(t *testing.T) {
 	})
 	tt.SetSize(1180, 900)
 	settleTransitions(tt)
-	if tt.HasText("添加音乐文件夹") {
+	if tt.HasText("添加本地音乐") {
 		t.Fatalf("tag-filtered empty library must not prompt for a folder: %q", tt.Texts())
 	}
 }
@@ -3233,5 +3252,110 @@ func TestShellLoopAAtZeroCountsAsSet(t *testing.T) {
 	}
 	if !tt.HasText("清除 AB") {
 		t.Fatalf("expected clear-loop action for A at 0:00, texts=%q", tt.Texts())
+	}
+}
+
+func selectSettingsTab(t *testing.T, tt *mygoui.Tester, tab string) {
+	t.Helper()
+	if err := tt.Click("设置分类：" + tab); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+}
+
+func TestLibraryCoverAppearsAfterLookupAndReentry(t *testing.T) {
+	tr := domain.Track{Key: "local:art", SourceID: "local", Title: "封面回填测试", Artist: "测试艺人", Available: true}
+	media := stubWallpaperMedia{bitmaps: map[string]*mygoui.Bitmap{"resolved.png": solidBitmap(color.RGBA{R: 224, G: 66, B: 56, A: 255})}}
+	state, _, tt := newTestShellWithMedia(domain.Snapshot{Section: domain.NavLibrary, Settings: domain.DefaultSettings(), LibraryTracks: []domain.Track{tr}}, media, nil)
+	tt.SetSize(860, 660)
+	check := func(want bool) {
+		t.Helper()
+		tt.Frame()
+		settleTransitions(tt)
+		r, ok := tt.Find(tr.Title)
+		if !ok {
+			t.Fatal("missing row")
+		}
+		n := countPixelsIn(tt.Image(), int(r.X), int(r.Y), 64, int(r.H), isCoverRed)
+		if (n > 300) != want {
+			t.Fatalf("cover=%t red pixels=%d rect=%+v", want, n, r)
+		}
+	}
+	check(false)
+	tr.CoverRef = "resolved.png"
+	state.LibraryTracks = []domain.Track{tr}
+	check(true)
+	state.Section = domain.NavSettings
+	tt.Frame()
+	tt.Frame()
+	state.Section = domain.NavLibrary
+	check(true)
+}
+
+func TestLibraryCoverStaysVisibleOnHoverAndSelection(t *testing.T) {
+	tracks := []domain.Track{
+		{Key: "local:first", Title: "第一首", Available: true, CoverRef: "red.png"},
+		{Key: "local:second", Title: "第二首", Available: true, CoverRef: "red.png"},
+	}
+	media := stubWallpaperMedia{bitmaps: map[string]*mygoui.Bitmap{"red.png": solidBitmap(color.RGBA{R: 224, G: 66, B: 56, A: 255})}}
+	played := -1
+	_, shell, tt := newTestShellWithMedia(domain.Snapshot{
+		Section: domain.NavLibrary, Settings: domain.DefaultSettings(), LibraryTracks: tracks,
+	}, media, func(a domain.Action) {
+		if a.Kind == domain.ActionPlayLibraryIndex {
+			played = a.Index
+		}
+	})
+	tt.SetSize(1160, 800)
+	settleTransitions(tt)
+	check := func(stage string, index int) {
+		t.Helper()
+		tt.Frame()
+		r, ok := tt.Find(tracks[index].Title)
+		if !ok || countPixelsIn(tt.Image(), int(r.X), int(r.Y), 64, int(r.H), isCoverRed) < 300 {
+			t.Fatalf("%s: missing artwork on row %d", stage, index)
+		}
+	}
+	check("initial", 0)
+	r, _ := tt.Find(tracks[0].Title)
+	tt.Move(r.X+100, r.Y+r.H/2)
+	check("hover", 0)
+	if !tt.HasText("更多操作 " + tracks[0].Title) {
+		t.Fatal("hover must still reveal row actions")
+	}
+	tt.ClickAt(r.X+32, r.Y+r.H/2)
+	if played != 0 {
+		t.Fatalf("cover click played index %d", played)
+	}
+	tt.Move(0, 0)
+	check("selected", 0)
+	tt.Key(0, mygoui.KeyDown)
+	if shell.librarySelected != 1 {
+		t.Fatalf("keyboard selected index %d", shell.librarySelected)
+	}
+	check("keyboard selection", 1)
+}
+
+func TestShellLyricCreditsOnPlaybackAndDesktop(t *testing.T) {
+	tr := domain.Track{Key: "mock:1", Title: "Instrumental"}
+	state, _, tt := newTestShell(domain.Snapshot{
+		Settings: domain.DefaultSettings(), NowPlayingOpen: true,
+		Playback: domain.PlaybackSnapshot{Current: &tr, Status: domain.PlaybackPaused},
+	})
+	view := NewLyricsOverlayView(func() domain.Snapshot { return *state }, nil, nil)
+	desktop := mygoui.NewTester(view.View, 760, 152)
+	credit := lyrics.Parse(source.LyricPayload{RawLRC: `{"t":-1,"c":[{"tx":"作曲: "},{"tx":"Test Artist"}]}`}, tr.Key)
+	if credit == nil {
+		t.Fatal("missing parsed credit")
+	}
+	for _, doc := range []*domain.LyricDocument{credit, nil, credit} {
+		state.CurrentLyrics = doc
+		tt.Frame()
+		desktop.Frame()
+		for _, screen := range []*mygoui.Tester{tt, desktop} {
+			if screen.HasText(`"tx"`) || screen.HasText("作曲: Test Artist") != (doc != nil) {
+				t.Fatalf("unexpected lyric credit: %q", screen.Texts())
+			}
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 	"musicforev/internal/theme"
+	"time"
 )
 
 // ThemeResolver resolves built-in and hot-reloaded custom JSON theme tokens without exposing file I/O to internal/ui.
@@ -144,6 +145,7 @@ func applyUITheme(c *mygoui.Context, tok theme.Tokens) {
 	}
 	cloned := *base
 	cloned.Dark = tok.IsDark()
+	cloned.TooltipDelay = 750 * time.Millisecond
 	cloned.Background = toColor(tok.Colors.WindowBg)
 	cloned.Surface = toColor(tok.Colors.Surface)
 	cloned.SurfaceHover = toColor(tok.Colors.SurfaceHover)

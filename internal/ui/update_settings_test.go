@@ -17,8 +17,9 @@ func newSettingsTestShell(t *testing.T, update domain.UpdateState, onExtra func(
 		Settings: domain.DefaultSettings(),
 		Update:   update,
 	}, nil, onExtra)
-	tt.SetSize(1120, 3400)
+	tt.SetSize(1120, 1200)
 	settleTransitions(tt)
+	selectSettingsTab(t, tt, "关于与更新")
 	return state, shell, tt
 }
 
@@ -159,6 +160,7 @@ func TestPlaybackSettingsDevicePauseToggle(t *testing.T) {
 		actions = append(actions, a)
 	})
 
+	selectSettingsTab(t, tt, "播放")
 	if !tt.HasText("输出设备断开时自动暂停") || !tt.HasText("已开启") {
 		t.Fatalf("expected device pause row enabled by default, texts=%q", tt.Texts())
 	}
@@ -176,5 +178,73 @@ func TestPlaybackSettingsDevicePauseToggle(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected ActionSetAutoPauseOnDeviceLost(false), got %+v", actions)
+	}
+}
+
+func TestUpdateReminderDismissAndOpen(t *testing.T) {
+	state, _, tt := newTestShell(domain.Snapshot{
+		Section: domain.NavHome, Settings: domain.DefaultSettings(), StatusNotice: "曲库已刷新",
+		Playback: domain.PlaybackSnapshot{Status: domain.PlaybackPlaying},
+	})
+	tt.SetSize(860, 560)
+	assertReminder := func(want bool) {
+		t.Helper()
+		tt.Frame()
+		settleTransitions(tt)
+		if tt.HasText("查看更新") != want || tt.HasText("稍后再说") != want || !tt.HasText("曲库已刷新") {
+			t.Fatalf("want update reminder %v alongside status notice, got %q", want, tt.Texts())
+		}
+	}
+	assertReminder(false)
+	first := &domain.UpdateInfo{Version: "0.4.0"}
+	state.Update.Available = first
+	assertReminder(true)
+	if !tt.HasText("发现新版本 v0.4.0") {
+		t.Fatal("missing version in reminder")
+	}
+	if err := tt.Click("稍后再说"); err != nil {
+		t.Fatal(err)
+	}
+	assertReminder(false)
+	state.Update.Available = nil
+	assertReminder(false)
+	state.Update.Available = first
+	assertReminder(false)
+	state.Update.Available = &domain.UpdateInfo{Version: "0.4.1", Notes: "改进播放体验"}
+	state.Update.Downloading = true
+	assertReminder(false)
+	state.Update.Downloading = false
+	state.Update.Installed = true
+	assertReminder(false)
+	state.Update.Installed = false
+	assertReminder(true)
+	if err := tt.Click("查看更新"); err != nil {
+		t.Fatal(err)
+	}
+	assertReminder(false)
+	if state.Section != domain.NavSettings || !tt.HasText("改进播放体验") || state.Update.Downloading || state.Playback.Status != domain.PlaybackPlaying {
+		t.Fatalf("expected release details without installing or pausing, got %q", tt.Texts())
+	}
+	state.Section = domain.NavHome
+	assertReminder(false)
+}
+
+func TestAutoUpdateSettingKeepsManualCheck(t *testing.T) {
+	state, _, tt := newSettingsTestShell(t, domain.UpdateState{}, nil)
+	if !tt.HasText("自动检查更新") || state.Settings.DisableAutoUpdateChecks {
+		t.Fatal("automatic checks should be enabled by default")
+	}
+	if err := tt.Click("已开启"); err != nil {
+		t.Fatal(err)
+	}
+	settleTransitions(tt)
+	if !state.Settings.DisableAutoUpdateChecks || !tt.HasText("已关闭") {
+		t.Fatal("could not disable automatic checks")
+	}
+	if err := tt.Click("检查更新"); err != nil || !state.Update.Checking {
+		t.Fatalf("manual check unavailable after opt-out: %v", err)
+	}
+	if err := tt.Click("已关闭"); err != nil || state.Settings.DisableAutoUpdateChecks {
+		t.Fatalf("could not re-enable automatic checks: %v", err)
 	}
 }

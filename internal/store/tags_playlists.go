@@ -202,17 +202,17 @@ func (s *Store) ListPlaylists(ctx context.Context) ([]domain.PlaylistSummary, er
 		COALESCE(SUM(COALESCE(NULLIF(t.duration_ms, 0), pi.snap_duration_ms)), 0) AS total_ms,
 		COALESCE((SELECT t2.cover_ref
 			FROM playlist_items pi2
-			JOIN tracks t2 ON t2.track_key = pi2.track_key
+			JOIN display_tracks t2 ON t2.track_key = pi2.track_key
 			WHERE pi2.playlist_id = p.id AND t2.cover_ref != ''
 			ORDER BY pi2.position ASC, pi2.id ASC LIMIT 1), '') AS cover_ref,
 		COALESCE((SELECT t2.source_id
 			FROM playlist_items pi2
-			JOIN tracks t2 ON t2.track_key = pi2.track_key
+			JOIN display_tracks t2 ON t2.track_key = pi2.track_key
 			WHERE pi2.playlist_id = p.id AND t2.cover_ref != ''
 			ORDER BY pi2.position ASC, pi2.id ASC LIMIT 1), '') AS cover_source_id
 		FROM playlists p
 		LEFT JOIN playlist_items pi ON pi.playlist_id = p.id
-		LEFT JOIN tracks t ON t.track_key = pi.track_key
+		LEFT JOIN display_tracks t ON t.track_key = pi.track_key
 		GROUP BY p.id
 		ORDER BY p.updated_at DESC, p.id DESC`)
 	if err != nil {
@@ -295,7 +295,7 @@ func (s *Store) ListPlaylistItems(ctx context.Context, playlistID int64) ([]doma
 		t.track_key, t.source_id, t.item_id, t.title, t.artist, t.album, t.album_artist,
 		t.duration_ms, t.cover_ref, t.replay_gain_db, t.extra_json, t.available, t.updated_at
 		FROM playlist_items pi
-		LEFT JOIN tracks t ON t.track_key = pi.track_key
+		LEFT JOIN display_tracks t ON t.track_key = pi.track_key
 		WHERE pi.playlist_id = ?
 		ORDER BY pi.position ASC, pi.id ASC`, playlistID)
 	if err != nil {
