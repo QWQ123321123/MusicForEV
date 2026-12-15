@@ -16,7 +16,7 @@ import (
 
 // themeHost owns the hot-reloading user JSON theme registry and debounced directory watcher.
 type themeHost struct {
-	win   *mygo.Window
+	win   *mainWindow
 	ctrl  *app.Controller
 	paths store.Paths
 	reg   *theme.Registry
@@ -29,7 +29,7 @@ type themeHost struct {
 	closed  bool
 }
 
-func newThemeHost(win *mygo.Window, ctrl *app.Controller, paths store.Paths) *themeHost {
+func newThemeHost(win *mainWindow, ctrl *app.Controller, paths store.Paths) *themeHost {
 	return &themeHost{
 		win:   win,
 		ctrl:  ctrl,

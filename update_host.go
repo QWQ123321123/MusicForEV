@@ -41,7 +41,7 @@ type updateHost struct {
 	closed        bool
 }
 
-func newUpdateHost(win *mygo.Window, ctrl *app.Controller) *updateHost {
+func newUpdateHost(win *mainWindow, ctrl *app.Controller) *updateHost {
 	mygo.Updater.SetSource(updater.NewSource(updater.Options{}))
 	h := &updateHost{post: win.Update, ctrl: ctrl, checkFeed: mygo.Updater.Check}
 	ctrl.SetUpdateState(domain.UpdateState{CurrentVersion: mygo.App.Version()})

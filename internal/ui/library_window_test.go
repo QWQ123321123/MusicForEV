@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 )
@@ -34,7 +35,7 @@ func TestLibraryViewport10KRestoreScrollAndReentry(t *testing.T) {
 	settings.LibraryAnchor = tracks[5000].Key
 	media := &viewportProbe{}
 	st, s, tt := newTestShellWithMedia(domain.Snapshot{Section: domain.NavLibrary, Settings: settings, LibraryTracks: tracks}, media, nil)
-	tt.SetSize(1120, 800)
+	tt.Resize(1120, 800)
 	settleTransitions(tt)
 	check := func(i int) {
 		t.Helper()
@@ -58,7 +59,7 @@ func TestLibraryViewport10KRestoreScrollAndReentry(t *testing.T) {
 		t.Fatal("reissued unchanged viewport")
 	}
 	for _, i := range []int{8800, 200, 7500} {
-		s.libraryList.ScrollTo(i, mygoui.Start)
+		s.libraryList.ScrollTo(i, style.Start)
 		check(i)
 	}
 	if media.anchor != tracks[7500].Key {
@@ -89,7 +90,7 @@ func TestLibraryArtworkActionsAndWidth(t *testing.T) {
 			last = a
 		}
 	})
-	tt.SetSize(1120, 820)
+	tt.Resize(1120, 820)
 	settleTransitions(tt)
 	menu := func(label string, kind domain.ActionKind) {
 		t.Helper()
@@ -107,6 +108,7 @@ func TestLibraryArtworkActionsAndWidth(t *testing.T) {
 	menu("锁定当前封面", domain.ActionLockCover)
 	menu("更换封面并锁定…", domain.ActionReplaceCover)
 	st.LibraryTracks[0].CoverRef = "locked-0123456789abcdef.jpg"
+	tt.refresh()
 	tt.Frame()
 	menu("解除锁定，恢复自动封面", domain.ActionUnlockCover)
 	click := func(label string) {
@@ -147,7 +149,7 @@ func TestAlbumCoverLoadsBeforePlayback(t *testing.T) {
 			t.Fatal("opening album started playback")
 		}
 	})
-	tt.SetSize(1140, 820)
+	tt.Resize(1140, 820)
 	tt.Frame()
 	settleTransitions(tt)
 	if media.section != domain.NavAlbums || len(media.rows) == 0 || media.rows[0].Key != target.Key || len(media.rows) >= len(tracks) {
@@ -155,13 +157,13 @@ func TestAlbumCoverLoadsBeforePlayback(t *testing.T) {
 	}
 	firstBatch := media.rows
 	before := media.calls
-	tt.Scroll(640, 390, 0, 820)
+	tt.Scroll(mygoui.Point{X: 640, Y: 390}, 0, 820)
 	tt.Frame()
 	settleTransitions(tt)
 	if media.calls == before || len(media.rows) == 0 || media.rows[0].Key == target.Key || firstBatch[0].Key != target.Key {
 		t.Fatal("scroll did not replace the visible batch immutably")
 	}
-	tt.Scroll(640, 390, 0, -820)
+	tt.Scroll(mygoui.Point{X: 640, Y: 390}, 0, -820)
 	tt.Frame()
 	settleTransitions(tt)
 	before = media.calls
@@ -175,6 +177,7 @@ func TestAlbumCoverLoadsBeforePlayback(t *testing.T) {
 	}
 	// Only now complete the requested image. No hover, row click or playback action.
 	media.bitmaps[media.rows[0].CoverRef] = solidBitmap(color.RGBA{R: 224, G: 66, B: 56, A: 255})
+	tt.refresh()
 	check := func() {
 		t.Helper()
 		tt.Frame()
@@ -209,11 +212,13 @@ func TestAlbumCoverFromLaterTrackAndMissingLocalRow(t *testing.T) {
 	}
 	media := &viewportProbe{}
 	state, shell, tt := newTestShellWithMedia(domain.Snapshot{Section: domain.NavAlbums, Settings: domain.DefaultSettings(), LibraryAllTracks: tracks}, media, nil)
-	tt.SetSize(1120, 800)
+	tt.Resize(1120, 800)
 	for _, section := range []domain.NavSection{domain.NavAlbums, domain.NavArtists} {
 		state.Section = section
 		shell.selectedAlbumKey = groupLibraryAlbums(tracks)[0].key
+		shell.Refresh()
 		shell.selectedArtistKey = groupLibraryArtists(tracks)[0].key
+		shell.Refresh()
 		tt.Frame()
 		settleTransitions(tt)
 		if media.section != section || len(media.rows) != 2 || media.rows[0].Key != tracks[1].Key || media.rows[1].Key != tracks[0].Key {
@@ -232,13 +237,13 @@ func TestFavoritesCoverFollowsScroll(t *testing.T) {
 	}
 	media := &viewportProbe{}
 	_, _, tt := newTestShellWithMedia(domain.Snapshot{Section: domain.NavFavorites, Settings: domain.DefaultSettings(), LibraryAllTracks: tracks, TrackMeta: meta}, media, nil)
-	tt.SetSize(1140, 820)
+	tt.Resize(1140, 820)
 	tt.Frame()
 	settleTransitions(tt)
 	if media.section != domain.NavFavorites || len(media.rows) == 0 || media.rows[0].Key != tracks[0].Key {
 		t.Fatal("missing first visible favorite")
 	}
-	tt.Scroll(640, 390, 0, 2000)
+	tt.Scroll(mygoui.Point{X: 640, Y: 390}, 0, 2000)
 	tt.Frame()
 	settleTransitions(tt)
 	if len(media.rows) == 0 || len(media.rows) >= 24 || media.anchor != "" || !slices.ContainsFunc(tracks[24:], func(tr domain.Track) bool { return tr.Key == media.rows[0].Key }) {
@@ -271,14 +276,14 @@ func TestArtworkViewportLongCollections(t *testing.T) {
 			}
 			media := &viewportProbe{}
 			_, _, tt := newTestShellWithMedia(snap, media, nil)
-			tt.SetSize(1240, 900)
+			tt.Resize(1240, 900)
 			tt.Frame()
 			settleTransitions(tt)
 			if media.section != section || !slices.ContainsFunc(media.rows, func(tr domain.Track) bool { return tr.CoverRef == tracks[0].CoverRef }) {
 				t.Fatalf("first image not requested: %v", tt.Texts())
 			}
 			before := media.calls
-			tt.Scroll(680, 430, 0, 2300)
+			tt.Scroll(mygoui.Point{X: 680, Y: 430}, 0, 2300)
 			tt.Frame()
 			settleTransitions(tt)
 			if media.calls == before || media.anchor != "" || len(media.rows) >= 24 || !slices.ContainsFunc(media.rows, func(tr domain.Track) bool { return slices.Contains(tracks[24:], tr) }) {
@@ -296,7 +301,7 @@ func TestArtworkViewportOverlayAndSidebar(t *testing.T) {
 	playlist := domain.PlaylistSummary{Playlist: domain.Playlist{ID: 1, Name: "Mix"}, CoverSourceID: "demo", CoverRef: "https://example.invalid/mix.png"}
 	media := &viewportProbe{}
 	state, _, tt := newTestShellWithMedia(domain.Snapshot{Section: domain.NavLibrary, Settings: domain.DefaultSettings(), LibraryTracks: []domain.Track{library}, Playlists: domain.PlaylistsState{Items: []domain.PlaylistSummary{playlist}}}, media, nil)
-	tt.SetSize(1240, 1000)
+	tt.Resize(1240, 1000)
 	checkLibrary := func() {
 		t.Helper()
 		tt.Frame()
@@ -334,7 +339,7 @@ func TestArtworkViewportSearchResults(t *testing.T) {
 			t.Fatal("search started playback")
 		}
 	})
-	tt.SetSize(1240, 900)
+	tt.Resize(1240, 900)
 	settleTransitions(tt)
 	if err := tt.Click("搜索关键词"); err != nil {
 		t.Fatal(err)
@@ -353,11 +358,13 @@ func TestArtworkViewportSearchResults(t *testing.T) {
 		t.Fatalf("expected album and local fallback: %+v", media.rows)
 	}
 	st.Search.Tracks[0].CoverRef = "song.jpg"
+	tt.refresh()
 	tt.Frame()
 	if len(media.rows) != 2 || media.rows[1].CoverRef != "song.jpg" {
 		t.Fatal("new artwork not requested")
 	}
 	media.bitmaps["song.jpg"] = solidBitmap(color.RGBA{R: 224, G: 66, B: 56, A: 255})
+	tt.refresh()
 	tt.Frame()
 	settleTransitions(tt)
 	if r, ok := tt.Find(local.Title); !ok || countPixelsIn(tt.Image(), int(r.X)-48, int(r.Y)-5, 36, 42, isCoverRed) < 300 {
@@ -383,13 +390,13 @@ func TestArtworkViewportSidebarScroll(t *testing.T) {
 	}
 	media := &viewportProbe{}
 	_, _, tt := newTestShellWithMedia(domain.Snapshot{Section: domain.NavLibrary, Settings: domain.DefaultSettings(), LibraryTracks: []domain.Track{{Key: "local:a", SourceID: "local", Title: "Song", Available: true}}, Playlists: domain.PlaylistsState{Items: items}}, media, nil)
-	tt.SetSize(1240, 900)
+	tt.Resize(1240, 900)
 	tt.Frame()
 	settleTransitions(tt)
 	if len(media.rows) < 2 || media.rows[1].CoverRef != items[0].CoverRef {
 		t.Fatal("missing first sidebar cover")
 	}
-	tt.Scroll(110, 600, 0, 1750)
+	tt.Scroll(mygoui.Point{X: 110, Y: 600}, 0, 1750)
 	tt.Frame()
 	settleTransitions(tt)
 	if media.anchor != "local:a" || len(media.rows) < 2 || len(media.rows) >= len(items) || !slices.ContainsFunc(items[24:], func(pl domain.PlaylistSummary) bool { return pl.CoverRef == media.rows[1].CoverRef }) {
@@ -414,9 +421,9 @@ func TestShellNowPlayingWallpaperIsolatesWorkspace(t *testing.T) {
 		Section: domain.NavLibrary, Settings: settings, LibraryTracks: tracks,
 		Playback: domain.PlaybackSnapshot{Status: domain.PlaybackPaused, Current: &tracks[0], Queue: tracks[:2]},
 	}, media, nil)
-	tt.SetSize(1240, 900)
+	tt.Resize(1240, 900)
 	settleTransitions(tt)
-	shell.libraryList.ScrollTo(40, mygoui.Start)
+	shell.libraryList.ScrollTo(40, style.Start)
 	tt.Frame()
 	tt.Frame()
 	if media.anchor != tracks[40].Key {

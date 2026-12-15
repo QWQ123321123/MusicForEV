@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 	"musicforev/internal/theme"
@@ -102,25 +103,26 @@ func (v *catalogView) dailyMix(now time.Time, tracks []domain.Track, meta map[do
 	return out
 }
 
-func (s *Shell) renderHomeOptions(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, prefs domain.HomePreferences) {
+func (s *Shell) renderHomeOptions(tok theme.Tokens, pal uiPalette, mp motionProfile, prefs domain.HomePreferences) {
 	m := tok.Metrics
-	mygoui.Row(c.Key("home-options")).FillWidth().Gap(m.SpaceXS).Wrap().Children(func() {
+
+	mygoui.Row().Key("home-options").Style(style.Width(style.Fill), style.Gap(m.SpaceXS), style.Wrap(true)).Children(func() {
 		for _, item := range []struct {
 			title  string
 			hidden *bool
 		}{
 			{"今日精选", &prefs.HideDaily}, {"最近播放", &prefs.HideRecent}, {"红心收藏", &prefs.HideLiked}, {"专辑封面墙", &prefs.HideAlbums}, {"听歌小记", &prefs.HideDigest}, {"插件发现", &prefs.HideDiscover},
 		} {
-			s.renderChoiceChip(c, tok, pal, mp, "", "home-toggle-"+item.title, item.title, !*item.hidden, func() {
+			s.renderChoiceChip(tok, pal, mp, "", "home-toggle-"+item.title, item.title, !*item.hidden, func() {
 				*item.hidden = !*item.hidden
 				s.dispatch(domain.Action{Kind: domain.ActionSetHomePreferences, Home: prefs})
 			})
 		}
-		s.renderGhostButton(c, tok, pal, mp, "home-reset", "恢复默认", "恢复首页默认布局", func() { s.dispatch(domain.Action{Kind: domain.ActionSetHomePreferences}) })
+		s.renderGhostButton(tok, pal, mp, "home-reset", "恢复默认", "恢复首页默认布局", func() { s.dispatch(domain.Action{Kind: domain.ActionSetHomePreferences}) })
 	})
 }
 
-func (s *Shell) renderHomeShortcuts(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, tracks []domain.Track, v *catalogView, now time.Time) {
+func (s *Shell) renderHomeShortcuts(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, tracks []domain.Track, v *catalogView, now time.Time) {
 	prefs := snap.Settings.Home
 	var daily, recent, liked []domain.Track
 	if !prefs.HideDaily {
@@ -142,7 +144,8 @@ func (s *Shell) renderHomeShortcuts(c *mygoui.Context, tok theme.Tokens, pal uiP
 	if len(daily)+len(recent)+len(liked) == 0 {
 		return
 	}
-	mygoui.Row(c.Key("home-personal")).FillWidth().Gap(tok.Metrics.SpaceSM).Wrap().Children(func() {
+
+	mygoui.Row().Key("home-personal").Style(style.Width(style.Fill), style.Gap(tok.Metrics.SpaceSM), style.Wrap(true)).Children(func() {
 		for _, set := range []struct {
 			key, label string
 			list       []domain.Track
@@ -150,7 +153,7 @@ func (s *Shell) renderHomeShortcuts(c *mygoui.Context, tok theme.Tokens, pal uiP
 			if len(set.list) == 0 {
 				continue
 			}
-			s.renderChoiceChip(c, tok, pal, mp, "", "home-play-"+set.key, fmt.Sprintf("%s · %d 首", set.label, len(set.list)), false, func() {
+			s.renderChoiceChip(tok, pal, mp, "", "home-play-"+set.key, fmt.Sprintf("%s · %d 首", set.label, len(set.list)), false, func() {
 				s.dispatch(domain.Action{Kind: domain.ActionPlayTrackList, Tracks: set.list, SecondaryText: set.key})
 			})
 		}

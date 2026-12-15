@@ -47,6 +47,7 @@ type miniPlayerHost struct {
 	media         ui.WallpaperMediaProvider
 	quitting      *atomic.Bool
 	win           miniWindow
+	shell         *ui.Shell
 	mode          domain.MiniPlayerMode
 	lastPlayed    domain.TrackKey
 	frame         miniFrame
@@ -70,13 +71,14 @@ func (h *miniPlayerHost) ensureWindow() {
 			h.ctrl.Dispatch(a)
 		})
 	}, h.media)
+	h.shell = shell
 	work := mygo.Screen.PrimaryDisplay().WorkArea
 	opts := mygo.WindowOptions{
 		Title: domain.AppName + " 切歌小窗", StateKey: "mini-player",
 		Width: ui.MiniPlayerWidth, Height: ui.MiniPlayerHeight,
 		Frameless: true, Transparent: true, Hidden: true, AlwaysOnTop: true, SkipTaskbar: true,
 		DisableResize: true, DisableMaximize: true, DisableMinimize: true, DisableShadow: true,
-		Content: mygoui.View(func(c *mygoui.Context) { shell.MiniPlayerView(c, h.dismiss) }),
+		Content: mygoui.View(func() { shell.MiniPlayerView(h.dismiss) }),
 	}
 	if work.Width > 0 && work.Height > 0 {
 		opts.X = work.X + max(0, work.Width-opts.Width-20)
@@ -100,6 +102,7 @@ func (h *miniPlayerHost) Sync() {
 	snap := h.ctrl.OverlaySnapshot()
 	mode := snap.Settings.MiniPlayerMode
 	if h.mode == mode {
+
 		h.Invalidate() // theme or reduced motion changed
 		return
 	}
@@ -143,12 +146,17 @@ func (h *miniPlayerHost) Playback(pb domain.PlaybackSnapshot) {
 		return
 	}
 	h.frame = frame
+
 	h.Invalidate()
 }
 
 func (h *miniPlayerHost) Invalidate() {
 	if h.shown && !h.closed {
-		h.win.Invalidate()
+		if h.shell != nil {
+			h.win.Update(h.shell.Refresh)
+		} else {
+			h.win.Invalidate()
+		}
 	}
 }
 
@@ -188,6 +196,7 @@ func (h *miniPlayerHost) dismiss() {
 	}
 	if h.mode == domain.MiniPlayerPinned {
 		h.ctrl.Dispatch(domain.Action{Kind: domain.ActionSetMiniPlayerMode, StringValue: string(domain.MiniPlayerOff)})
+
 		h.mainWin.Invalidate()
 		return
 	}
@@ -204,5 +213,6 @@ func (h *miniPlayerHost) Close() {
 	if h.win != nil {
 		h.win.Close()
 		h.win = nil
+		h.shell = nil
 	}
 }

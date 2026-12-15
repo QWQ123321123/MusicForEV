@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 )
@@ -11,13 +12,13 @@ import (
 // LyricsOverlayView renders the independent frameless transparent always-on-top desktop lyrics window.
 // When locked (click-through), controls and backdrop chrome disappear completely so only pure lyrics remain.
 type LyricsOverlayView struct {
+	viewState
 	snapshot func() domain.Snapshot
 	dispatch func(domain.Action)
 	resolver ThemeResolver
-	playhead smoothPlayhead
 }
 
-// NewLyricsOverlayView constructs a pure immediate-mode view for the floating desktop lyrics window.
+// NewLyricsOverlayView constructs a native reactive view for the floating desktop lyrics window.
 func NewLyricsOverlayView(snapshot func() domain.Snapshot, dispatch func(domain.Action), resolver ThemeResolver) *LyricsOverlayView {
 	return &LyricsOverlayView{
 		snapshot: snapshot,
@@ -26,16 +27,18 @@ func NewLyricsOverlayView(snapshot func() domain.Snapshot, dispatch func(domain.
 	}
 }
 
-// View renders one frame of the floating desktop lyrics window.
-func (v *LyricsOverlayView) View(c *mygoui.Context) {
+// View mounts the floating desktop lyrics window.
+func (v *LyricsOverlayView) View() { v.mount(v.render) }
+func (v *LyricsOverlayView) render() {
+	c := mygoui.Current()
 	snap := v.snapshot()
 	tok := resolveTokens(v.resolver, snap.Settings, snap.SystemDark)
-	applyUITheme(c, tok)
+	applyUITheme(tok)
 
-	c.Root().Background(mygoui.Transparent)
+	c.Root().Style(s.Background(s.Transparent))
 
 	pb := snap.Playback
-	reduced := snap.Settings.ReducedMotion || c.Preferences().ReduceMotion
+	reduced := snap.Settings.ReducedMotion || mygoui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 	locked := snap.Settings.LyricOverlayLocked
 	singleLine := snap.Settings.LyricOverlaySingleLine
 	fontSize := float32(snap.Settings.LyricOverlayFontSize)
@@ -43,14 +46,13 @@ func (v *LyricsOverlayView) View(c *mygoui.Context) {
 		fontSize = float32(domain.DefaultLyricOverlayFontSize)
 	}
 	subSize := max(fontSize*0.64, 13)
-	smoothPosMS := v.playhead.Sample(c.Now(), pb, reduced)
+	v.bindPlayback(snap, snap.CurrentLyrics != nil && len(snap.CurrentLyrics.Lines) > 0, reduced)
+	smoothPosMS := v.position.Peek()
 	effPosMS := effectiveLyricPosMSFrom(smoothPosMS, snap.LyricOffsetMS)
 
 	doc := snap.CurrentLyrics
 	hasLyrics := doc != nil && len(doc.Lines) > 0
-	if hasLyrics && doc.Format != domain.LyricFormatPlain && pb.Status == domain.PlaybackPlaying && !reduced {
-		c.AnimationFrame()
-	}
+
 	activeIdx := -1
 	primaryText := ""
 	secondaryText := ""
@@ -87,108 +89,76 @@ func (v *LyricsOverlayView) View(c *mygoui.Context) {
 	}
 
 	// Luminous high-contrast foreground + soft ink shadow ensures crisp readability over any light or dark wallpaper.
-	sungColor := mygoui.RGB(252, 249, 243)
-	unsungColor := mygoui.RGBA(244, 241, 235, 0.58)
-	secondaryColor := mygoui.RGBA(236, 232, 224, 0.84)
-	shadowColor := mygoui.RGBA(10, 10, 14, 0.88)
+	sungColor := s.RGB(252, 249, 243)
+	unsungColor := s.RGBA(244, 241, 235, 0.58)
+	secondaryColor := s.RGBA(236, 232, 224, 0.84)
+	shadowColor := s.RGBA(10, 10, 14, 0.88)
 	if tok.Colors.Accent.R > 160 || tok.Colors.Accent.G > 150 {
 		// Warm/light accent highlights the active karaoke sweep gently while keeping brightness crisp.
 		sungColor = toColor(tok.Colors.Accent)
 	}
 
-	rootBg := mygoui.Transparent
-	rootBorder := mygoui.Transparent
+	rootBg := s.Transparent
+	rootBorder := s.Transparent
 	if !locked {
-		rootBg = mygoui.RGBA(20, 20, 24, 0.72)
-		rootBorder = mygoui.RGBA(255, 255, 255, 0.16)
+		rootBg = s.RGBA(20, 20, 24, 0.72)
+		rootBorder = s.RGBA(255, 255, 255, 0.16)
 	}
 
-	root := mygoui.Column(c.Key("lyrics-overlay-root")).
-		Fill().
-		Padding(8, 16, 10, 16).
-		Gap(6).
-		Radius(14).
-		Background(rootBg).
-		Border(1, rootBorder).
-		AlignItems(mygoui.Stretch)
+	root := mygoui.Column().Key("lyrics-overlay-root").
+		Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8, 16, 10, 16), s.Gap(6), s.Radius(14), s.Background(rootBg), s.BorderWidth(1), s.BorderColor(rootBorder), s.Align(s.Stretch))
 
 	root.Children(func() {
 		if !locked {
-			v.renderToolbar(c, snap, pb)
+			v.renderToolbar(snap, pb)
 		}
 
 		// Main centered lyrics stage (acts as a drag handle when unlocked).
-		stage := mygoui.Column(c.Key("lyrics-overlay-stage")).
-			Grow(1).
-			MinHeight(0).
-			FillWidth().
-			Justify(mygoui.Center).
-			AlignItems(mygoui.Center).
-			Gap(4)
+		stage := mygoui.Column().Key("lyrics-overlay-stage").
+			Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Justify(s.Center), s.Align(s.Center), s.Gap(4))
 		if !locked {
 			stage.DragWindow()
 		}
 		stage.Children(func() {
 			if hasLyrics && activeIdx >= 0 && doc.Format != domain.LyricFormatPlain {
-				spans := buildActiveLyricSpans(doc, activeIdx, effPosMS, pb.DurationMS, sungColor, unsungColor, reduced)
-				mygoui.RichText(c.Key("overlay-line-primary"), spans...).
-					FillWidth().
-					SingleLine().
-					TextAlign(mygoui.Center).
-					FontSize(fontSize).
-					FontWeight(700).
-					LineHeight(1.32).
-					TextShadow(0, 1.5, 6, shadowColor)
+				spans := func() []mygoui.Span {
+					return buildActiveLyricSpans(doc, activeIdx, effectiveLyricPosMSFrom(v.position.Get(), snap.LyricOffsetMS), pb.DurationMS, sungColor, unsungColor, reduced)
+				}
+
+				mygoui.Spans(spans).Key("overlay-line-primary").
+					Style(s.Width(s.Fill), s.SingleLine(true), s.TextAlign(s.Center), s.FontSize(fontSize), s.FontWeight(700), s.LineHeight(1.32), mygoui.TextShadow(0, 1.5, 6, shadowColor))
 			} else {
-				mygoui.Text(c.Key("overlay-line-primary"), primaryText).
-					FillWidth().
-					SingleLine().
-					TextAlign(mygoui.Center).
-					FontSize(fontSize).
-					FontWeight(700).
-					LineHeight(1.32).
-					TextColor(sungColor).
-					TextShadow(0, 1.5, 6, shadowColor)
+				mygoui.Text(primaryText).Key("overlay-line-primary").
+					Style(s.Width(s.Fill), s.SingleLine(true), s.TextAlign(s.Center), s.FontSize(fontSize), s.FontWeight(700), s.LineHeight(1.32), s.TextColor(sungColor), mygoui.TextShadow(0, 1.5, 6, shadowColor))
 			}
 
 			if !singleLine && secondaryText != "" {
-				mygoui.Text(c.Key("overlay-line-secondary"), secondaryText).
-					FillWidth().
-					SingleLine().
-					TextAlign(mygoui.Center).
-					FontSize(subSize).
-					FontWeight(500).
-					LineHeight(1.32).
-					TextColor(secondaryColor).
-					TextShadow(0, 1, 5, shadowColor)
+				mygoui.Text(secondaryText).Key("overlay-line-secondary").
+					Style(s.Width(s.Fill), s.SingleLine(true), s.TextAlign(s.Center), s.FontSize(subSize), s.FontWeight(500), s.LineHeight(1.32), s.TextColor(secondaryColor), mygoui.TextShadow(0, 1, 5, shadowColor))
 			}
 		})
 	})
 }
 
-func (v *LyricsOverlayView) renderToolbar(c *mygoui.Context, snap domain.Snapshot, pb domain.PlaybackSnapshot) {
+func (v *LyricsOverlayView) renderToolbar(snap domain.Snapshot, pb domain.PlaybackSnapshot) {
 	isPlaying := pb.Status == domain.PlaybackPlaying
 	singleLine := snap.Settings.LyricOverlaySingleLine
 	fontSize := snap.Settings.LyricOverlayFontSize
 
-	mygoui.Row(c.Key("overlay-toolbar")).
-		Shrink(0).
-		FillWidth().
-		Height(26).
-		Gap(4).
-		AlignItems(mygoui.Center).
+	mygoui.Row().Key("overlay-toolbar").
+		Style(s.NoShrink(true), s.Width(s.Fill), s.Height(26), s.Gap(4), s.Align(s.Center)).
 		DragWindow().
 		Children(func() {
 			// Left drag grip indicator.
-			mygoui.Row(c.Key("overlay-drag-grip")).Gap(4).AlignItems(mygoui.Center).DragWindow().Children(func() {
-				mygoui.Icon(c, iconGrip).Width(13).Height(13).TextColor(mygoui.RGBA(255, 255, 255, 0.52))
-				mygoui.Text(c, "拖动").FontSize(11).TextColor(mygoui.RGBA(255, 255, 255, 0.56)).NoWrap()
+			mygoui.Row().Key("overlay-drag-grip").Style(s.Gap(4), s.Align(s.Center)).DragWindow().Children(func() {
+				mygoui.Icon(iconGrip).Style(s.Width(13), s.Height(13), s.TextColor(s.RGBA(255, 255, 255, 0.52)))
+				mygoui.Text("拖动").Style(s.FontSize(11), s.TextColor(s.RGBA(255, 255, 255, 0.56)), s.NoWrap(true))
 			})
 
-			mygoui.Spacer(c)
+			mygoui.Spacer()
 
 			// Playback mini controls.
-			v.renderOverlayIconBtn(c, "ov-prev", iconPrev, "悬浮窗上一首", func() {
+			v.renderOverlayIconBtn("ov-prev", iconPrev, "悬浮窗上一首", func() {
 				v.dispatch(domain.Action{Kind: domain.ActionPrevTrack})
 			})
 			playIcon := iconPlay
@@ -197,14 +167,14 @@ func (v *LyricsOverlayView) renderToolbar(c *mygoui.Context, snap domain.Snapsho
 				playIcon = iconPause
 				playLabel = "悬浮窗暂停"
 			}
-			v.renderOverlayIconBtn(c, "ov-play", playIcon, playLabel, func() {
+			v.renderOverlayIconBtn("ov-play", playIcon, playLabel, func() {
 				v.dispatch(domain.Action{Kind: domain.ActionTogglePlayPause})
 			})
-			v.renderOverlayIconBtn(c, "ov-next", iconNext, "悬浮窗下一首", func() {
+			v.renderOverlayIconBtn("ov-next", iconNext, "悬浮窗下一首", func() {
 				v.dispatch(domain.Action{Kind: domain.ActionNextTrack})
 			})
 
-			mygoui.Box(c).Width(1).Height(12).Margin(0, 3, 0, 3).Background(mygoui.RGBA(255, 255, 255, 0.16))
+			mygoui.Box().Style(s.Width(1), s.Height(12), s.Margin(0, 3, 0, 3), s.Background(s.RGBA(255, 255, 255, 0.16)))
 
 			// Font size controls (disabled at the 16–44 px host clamp).
 			var fontDec, fontInc func()
@@ -218,94 +188,83 @@ func (v *LyricsOverlayView) renderToolbar(c *mygoui.Context, snap domain.Snapsho
 					v.dispatch(domain.Action{Kind: domain.ActionSetLyricOverlayFontSize, Index: fontSize + 2})
 				}
 			}
-			v.renderOverlayTextBtn(c, "ov-font-dec", "A−", "减小悬浮歌词字号", false, fontDec)
-			v.renderOverlayTextBtn(c, "ov-font-inc", "A+", "增大悬浮歌词字号", false, fontInc)
+			v.renderOverlayTextBtn("ov-font-dec", "A−", "减小悬浮歌词字号", false, fontDec)
+			v.renderOverlayTextBtn("ov-font-inc", "A+", "增大悬浮歌词字号", false, fontInc)
 
 			// Per-track lyric offset micro-adjust.
-			v.renderOverlayTextBtn(c, "ov-off-dec", "-0.25s", "歌词延后 0.25 秒", false, func() {
+			v.renderOverlayTextBtn("ov-off-dec", "-0.25s", "歌词延后 0.25 秒", false, func() {
 				v.dispatch(domain.Action{Kind: domain.ActionAdjustLyricOffset, Int64Value: -250})
 			})
 			if snap.LyricOffsetMS != 0 {
-				v.renderOverlayTextBtn(c, "ov-off-reset", formatLyricOffset(snap.LyricOffsetMS), "重置歌词偏移", true, func() {
+				v.renderOverlayTextBtn("ov-off-reset", formatLyricOffset(snap.LyricOffsetMS), "重置歌词偏移", true, func() {
 					v.dispatch(domain.Action{Kind: domain.ActionResetLyricOffset})
 				})
 			}
-			v.renderOverlayTextBtn(c, "ov-off-inc", "+0.25s", "歌词提前 0.25 秒", false, func() {
+			v.renderOverlayTextBtn("ov-off-inc", "+0.25s", "歌词提前 0.25 秒", false, func() {
 				v.dispatch(domain.Action{Kind: domain.ActionAdjustLyricOffset, Int64Value: 250})
 			})
 
-			mygoui.Box(c).Width(1).Height(12).Margin(0, 3, 0, 3).Background(mygoui.RGBA(255, 255, 255, 0.16))
+			mygoui.Box().Style(s.Width(1), s.Height(12), s.Margin(0, 3, 0, 3), s.Background(s.RGBA(255, 255, 255, 0.16)))
 
 			// Single/Two line switch.
 			lineText := "双行"
 			if singleLine {
 				lineText = "单行"
 			}
-			v.renderOverlayTextBtn(c, "ov-lines", lineText, fmt.Sprintf("切换单行或双行显示（当前%s）", lineText), singleLine, func() {
+			v.renderOverlayTextBtn("ov-lines", lineText, fmt.Sprintf("切换单行或双行显示（当前%s）", lineText), singleLine, func() {
 				v.dispatch(domain.Action{Kind: domain.ActionSetLyricOverlaySingleLine, BoolValue: !singleLine})
 			})
 
-			mygoui.Spacer(c)
+			mygoui.Spacer()
 
 			// Lock click-through (unlocked via tray menu, Settings, Command Palette, or Ctrl+Alt+Shift+L).
-			v.renderOverlayIconBtn(c, "ov-lock", iconLock, "锁定穿透", func() {
+			v.renderOverlayIconBtn("ov-lock", iconLock, "锁定穿透", func() {
 				v.dispatch(domain.Action{Kind: domain.ActionSetLyricOverlayLocked, BoolValue: true})
 			})
-			v.renderOverlayIconBtn(c, "ov-close", iconClose, "关闭悬浮歌词", func() {
+			v.renderOverlayIconBtn("ov-close", iconClose, "关闭悬浮歌词", func() {
 				v.dispatch(domain.Action{Kind: domain.ActionSetLyricOverlayVisible, BoolValue: false})
 			})
 		})
 }
 
-func (v *LyricsOverlayView) renderOverlayIconBtn(c *mygoui.Context, key string, svg *mygoui.SVG, label string, onClick func()) {
-	btn := mygoui.Box(c.Key(key)).
-		Width(24).
-		Height(22).
-		Radius(6).
-		Cursor(mygoui.CursorPointer).
-		Role(mygoui.RoleButton).
+func (v *LyricsOverlayView) renderOverlayIconBtn(key string, svg *mygoui.SVG, label string, onClick func()) {
+	btn := mygoui.Box().Key(key).
+		Style(s.Width(24), s.Height(22), s.Radius(6), s.Cursor(s.CursorPointer), s.Align(s.Center), s.Justify(s.Center)).Role(mygoui.RoleButton).
 		Label(label).
-		Focusable().
-		Center()
-	fg := mygoui.RGBA(246, 244, 239, 0.82)
-	if btn.Pressed() {
-		btn.Background(mygoui.RGBA(255, 255, 255, 0.22))
-		fg = mygoui.RGB(255, 255, 255)
-	} else if btn.Hovered() {
-		btn.Background(mygoui.RGBA(255, 255, 255, 0.12))
-		fg = mygoui.RGB(255, 255, 255)
-	}
+		Focusable()
+
+	fg := s.RGBA(246, 244, 239, 0.82)
+
+	overlayFeedback(btn)
 	btn.OnClick(onClick)
 	btn.Children(func() {
-		mygoui.Icon(c, svg).Width(13).Height(13).TextColor(fg)
+		mygoui.Icon(svg).Style(s.Width(13), s.Height(13), s.TextColor(fg))
 	})
 }
 
-func (v *LyricsOverlayView) renderOverlayTextBtn(c *mygoui.Context, key, text, label string, active bool, onClick func()) {
-	btn := mygoui.Box(c.Key(key)).
-		Padding(2, 6, 2, 6).
-		Radius(6).
-		Cursor(mygoui.CursorPointer).
-		Role(mygoui.RoleButton).
+func (v *LyricsOverlayView) renderOverlayTextBtn(key, text, label string, active bool, onClick func()) {
+	btn := mygoui.Box().Key(key).
+		Style(s.Padding(2, 6, 2, 6), s.Radius(6), s.Cursor(s.CursorPointer), s.Align(s.Center), s.Justify(s.Center)).Role(mygoui.RoleButton).
 		Label(label).
-		Focusable().
-		Center()
+		Focusable()
+
 	if onClick == nil {
 		btn.Disabled(true)
 	}
-	fg := mygoui.RGBA(246, 244, 239, 0.82)
+	fg := s.RGBA(246, 244, 239, 0.82)
+
 	if active {
-		btn.Background(mygoui.RGBA(255, 255, 255, 0.18))
-		fg = mygoui.RGB(255, 255, 255)
-	} else if btn.Pressed() {
-		btn.Background(mygoui.RGBA(255, 255, 255, 0.22))
-		fg = mygoui.RGB(255, 255, 255)
-	} else if btn.Hovered() {
-		btn.Background(mygoui.RGBA(255, 255, 255, 0.12))
-		fg = mygoui.RGB(255, 255, 255)
+		btn.Style(s.Background(s.RGBA(255, 255, 255, 0.18)))
+		fg = s.RGB(255, 255, 255)
+	} else {
+		overlayFeedback(btn)
 	}
 	btn.OnClick(onClick)
 	btn.Children(func() {
-		mygoui.Text(c, text).FontSize(11).FontWeight(500).TextColor(fg).NoWrap()
+		mygoui.Text(text).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(fg), s.NoWrap(true))
 	})
+}
+
+func overlayFeedback(btn mygoui.Element) {
+	btn.Group().Style(s.Hover(s.Background(s.RGBA(255, 255, 255, 0.12))), s.Pressed(s.Background(s.RGBA(255, 255, 255, 0.22))))
 }

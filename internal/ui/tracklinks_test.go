@@ -60,7 +60,7 @@ func TestShellLibraryAndAlbumDetailTrackLinksOpenCollections(t *testing.T) {
 		Settings:      domain.DefaultSettings(),
 		LibraryTracks: []domain.Track{tr},
 	}, nil, func(a domain.Action) { actions = append(actions, a) })
-	tt.SetSize(1180, 900)
+	tt.Resize(1180, 900)
 	settleTransitions(tt)
 
 	if !tt.HasText("Aoi") || !tt.HasText("Quiet") {
@@ -79,6 +79,7 @@ func TestShellLibraryAndAlbumDetailTrackLinksOpenCollections(t *testing.T) {
 	actions = nil
 	state.Section = domain.NavAlbums
 	shell.selectedAlbumKey = groupLibraryAlbums([]domain.Track{tr})[0].key
+	shell.Refresh()
 	tt.Frame()
 	settleTransitions(tt)
 	if err := tt.Click("打开艺人 Aoi"); err != nil {
@@ -107,7 +108,7 @@ func TestShellLocalLibraryTrackMetaLinksFilterLibrary(t *testing.T) {
 		Settings:      domain.DefaultSettings(),
 		LibraryTracks: []domain.Track{tr},
 	}, nil, func(a domain.Action) { actions = append(actions, a) })
-	tt.SetSize(1180, 900)
+	tt.Resize(1180, 900)
 	settleTransitions(tt)
 
 	if err := tt.Click("筛选艺人 本地歌手"); err != nil {
@@ -167,7 +168,7 @@ func TestShellPlaylistTrackLinksOpenCollections(t *testing.T) {
 			Entries:    []domain.PlaylistEntry{entry},
 		},
 	}, nil, func(a domain.Action) { actions = append(actions, a) })
-	tt.SetSize(1180, 900)
+	tt.Resize(1180, 900)
 	settleTransitions(tt)
 
 	if err := tt.Click("打开艺人 Aoi"); err != nil {
@@ -191,7 +192,7 @@ func TestShellQueueDrawerTrackLinksOpenCollections(t *testing.T) {
 			Queue:   []domain.Track{tr},
 		},
 	}, nil, func(a domain.Action) { actions = append(actions, a) })
-	tt.SetSize(1180, 900)
+	tt.Resize(1180, 900)
 	state.QueueOpen = true
 	tt.Frame()
 	settleTransitions(tt)
@@ -221,7 +222,7 @@ func TestShellNowPlayingQueueTrackLinksOpenCollections(t *testing.T) {
 			Volume:     0.8,
 		},
 	}, nil, func(a domain.Action) { actions = append(actions, a) })
-	tt.SetSize(1160, 760)
+	tt.Resize(1160, 760)
 	settleTransitions(tt)
 	if err := tt.Click("待播清单"); err != nil {
 		t.Fatalf("switch to now playing queue tab: %v", err)

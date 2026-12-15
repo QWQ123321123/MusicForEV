@@ -3,9 +3,11 @@ package ui
 import (
 	"image"
 	"image/color"
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 	"musicforev/internal/lyrics"
@@ -63,10 +65,20 @@ func countPixelsIn(img *image.RGBA, x, y, w, h int, match func(color.RGBA) bool)
 	return count
 }
 
-func newTestShellWithMedia(initial domain.Snapshot, media WallpaperMediaProvider, onExtra func(domain.Action)) (*domain.Snapshot, *Shell, *mygoui.Tester) {
+type snapshotTester struct {
+	*mygoui.Tester
+	publish func()
+	refresh func()
+}
+
+func (t *snapshotTester) Frame()                  { t.publish(); t.Tester.Frame() }
+func (t *snapshotTester) Advance(d time.Duration) { t.publish(); t.Tester.Advance(d) }
+func newTestShellWithMedia(initial domain.Snapshot, media WallpaperMediaProvider, onExtra func(domain.Action)) (*domain.Snapshot, *Shell, *snapshotTester) {
 	state := initial
+	var last domain.Snapshot
 	shell := NewShell(
 		func() domain.Snapshot {
+			last = state
 			return state
 		},
 		func(action domain.Action) {
@@ -208,17 +220,21 @@ func newTestShellWithMedia(initial domain.Snapshot, media WallpaperMediaProvider
 		},
 		media,
 	)
-	return &state, shell, mygoui.NewTester(shell.View, 1120, 1280)
+	return &state, shell, &snapshotTester{mygoui.NewTester(shell.View, 1120, 1280), func() {
+		if !reflect.DeepEqual(last, state) {
+			shell.Refresh()
+		}
+	}, shell.Refresh}
 }
 
-func newTestShell(initial domain.Snapshot) (*domain.Snapshot, *Shell, *mygoui.Tester) {
+func newTestShell(initial domain.Snapshot) (*domain.Snapshot, *Shell, *snapshotTester) {
 	return newTestShellWithMedia(initial, nil, nil)
 }
 
-func settleTransitions(tt *mygoui.Tester) {
+func settleTransitions(tt *snapshotTester) {
 	for range 20 {
 		tt.Advance(50 * time.Millisecond)
-		if !tt.FramePending() {
+		if !tt.FrameRequested() {
 			return
 		}
 	}
@@ -277,7 +293,7 @@ func TestShellNavigationDirectionAndSettingsControls(t *testing.T) {
 	if err := tt.Click("设置"); err != nil {
 		t.Fatalf("navigate settings failed: %v", err)
 	}
-	tt.SetSize(1120, 2600)
+	tt.Resize(1120, 2600)
 	settleTransitions(tt)
 	selectSettingsTab(t, tt, "数据管理")
 	if !tt.HasText(`D:\MusicForEV\data`) {
@@ -298,7 +314,7 @@ func TestShellNavigationDirectionAndSettingsControls(t *testing.T) {
 	if state.Settings.ThemeMode != domain.ThemeModeDark || state.Settings.CloseAction != domain.CloseActionQuit || !state.Settings.ReducedMotion {
 		t.Fatalf("unexpected updated settings: %+v", state.Settings)
 	}
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected shell animations to stop scheduling frames once settled")
 	}
 }
@@ -311,7 +327,7 @@ func TestShellThemePresetChipsSwitchBetweenWarmVinylAndInkDark(t *testing.T) {
 		Section:  domain.NavSettings,
 		Settings: settings,
 	})
-	tt.SetSize(1120, 2600)
+	tt.Resize(1120, 2600)
 	settleTransitions(tt)
 
 	// 暖调黑胶 → 墨韵深色 must select the ink preset, not keep the same-variant
@@ -349,7 +365,7 @@ func TestShellNowPlayingOverlayTransitionsInterruptAndShortcuts(t *testing.T) {
 		t.Fatalf("expected now playing overlay visible, state=%+v", state)
 	}
 	settleTransitions(tt)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected idle overlay not to request continuous frames")
 	}
 
@@ -452,7 +468,7 @@ func TestShellWallpaperControlsAndSlotSwitching(t *testing.T) {
 		}
 	})
 
-	tt.SetSize(1120, 1800)
+	tt.Resize(1120, 1800)
 	if err := tt.Click("使用壁纸 晨雾"); err != nil {
 		t.Fatalf("select light wallpaper: %v", err)
 	}
@@ -722,7 +738,7 @@ func TestShellLibraryQueueAndPlaybackControls(t *testing.T) {
 	if err := tt.Click("设置"); err != nil {
 		t.Fatalf("navigate settings failed: %v", err)
 	}
-	tt.SetSize(1120, 2600)
+	tt.Resize(1120, 2600)
 	settleTransitions(tt)
 	selectSettingsTab(t, tt, "播放")
 	if !tt.HasText("播放选项") || !tt.HasText("AAC-LC") {
@@ -789,7 +805,7 @@ func TestShellHoverArmsAndCancelsTrackPrepare(t *testing.T) {
 	if !ok {
 		t.Fatalf("hover track row not found: %q", tt.Texts())
 	}
-	tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+	tt.MoveTo(mygoui.Point{X: rect.X + rect.W/2, Y: rect.Y + rect.H/2})
 	tt.Frame()
 	if len(prepared) != 1 || prepared[0] != tr.Key {
 		t.Fatalf("hover prepare = %v, want exactly [%q]", prepared, tr.Key)
@@ -803,7 +819,7 @@ func TestShellHoverArmsAndCancelsTrackPrepare(t *testing.T) {
 	}
 
 	// Moving off every track row cancels the pending prepare exactly once.
-	tt.Move(600, 1240)
+	tt.MoveTo(mygoui.Point{X: 600, Y: 1240})
 	tt.Frame()
 	if cancels == 0 {
 		t.Fatal("leaving the track row must cancel the prepared stream")
@@ -844,7 +860,7 @@ func TestShellTransportButtonAnimationsSettleCleanly(t *testing.T) {
 			t.Fatalf("reduced=%v unexpected state after transport clicks: %+v", reduced, state.Playback)
 		}
 		settleTransitions(tt)
-		if tt.FramePending() {
+		if tt.FrameRequested() {
 			t.Fatalf("reduced=%v expected transport animations to stop scheduling frames once settled", reduced)
 		}
 	}
@@ -913,7 +929,7 @@ func TestShellPluginsDiscoverAndSearchFlow(t *testing.T) {
 	}, nil, func(a domain.Action) {
 		actions = append(actions, a)
 	})
-	tt.SetSize(1120, 2600)
+	tt.Resize(1120, 2600)
 	settleTransitions(tt)
 
 	if !tt.HasText("权限预览 · 待确认安装") || !tt.HasText("EV-2048") || !tt.HasText("127.0.0.1:8787") {
@@ -925,6 +941,7 @@ func TestShellPluginsDiscoverAndSearchFlow(t *testing.T) {
 	state.ImportPreview = nil
 	shell.pluginDraftSecs[1] = "new-secret"
 	shell.localHostDraft = "192.168.1.9:4533"
+	shell.Refresh()
 	tt.Frame()
 	if err := tt.Click("保存配置"); err != nil {
 		t.Fatalf("save plugin config failed: %v", err)
@@ -1000,7 +1017,7 @@ func TestShellPluginListMarksMyGoCompatibility(t *testing.T) {
 			Loaded:   true,
 		}},
 	})
-	tt.SetSize(1120, 900)
+	tt.Resize(1120, 900)
 	settleTransitions(tt)
 	if !tt.HasText("v0.3.0 · 运行中") {
 		t.Fatalf("expected plugin runtime status in plugin list: %q", tt.Texts())
@@ -1053,7 +1070,7 @@ func TestShellMarketplaceTabsPreviewAndEscalation(t *testing.T) {
 	}, nil, func(a domain.Action) {
 		actions = append(actions, a)
 	})
-	tt.SetSize(1120, 2600)
+	tt.Resize(1120, 2600)
 	settleTransitions(tt)
 
 	if !tt.HasText("权限变更警示 · 请仔细确认后再更新") || !tt.HasText("发布者已验证") {
@@ -1067,6 +1084,7 @@ func TestShellMarketplaceTabsPreviewAndEscalation(t *testing.T) {
 	}
 	settleTransitions(tt)
 	shell.marketURLDraft = "https://another.example.org/market.json"
+	shell.Refresh()
 	tt.Frame()
 	if err := tt.Click("添加订阅源"); err != nil {
 		t.Fatalf("add market source click failed: %v", err)
@@ -1173,7 +1191,7 @@ func TestShellPlaylistsTagsSmartAndStatsFlow(t *testing.T) {
 			state.Stats.Window = a.StatsWindow
 		}
 	})
-	tt.SetSize(1180, 1400)
+	tt.Resize(1180, 1400)
 	settleTransitions(tt)
 
 	// Library inspector open/close toggle (disappear/reappear verification).
@@ -1228,6 +1246,7 @@ func TestShellPlaylistsTagsSmartAndStatsFlow(t *testing.T) {
 		t.Fatalf("expected namespace group heading 'mood': %q", tt.Texts())
 	}
 	shell.tagNewName = "lang/jp"
+	shell.Refresh()
 	tt.Frame()
 	if err := tt.Click("新建标签"); err != nil {
 		t.Fatalf("create tag click failed: %v", err)
@@ -1278,7 +1297,7 @@ func TestShellPlaylistsTagsSmartAndStatsFlow(t *testing.T) {
 	if err := tt.Click("设置"); err != nil {
 		t.Fatalf("navigate to settings failed: %v", err)
 	}
-	tt.SetSize(1180, 3500)
+	tt.Resize(1180, 3500)
 	settleTransitions(tt)
 	selectSettingsTab(t, tt, "数据管理")
 	if err := tt.Click("导出备份"); err != nil {
@@ -1341,7 +1360,7 @@ func TestTrackRowLongAlbumDoesNotOverlapDuration(t *testing.T) {
 			Tracks:       []domain.Track{tr},
 		},
 	}, nil, nil)
-	tt.SetSize(980, 1200)
+	tt.Resize(980, 1200)
 	settleTransitions(tt)
 
 	for _, sectionLabel := range []string{"智能歌单", "我的歌单", "歌曲"} {
@@ -1382,7 +1401,7 @@ func TestShellMyGoMusicLayoutAndIcons(t *testing.T) {
 	}, nil, func(a domain.Action) {
 		actions = append(actions, a)
 	})
-	emptyTT.SetSize(1160, 760)
+	emptyTT.Resize(1160, 760)
 	settleTransitions(emptyTT)
 	if !emptyTT.HasText("添加本地音乐") || !emptyTT.HasText("未在播放") {
 		t.Fatalf("expected centered empty home prompt and idle player bar: %q", emptyTT.Texts())
@@ -1428,7 +1447,7 @@ func TestShellMyGoMusicLayoutAndIcons(t *testing.T) {
 		},
 		Stats: domain.StatsReport{Window: domain.StatsWindow7Days, TotalListenMS: 1_800_000},
 	}, nil, nil)
-	tt.SetSize(1160, 900)
+	tt.Resize(1160, 900)
 	settleTransitions(tt)
 
 	if !tt.HasText("AIR Original SoundTrack") || !tt.HasText("听歌小记") || !tt.HasText("Summer Nights") {
@@ -1519,12 +1538,12 @@ func TestShellVinylRotationAndSyncedLyrics(t *testing.T) {
 	}, nil, func(a domain.Action) {
 		actions = append(actions, a)
 	})
-	tt.SetSize(1160, 760)
+	tt.Resize(1160, 760)
 	tt.Frame()
 	if !tt.HasText("一念秋风起") || !tt.HasText("可一夜秋风凉") {
 		t.Fatalf("expected split now playing vinyl and synced lyrics: %q", tt.Texts())
 	}
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatalf("expected spinning vinyl to request animation frames while playing")
 	}
 	time.Sleep(25 * time.Millisecond)
@@ -1554,7 +1573,7 @@ func TestShellVinylRotationAndSyncedLyrics(t *testing.T) {
 	if shell.vinylAngleDeg < anglePlaying-0.01 {
 		t.Fatalf("expected vinyl angle preserved on pause (was %.2f, now %.2f)", anglePlaying, shell.vinylAngleDeg)
 	}
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatalf("expected paused vinyl to stop scheduling animation frames once tonearm settles")
 	}
 
@@ -1632,9 +1651,9 @@ func TestShellPhase4SkinsFullscreenAndCommandPalette(t *testing.T) {
 		},
 	}, nil, nil)
 
-	tt.SetSize(1160, 760)
+	tt.Resize(1160, 760)
 	settleTransitions(tt)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("paused fluid shader + vinyl skin should not keep scheduling animation frames")
 	}
 
@@ -1679,6 +1698,7 @@ func TestShellPhase4SkinsFullscreenAndCommandPalette(t *testing.T) {
 		t.Fatalf("expected Command Palette visible after Ctrl+K, open=%v texts=%q", state.CommandPaletteOpen, tt.Texts())
 	}
 	shell.cmdQuery = "暖调"
+	shell.Refresh()
 	tt.Frame()
 	if err := tt.Click("切换主题：暖调黑胶"); err != nil {
 		t.Fatalf("click filtered theme command failed: %v", err)
@@ -1748,7 +1768,7 @@ func TestLyricsOverlayViewTwoLineSingleLineAndLockedMode(t *testing.T) {
 		}
 	}, nil)
 
-	tt := mygoui.NewTester(view.View, 760, 152)
+	tt := &snapshotTester{mygoui.NewTester(view.View, 760, 152), view.Refresh, view.Refresh}
 	tt.Frame()
 
 	// Default unlocked two-line mode shows primary line + translation + control toolbar.
@@ -1835,7 +1855,7 @@ func TestShellPluginAutoHostSuggestionPreviewHintsAndFileDrop(t *testing.T) {
 	}, nil, func(a domain.Action) {
 		actions = append(actions, a)
 	})
-	tt.SetSize(1160, 1400)
+	tt.Resize(1160, 1400)
 	tt.Frame()
 
 	// Import preview must display explicit missing host authorization guidance.
@@ -1864,13 +1884,14 @@ func TestShellPluginAutoHostSuggestionPreviewHintsAndFileDrop(t *testing.T) {
 
 	// Once host is granted, auto-suggestion strip must disappear cleanly.
 	state.Plugins[0].LocalHosts = []string{"192.168.1.20:4533"}
+	tt.refresh()
 	tt.Frame()
 	if tt.HasText("检测到插件配置中的未授权主机") {
 		t.Fatalf("expected host suggestion banner to hide once granted: %q", tt.Texts())
 	}
 
 	// Dragging a plugin archive over the window renders the drop cue; dropping dispatches ActionImportPluginPath.
-	if !tt.DragFiles(480, 360) {
+	if !tt.DragFiles(mygoui.Point{X: 480, Y: 360}) {
 		t.Fatal("expected shell-root to accept dragged files")
 	}
 	tt.Frame()
@@ -1878,7 +1899,7 @@ func TestShellPluginAutoHostSuggestionPreviewHintsAndFileDrop(t *testing.T) {
 		t.Fatalf("expected file drop overlay while dragging over window: %q", tt.Texts())
 	}
 	const droppedZip = `C:\downloads\demo-plugin.zip`
-	if !tt.DropFiles(480, 360, droppedZip) {
+	if !tt.DropFiles(mygoui.Point{X: 480, Y: 360}, droppedZip) {
 		t.Fatal("expected shell-root to consume dropped files")
 	}
 	tt.Frame()
@@ -1926,7 +1947,7 @@ func TestShellCommunityDiscoverAndGitHubInstall(t *testing.T) {
 	// The merged market tab stacks the marketplace catalog above GitHub
 	// community discovery, so the community install buttons need a taller
 	// viewport to stay clickable in the headless tester.
-	tt.SetSize(1160, 1500)
+	tt.Resize(1160, 1500)
 	tt.Frame()
 
 	if !tt.HasText("navidrome-plugin") || !tt.HasText("alice/navidrome-plugin · ★ 128 · MIT · 更新 2026-12-01") {
@@ -1940,6 +1961,7 @@ func TestShellCommunityDiscoverAndGitHubInstall(t *testing.T) {
 	// Paste a deep-link URL into the direct installer and click "下载并预览".
 	const deepLink = "mygo-music://install-plugin?repo=egoist/mygo-music-youtube-music"
 	shell.githubRepoDraft = deepLink
+	shell.Refresh()
 	tt.Frame()
 	if err := tt.Click("下载并预览"); err != nil {
 		t.Fatalf("click direct GitHub install failed: %v", err)
@@ -1996,7 +2018,7 @@ func TestShellMarketTabEmbedsCommunityDiscovery(t *testing.T) {
 		},
 	}, nil, nil)
 	// Tall enough for the marketplace list and the embedded community section.
-	tt.SetSize(1160, 1800)
+	tt.Resize(1160, 1800)
 	settleTransitions(tt)
 
 	if !tt.HasText("Navidrome Feed") {
@@ -2046,7 +2068,7 @@ func TestShellPersonalCollectionsRenderCoverArtwork(t *testing.T) {
 			favTrack.Key: {InLibrary: true, Liked: true},
 		},
 	}, media, nil)
-	tt.SetSize(1160, 900)
+	tt.Resize(1160, 900)
 	tt.Frame()
 
 	// Favorites rows render a 34px artwork tile in the play button, left of the
@@ -2160,7 +2182,7 @@ func TestShellProcessPermissionPreviewAndGrants(t *testing.T) {
 	}, nil, func(a domain.Action) {
 		actions = append(actions, a)
 	})
-	tt.SetSize(1160, 920)
+	tt.Resize(1160, 920)
 	tt.Frame()
 
 	if !tt.HasText("可运行以下程序：ffmpeg，/opt/homebrew/bin/ffmpeg（默认关闭，需要手动授权）") {
@@ -2200,6 +2222,7 @@ func TestShellProcessPermissionPreviewAndGrants(t *testing.T) {
 
 	// Once granted, button switches to 撤销 and dispatches ActionRevokePluginProcess.
 	state.Plugins[0].ProcessGrants = []string{"ffmpeg"}
+	tt.refresh()
 	tt.Frame()
 	if !tt.HasText("已授权 · 本机已检测到") {
 		t.Fatalf("expected granted status text: %q", tt.Texts())
@@ -2244,7 +2267,7 @@ func TestShellNowPlayingCollectAndPlaylistPicker(t *testing.T) {
 	}, nil, func(a domain.Action) {
 		actions = append(actions, a)
 	})
-	tt.SetSize(1160, 860)
+	tt.Resize(1160, 860)
 	tt.Frame()
 
 	if !tt.HasText("+ 收藏到曲库") || !tt.HasText("加入歌单") {
@@ -2314,7 +2337,7 @@ func TestShellVinylPlatterRendersDiscAndCoverAboveMat(t *testing.T) {
 			Volume:     0.8,
 		},
 	}, media, nil)
-	tt.SetSize(1160, 760)
+	tt.Resize(1160, 760)
 	tt.Frame()
 
 	// Locate vinyl center in the left column (stage is centered horizontally inside 388px left col + 48px left pad).
@@ -2353,7 +2376,7 @@ func TestShellVinylPlatterRendersDiscAndCoverAboveMat(t *testing.T) {
 	if shell.vinylVelDeg != 0 {
 		t.Fatalf("expected vinyl velocity to settle to 0 after pause coast-down, got %v", shell.vinylVelDeg)
 	}
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("expected paused vinyl platter to stop scheduling animation frames once settled")
 	}
 
@@ -2457,8 +2480,8 @@ func TestSmoothPlayheadMonotonicInterpolation(t *testing.T) {
 }
 
 func TestBuildActiveLyricSpansSmoothTransition(t *testing.T) {
-	bright := mygoui.RGBA(30, 28, 26, 1.0)
-	dim := mygoui.RGBA(30, 28, 26, 0.40)
+	bright := style.RGBA(30, 28, 26, 1.0)
+	dim := style.RGBA(30, 28, 26, 0.40)
 
 	// Word-timed YRC-style Japanese line.
 	wordDoc := &domain.LyricDocument{
@@ -2488,16 +2511,16 @@ func TestBuildActiveLyricSpansSmoothTransition(t *testing.T) {
 		t.Fatalf("expected fixed 5 per-rune spans across all frames, got %d/%d/%d/%d", len(sStart), len(sMid), len(sWord4Mid), len(sEnd))
 	}
 	// Mid-syllable alpha must be strictly between dim and bright (smooth glide, no hard binary snap).
-	if sMid[0].Color.A <= dim.A || sMid[0].Color.A >= bright.A {
-		t.Fatalf("expected smooth intermediate alpha mid-syllable for rune 0, got A=%d (dim=%d bright=%d)", sMid[0].Color.A, dim.A, bright.A)
+	if style.Resolve(sMid[0].Style).TextColor().A <= dim.A || style.Resolve(sMid[0].Style).TextColor().A >= bright.A {
+		t.Fatalf("expected smooth intermediate alpha mid-syllable for rune 0, got A=%d (dim=%d bright=%d)", style.Resolve(sMid[0].Style).TextColor().A, dim.A, bright.A)
 	}
 	// Multi-rune word "言う" at midpoint: first rune brighter than second rune, and both in smooth transition.
-	if sWord4Mid[3].Color.A <= sWord4Mid[4].Color.A {
-		t.Fatalf("expected multi-rune word feathered gradient (rune 3 A=%d > rune 4 A=%d)", sWord4Mid[3].Color.A, sWord4Mid[4].Color.A)
+	if style.Resolve(sWord4Mid[3].Style).TextColor().A <= style.Resolve(sWord4Mid[4].Style).TextColor().A {
+		t.Fatalf("expected multi-rune word feathered gradient (rune 3 A=%d > rune 4 A=%d)", style.Resolve(sWord4Mid[3].Style).TextColor().A, style.Resolve(sWord4Mid[4].Style).TextColor().A)
 	}
 	// Completed line reaches full bright alpha.
-	if sEnd[4].Color.A != bright.A {
-		t.Fatalf("expected final rune at line end to reach full bright alpha %d, got %d", bright.A, sEnd[4].Color.A)
+	if style.Resolve(sEnd[4].Style).TextColor().A != bright.A {
+		t.Fatalf("expected final rune at line end to reach full bright alpha %d, got %d", bright.A, style.Resolve(sEnd[4].Style).TextColor().A)
 	}
 
 	// Standard line-timed LRC must also emit feathered per-rune transition.
@@ -2513,7 +2536,7 @@ func TestBuildActiveLyricSpansSmoothTransition(t *testing.T) {
 	}
 	hasIntermediate := false
 	for _, sp := range lrcSpans {
-		if sp.Color.A > dim.A && sp.Color.A < bright.A {
+		if style.Resolve(sp.Style).TextColor().A > dim.A && style.Resolve(sp.Style).TextColor().A < bright.A {
 			hasIntermediate = true
 			break
 		}
@@ -2524,7 +2547,7 @@ func TestBuildActiveLyricSpansSmoothTransition(t *testing.T) {
 
 	// Reduced motion returns single non-animated bright span.
 	reducedSpans := buildActiveLyricSpans(wordDoc, 0, 10_200, 180_000, bright, dim, true)
-	if len(reducedSpans) != 1 || reducedSpans[0].Color != bright {
+	if len(reducedSpans) != 1 || style.Resolve(reducedSpans[0].Style).TextColor() != bright {
 		t.Fatalf("reduced motion should return single bright span, got %+v", reducedSpans)
 	}
 }
@@ -2544,7 +2567,7 @@ func TestShellPlaylistDeleteNeedsSecondClick(t *testing.T) {
 	}, nil, func(a domain.Action) {
 		actions = append(actions, a)
 	})
-	tt.SetSize(1180, 1000)
+	tt.Resize(1180, 1000)
 	settleTransitions(tt)
 
 	deletes := func() int {
@@ -2704,7 +2727,7 @@ func TestShellHomeDigestFollowsStatsWindow(t *testing.T) {
 		LibraryTracks: []domain.Track{{Key: "local:1", SourceID: "local", ItemID: "1", Title: "风铃", Artist: "Haru", DurationMS: 180000, Available: true}},
 		Stats:         domain.StatsReport{Window: domain.StatsWindow7Days, TotalListenMS: 3_600_000},
 	})
-	tt.SetSize(1180, 1000)
+	tt.Resize(1180, 1000)
 	settleTransitions(tt)
 
 	cases := []struct {
@@ -2745,7 +2768,7 @@ func TestShellNowPlayingPlaylistPickerEscapeDismissesPickerFirst(t *testing.T) {
 			DurationMS: 180_000,
 		},
 	})
-	tt.SetSize(1160, 860)
+	tt.Resize(1160, 860)
 	settleTransitions(tt)
 
 	if err := tt.Click("加入歌单"); err != nil {
@@ -2792,13 +2815,14 @@ func TestShellNowPlayingPlaylistPickerClosesWhenTrackChanges(t *testing.T) {
 			DurationMS: 180_000,
 		},
 	})
-	tt.SetSize(1160, 860)
+	tt.Resize(1160, 860)
 	settleTransitions(tt)
 
 	if err := tt.Click("加入歌单"); err != nil {
 		t.Fatalf("open playlist picker failed: %v", err)
 	}
 	shell.npNewPlaylistName = "草稿"
+	shell.Refresh()
 	tt.Frame()
 
 	state.Playback.Current = &second
@@ -2833,7 +2857,7 @@ func TestShellNowPlayingCollectedViewOpensTrackInspector(t *testing.T) {
 			inspected = a.TrackKey
 		}
 	})
-	tt.SetSize(1160, 900)
+	tt.Resize(1160, 900)
 	settleTransitions(tt)
 
 	if err := tt.Click("已收藏到曲库 · 查看"); err != nil {
@@ -2853,7 +2877,7 @@ func TestShellCommandPaletteQueryResetsOnExternalClose(t *testing.T) {
 		Section:  domain.NavHome,
 		Settings: domain.DefaultSettings(),
 	})
-	tt.SetSize(1180, 820)
+	tt.Resize(1180, 820)
 	settleTransitions(tt)
 
 	tt.Key(mygoui.Ctrl, mygoui.KeyK)
@@ -2862,6 +2886,7 @@ func TestShellCommandPaletteQueryResetsOnExternalClose(t *testing.T) {
 		t.Fatal("expected Ctrl+K to open the command palette")
 	}
 	shell.cmdQuery = "统计"
+	shell.Refresh()
 	tt.Frame()
 	if !tt.HasText("前往：听歌统计") {
 		t.Fatalf("expected query to filter palette items: %q", tt.Texts())
@@ -2906,7 +2931,7 @@ func TestShellRelinkSearchFocusAndDraftReset(t *testing.T) {
 		LibraryTracks: []domain.Track{oldTrack},
 		Relink:        relink(),
 	})
-	tt.SetSize(1180, 900)
+	tt.Resize(1180, 900)
 	settleTransitions(tt)
 
 	if !shell.relinkFocus {
@@ -2917,6 +2942,8 @@ func TestShellRelinkSearchFocusAndDraftReset(t *testing.T) {
 	}
 
 	shell.relinkQueryDraft = "残留草稿"
+
+	shell.Refresh()
 	state.Relink = nil
 	tt.Frame()
 	if shell.relinkQueryKey != "" || shell.relinkFocus {
@@ -2945,7 +2972,7 @@ func TestShellSmartDraftResetsWhenLastPlaylistDeleted(t *testing.T) {
 			SelectedID: 7,
 		},
 	})
-	tt.SetSize(1180, 900)
+	tt.Resize(1180, 900)
 	settleTransitions(tt)
 	if shell.smartDraft.id != 7 || shell.smartDraft.loadedID != 7 {
 		t.Fatalf("expected saved playlist loaded into draft, id=%d loaded=%d", shell.smartDraft.id, shell.smartDraft.loadedID)
@@ -2971,7 +2998,7 @@ func TestShellTagCreateRequiresName(t *testing.T) {
 		Section:  domain.NavTags,
 		Settings: domain.DefaultSettings(),
 	}, nil, func(a domain.Action) { actions = append(actions, a) })
-	tt.SetSize(1180, 900)
+	tt.Resize(1180, 900)
 	settleTransitions(tt)
 
 	_ = tt.Click("新建标签")
@@ -2998,7 +3025,7 @@ func TestShellTransportDisabledWithoutCurrentTrack(t *testing.T) {
 		Section:  domain.NavLibrary,
 		Settings: domain.DefaultSettings(),
 	}, nil, func(a domain.Action) { actions = append(actions, a) })
-	tt.SetSize(1180, 900)
+	tt.Resize(1180, 900)
 	settleTransitions(tt)
 
 	if !tt.HasText("暂无曲目可播放") {
@@ -3035,7 +3062,7 @@ func TestShellQueueDrawerBlocksBackgroundControls(t *testing.T) {
 			Queue:   []domain.Track{track},
 		},
 	}, nil, func(a domain.Action) { actions = append(actions, a) })
-	tt.SetSize(1180, 900)
+	tt.Resize(1180, 900)
 	settleTransitions(tt)
 
 	state.QueueOpen = true
@@ -3078,7 +3105,7 @@ func TestShellEmptyDiscoverSearchClearsStaleResults(t *testing.T) {
 			state.Search = domain.SearchState{Query: a.StringValue, SourceID: a.PluginID, Kind: a.CatalogKind}
 		}
 	})
-	tt.SetSize(1180, 900)
+	tt.Resize(1180, 900)
 	settleTransitions(tt)
 	if err := tt.Click("搜索曲库与插件"); err != nil {
 		t.Fatalf("focus discover search: %v", err)
@@ -3105,7 +3132,7 @@ func TestShellSearchFieldLivesInDiscover(t *testing.T) {
 		Section:  domain.NavLibrary,
 		Settings: domain.DefaultSettings(),
 	}, nil, func(a domain.Action) { actions = append(actions, a) })
-	tt.SetSize(1180, 900)
+	tt.Resize(1180, 900)
 	tt.Frame()
 
 	if err := tt.Click("搜索曲库与插件"); err == nil {
@@ -3168,7 +3195,7 @@ func TestShellDiscoverTrackArtistAlbumLinksOpenCollections(t *testing.T) {
 			Page:     domain.BrowsePage{SourceID: "plug", Title: "发现", Tracks: []domain.Track{tr}},
 		},
 	}, nil, func(a domain.Action) { actions = append(actions, a) })
-	tt.SetSize(1180, 1200)
+	tt.Resize(1180, 1200)
 	tt.Frame()
 
 	if !tt.HasText("Aoi") || !tt.HasText("Quiet") {
@@ -3211,7 +3238,7 @@ func TestShellTagFilterEmptyStateAvoidsFolderHero(t *testing.T) {
 		Settings:      domain.DefaultSettings(),
 		LibraryFilter: domain.LibraryFilter{AllTagIDs: []int64{42}},
 	})
-	tt.SetSize(1180, 900)
+	tt.Resize(1180, 900)
 	settleTransitions(tt)
 	if tt.HasText("添加本地音乐") {
 		t.Fatalf("tag-filtered empty library must not prompt for a folder: %q", tt.Texts())
@@ -3234,7 +3261,7 @@ func TestShellLoopAAtZeroCountsAsSet(t *testing.T) {
 			LoopStartMS: 0,
 		},
 	})
-	tt.SetSize(1180, 900)
+	tt.Resize(1180, 900)
 	settleTransitions(tt)
 	if err := tt.Click("音效与复读"); err != nil {
 		t.Fatalf("open tuning tab: %v", err)
@@ -3255,7 +3282,7 @@ func TestShellLoopAAtZeroCountsAsSet(t *testing.T) {
 	}
 }
 
-func selectSettingsTab(t *testing.T, tt *mygoui.Tester, tab string) {
+func selectSettingsTab(t *testing.T, tt *snapshotTester, tab string) {
 	t.Helper()
 	if err := tt.Click("设置分类：" + tab); err != nil {
 		t.Fatal(err)
@@ -3267,7 +3294,7 @@ func TestLibraryCoverAppearsAfterLookupAndReentry(t *testing.T) {
 	tr := domain.Track{Key: "local:art", SourceID: "local", Title: "封面回填测试", Artist: "测试艺人", Available: true}
 	media := stubWallpaperMedia{bitmaps: map[string]*mygoui.Bitmap{"resolved.png": solidBitmap(color.RGBA{R: 224, G: 66, B: 56, A: 255})}}
 	state, _, tt := newTestShellWithMedia(domain.Snapshot{Section: domain.NavLibrary, Settings: domain.DefaultSettings(), LibraryTracks: []domain.Track{tr}}, media, nil)
-	tt.SetSize(860, 660)
+	tt.Resize(860, 660)
 	check := func(want bool) {
 		t.Helper()
 		tt.Frame()
@@ -3306,7 +3333,7 @@ func TestLibraryCoverStaysVisibleOnHoverAndSelection(t *testing.T) {
 			played = a.Index
 		}
 	})
-	tt.SetSize(1160, 800)
+	tt.Resize(1160, 800)
 	settleTransitions(tt)
 	check := func(stage string, index int) {
 		t.Helper()
@@ -3318,16 +3345,16 @@ func TestLibraryCoverStaysVisibleOnHoverAndSelection(t *testing.T) {
 	}
 	check("initial", 0)
 	r, _ := tt.Find(tracks[0].Title)
-	tt.Move(r.X+100, r.Y+r.H/2)
+	tt.MoveTo(mygoui.Point{X: r.X + 100, Y: r.Y + r.H/2})
 	check("hover", 0)
 	if !tt.HasText("更多操作 " + tracks[0].Title) {
 		t.Fatal("hover must still reveal row actions")
 	}
-	tt.ClickAt(r.X+32, r.Y+r.H/2)
+	tt.ClickAt(mygoui.Point{X: r.X + 32, Y: r.Y + r.H/2})
 	if played != 0 {
 		t.Fatalf("cover click played index %d", played)
 	}
-	tt.Move(0, 0)
+	tt.MoveTo(mygoui.Point{X: 0, Y: 0})
 	check("selected", 0)
 	tt.Key(0, mygoui.KeyDown)
 	if shell.librarySelected != 1 {
@@ -3343,7 +3370,7 @@ func TestShellLyricCreditsOnPlaybackAndDesktop(t *testing.T) {
 		Playback: domain.PlaybackSnapshot{Current: &tr, Status: domain.PlaybackPaused},
 	})
 	view := NewLyricsOverlayView(func() domain.Snapshot { return *state }, nil, nil)
-	desktop := mygoui.NewTester(view.View, 760, 152)
+	desktop := &snapshotTester{mygoui.NewTester(view.View, 760, 152), view.Refresh, view.Refresh}
 	credit := lyrics.Parse(source.LyricPayload{RawLRC: `{"t":-1,"c":[{"tx":"作曲: "},{"tx":"Test Artist"}]}`}, tr.Key)
 	if credit == nil {
 		t.Fatal("missing parsed credit")
@@ -3352,7 +3379,7 @@ func TestShellLyricCreditsOnPlaybackAndDesktop(t *testing.T) {
 		state.CurrentLyrics = doc
 		tt.Frame()
 		desktop.Frame()
-		for _, screen := range []*mygoui.Tester{tt, desktop} {
+		for _, screen := range []*snapshotTester{tt, desktop} {
 			if screen.HasText(`"tx"`) || screen.HasText("作曲: Test Artist") != (doc != nil) {
 				t.Fatalf("unexpected lyric credit: %q", screen.Texts())
 			}

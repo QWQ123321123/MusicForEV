@@ -4,7 +4,7 @@ MusicForEV 的主仓库源代码采用 **MIT** 协议（见 [LICENSE](LICENSE)�
 
 本项目使用或将在构建中链接以下核心第三方组件：
 
-## 1. MyGo (`github.com/egoist/mygo v0.11.1`)
+## 1. MyGo (`github.com/egoist/mygo v1.0.0-beta.13`)
 - **协议**：MIT License
 - **仓库**：https://github.com/egoist/mygo
 - **用途**：纯 Go 原生桌面 UI 框架、窗口与托盘管理、系统媒体控制（NowPlaying）、着色器、机密存储、文件监视、全局快捷键、音频混音输出及预编译 SQLite 原生模块（`plugins/sqlite`）。
@@ -24,16 +24,6 @@ MusicForEV 的主仓库源代码采用 **MIT** 协议（见 [LICENSE](LICENSE)�
     ```sh
     CGO_ENABLED=0 go build -tags noaac .
     ```
-
-## 9. 随安装包预装的在线音源插件（可选组件，非主仓库源码）
-- **组件**：
-  - 网易云音乐插件（`netease` v1.0.0），来源：https://github.com/hubandad/mygo-music-netease
-  - Kugou Concept 插件（`kugou-lite` v1.6.0），来源：https://github.com/bitbyte404/mygo-music-kugou-lite
-- **协议**：两者均为 MIT License；插件目录内保留各自的 `LICENSE`、`NOTICE` 与第三方声明（Kugou Concept 包含 KuGouMusicApi 与 tiny-inflate 的 MIT 声明）。
-- **用途**：作为独立进程内的 goja 沙盒插件提供在线搜索、浏览、流媒体与歌词能力。插件代码不静态链接进 `MusicForEV` 二进制，也不提交到主仓库；发布构建通过在本地暂存 `resources/plugins/` 打包，首次启动时复制到用户插件目录并启用。
-- **说明**：插件仅按其 `plugin.json` 声明的域名访问公开网络接口；用户可在“设置 → 插件”中停用或卸载。使用在线音源时请遵守对应平台的服务条款与当地法律。
-
-> 注：随着后续阶段新增直接依赖或标签解析库，须同步更新本文件。
 
 ## 4. `golang.org/x/image`
 - **协议**：BSD-3-Clause License
@@ -61,3 +51,16 @@ MusicForEV 的主仓库源代码采用 **MIT** 协议（见 [LICENSE](LICENSE)�
 - **仓库**：https://github.com/MoeForge/moejs
 - **用途**：纯 Go JavaScript 引擎，为 `runtime: "mygo-music"` 兼容插件提供原生 ESM/TypeScript 编译、事件循环、Promise、Node 风格 timers 与 `fetch`/Streams/Headers/URL 等 Web API；与上游 MyGo Music v0.1.26 使用的运行时版本一致，零 CGO。
 - **说明**：该版本仅依赖 Go 标准库（测试依赖除外），不引入 Node/Bun 或 WebView 运行时。
+
+## 9. 随安装包预装的在线音源插件（可选组件，非主仓库源码）
+- **组件**：
+  - 网易云音乐插件（`netease` v1.0.0），来源：https://github.com/hubandad/mygo-music-netease
+  - Kugou Concept 插件（`kugou-lite` v1.6.0），来源：https://github.com/bitbyte404/mygo-music-kugou-lite
+- **协议**：两者均为 MIT License；插件目录内保留各自的 `LICENSE`、`NOTICE` 与第三方声明（Kugou Concept 包含 KuGouMusicApi 与 tiny-inflate 的 MIT 声明）。
+- **用途**：作为独立进程内的 goja 沙盒插件提供在线搜索、浏览、流媒体与歌词能力。插件代码不静态链接进 `MusicForEV` 二进制，也不提交到主仓库；发布构建通过在本地暂存 `resources/plugins/` 打包，首次启动时复制到用户插件目录并启用。
+- **说明**：插件仅按其 `plugin.json` 声明的域名访问公开网络接口；用户可在“设置 → 插件”中停用或卸载。使用在线音源时请遵守对应平台的服务条款与当地法律。
+
+## 10. MP3 解码器
+- **github.com/tphakala/go-mp3 v0.4.0**（MIT License，Copyright (c) 2026 Tomi P. Hakala）：由 MyGo 的 `audio/mp3` 引入，用于常规 MP3 解码。
+- **github.com/hajimehoshi/go-mp3 v0.3.4**（Apache License 2.0）：供 `internal/player/mp3_stream.go` 直接使用，支持在线 MP3 的 Range 流式播放和跳转。
+- 两者均为纯 Go 实现，无需 CGO。

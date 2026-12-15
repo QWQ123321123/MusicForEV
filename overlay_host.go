@@ -13,7 +13,7 @@ import (
 // overlayHost manages the independent frameless transparent always-on-top desktop lyrics window.
 // All methods are called on the UI main thread.
 type overlayHost struct {
-	mainWin  *mygo.Window
+	mainWin  *mainWindow
 	ctrl     *app.Controller
 	resolver ui.ThemeResolver
 	quitting *atomic.Bool
@@ -25,7 +25,7 @@ type overlayHost struct {
 	closed bool
 }
 
-func newOverlayHost(mainWin *mygo.Window, ctrl *app.Controller, resolver ui.ThemeResolver, quitting *atomic.Bool) *overlayHost {
+func newOverlayHost(mainWin *mainWindow, ctrl *app.Controller, resolver ui.ThemeResolver, quitting *atomic.Bool) *overlayHost {
 	return &overlayHost{
 		mainWin:  mainWin,
 		ctrl:     ctrl,
@@ -104,7 +104,16 @@ func (h *overlayHost) Sync() {
 		h.win.Show()
 		h.shown = true
 	}
-	h.win.Invalidate()
+	h.win.Update(h.view.Refresh)
+}
+
+// Playback uses the same lightweight projection as Controller.OverlaySnapshot.
+func (h *overlayHost) Playback(pb domain.PlaybackSnapshot) {
+	if h == nil || h.closed || h.win == nil || !h.shown {
+		return
+	}
+	pb.Queue, pb.NextTrack = nil, nil
+	h.win.Update(func() { h.view.PlaybackChanged(pb) })
 }
 
 // Invalidate schedules a redraw of the floating lyrics window if it is currently visible.
@@ -112,7 +121,7 @@ func (h *overlayHost) Invalidate() {
 	if h == nil || h.closed || h.win == nil || !h.shown {
 		return
 	}
-	h.win.Invalidate()
+	h.win.Update(h.view.Refresh)
 }
 
 // Close destroys the secondary overlay window during app shutdown.

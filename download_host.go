@@ -20,7 +20,7 @@ import (
 // marshalled back to the window's UI thread; no disk or network work happens
 // inside a view build.
 type downloadHost struct {
-	win  *mygo.Window
+	win  *mainWindow
 	ctrl *app.Controller
 	mgr  *download.Manager
 
@@ -30,7 +30,7 @@ type downloadHost struct {
 	closed atomic.Bool
 }
 
-func newDownloadHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, opener download.StreamOpener, paths store.Paths) *downloadHost {
+func newDownloadHost(win *mainWindow, st *store.Store, ctrl *app.Controller, opener download.StreamOpener, paths store.Paths) *downloadHost {
 	h := &downloadHost{
 		win:   win,
 		ctrl:  ctrl,
@@ -151,7 +151,7 @@ func (h *downloadHost) openDir() {
 func (h *downloadHost) pickDir() {
 	go func() {
 		selected, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent:    h.win,
+			Parent:    h.win.Window,
 			Title:     "选择下载目录",
 			Directory: true,
 		})

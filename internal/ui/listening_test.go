@@ -8,7 +8,7 @@ import (
 	"musicforev/internal/domain"
 )
 
-func listeningShell(t *testing.T) (*domain.Snapshot, *Shell, *mygoui.Tester, *domain.Action) {
+func listeningShell(t *testing.T) (*domain.Snapshot, *Shell, *snapshotTester, *domain.Action) {
 	t.Helper()
 	a := domain.Track{Key: "plug:1", Title: "测试曲一", Artist: "示例乐队", Available: true, DurationMS: 120000}
 	b := a
@@ -20,7 +20,7 @@ func listeningShell(t *testing.T) (*domain.Snapshot, *Shell, *mygoui.Tester, *do
 			last = a
 		}
 	})
-	tt.SetSize(860, 560)
+	tt.Resize(860, 560)
 	tt.Frame()
 	settleTransitions(tt)
 	return state, s, tt, &last
@@ -48,7 +48,7 @@ func TestListeningHomeAndSeekPreview(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	x, y := r.X+r.W/2, r.Y+r.H/2
-	tt.Move(x, y)
+	tt.MoveTo(mygoui.Point{X: x, Y: y})
 	tt.Frame()
 	if !tt.HasText("01:00  ·  缓存 75%") {
 		t.Fatal("preview missing", tt.Texts())
@@ -58,17 +58,17 @@ func TestListeningHomeAndSeekPreview(t *testing.T) {
 	if !ok || !found || preview.Y+preview.H > play.Y {
 		t.Fatalf("preview %+v overlaps playback controls %+v", preview, play)
 	}
-	tt.Press(x, y)
-	tt.Move(x+r.W/4, y)
+	tt.Press(mygoui.Point{X: x, Y: y}, 0)
+	tt.MoveTo(mygoui.Point{X: x + r.W/4, Y: y})
 	tt.Frame()
 	if !tt.HasText("01:30  ·  缓存 75%") {
 		t.Fatal(tt.Texts())
 	}
-	tt.Release(x+r.W/4, y)
+	tt.Release(mygoui.Point{X: x + r.W/4, Y: y})
 	if last.Kind != domain.ActionSeekMS || last.Int64Value != 90000 {
 		t.Fatal(last)
 	}
-	tt.Move(1, 1)
+	tt.MoveTo(mygoui.Point{X: 1, Y: 1})
 	tt.Frame()
 	if tt.HasText("01:30  ·  缓存 75%") {
 		t.Fatal("preview stuck")

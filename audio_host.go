@@ -101,7 +101,7 @@ type hoverPrepareTask struct {
 // audioHost owns the audio engine, Range cache manager, local scanner lifecycle,
 // OS media session sync (mygo.NowPlaying), and bounded off-thread decoded track covers.
 type audioHost struct {
-	win      *mygo.Window
+	win      *mainWindow
 	st       *store.Store
 	ctrl     *app.Controller
 	cacheMgr *cache.Manager
@@ -176,7 +176,7 @@ type audioHost struct {
 	closed               bool
 }
 
-func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths store.Paths, settings domain.AppSettings, cacheMgr *cache.Manager) *audioHost {
+func newAudioHost(win *mainWindow, st *store.Store, ctrl *app.Controller, paths store.Paths, settings domain.AppSettings, cacheMgr *cache.Manager) *audioHost {
 	local := source.NewLocalProvider(player.AACSupported())
 	reg := source.NewRegistry()
 	reg.Register(local)
@@ -213,11 +213,12 @@ func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths
 			if h.onPlaybackSnapshot != nil {
 				h.onPlaybackSnapshot(pb)
 			}
-			h.win.Update(func() {
+			h.win.Window.Update(func() {
 				if h.closed {
 					return
 				}
 				h.ctrl.SetPlaybackView(pb)
+				h.win.shell.PlaybackChanged(pb)
 				if pb.Current != nil {
 					if pb.Current.CoverRef != "" {
 						h.prefetchTrackCoverRef(pb.Current.SourceID, pb.Current.CoverRef)
@@ -714,7 +715,7 @@ func (h *audioHost) StartDeviceWatch() {
 func (h *audioHost) PickLocalFolder() {
 	go func() {
 		selected, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent:    h.win,
+			Parent:    h.win.Window,
 			Title:     "选择本地音乐文件夹",
 			Directory: true,
 		})
@@ -825,7 +826,7 @@ func (h *audioHost) RescanLocal() {
 func (h *audioHost) PickCacheDir() {
 	go func() {
 		selected, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent:    h.win,
+			Parent:    h.win.Window,
 			Title:     "选择音频缓存目录",
 			Directory: true,
 		})

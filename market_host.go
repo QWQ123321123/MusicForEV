@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
 	"musicforev/internal/app"
 	"musicforev/internal/domain"
 	"musicforev/internal/market"
@@ -18,7 +17,7 @@ import (
 // marketHost orchestrates manual marketplace index syncing, offline snapshot loading,
 // subscription CRUD, and verified temporary ZIP staging off the UI main thread.
 type marketHost struct {
-	win     *mygo.Window
+	win     *mainWindow
 	st      *store.Store
 	ctrl    *app.Controller
 	plgHost *pluginHost
@@ -30,7 +29,7 @@ type marketHost struct {
 	closed        bool
 }
 
-func newMarketHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, plgHost *pluginHost, paths store.Paths, demoFS fs.FS) *marketHost {
+func newMarketHost(win *mainWindow, st *store.Store, ctrl *app.Controller, plgHost *pluginHost, paths store.Paths, demoFS fs.FS) *marketHost {
 	svc := market.NewService(market.Options{
 		Store:       st,
 		CacheDir:    paths.MarketCacheDir,

@@ -487,7 +487,7 @@ func buildTonearmImage(w, h int, dark bool) *image.NRGBA {
 				if d >= rad+1.2 {
 					continue
 				}
-				aa := clamp01((rad + 0.8 - d) / 1.6) * alpha
+				aa := clamp01((rad+0.8-d)/1.6) * alpha
 				blendPixel(img, x, y, r, g, b, aa)
 			}
 		}

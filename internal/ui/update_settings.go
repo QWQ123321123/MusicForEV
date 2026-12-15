@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 	"musicforev/internal/theme"
@@ -18,7 +19,7 @@ func (s *Shell) OpenUpdateSettings() {
 }
 
 // Dismissal belongs to this window, not the persisted update preference.
-func (s *Shell) renderUpdateReminder(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, inset float32) {
+func (s *Shell) renderUpdateReminder(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, inset float32) {
 	u := snap.Update
 	if snap.Settings.DisableAutoUpdateChecks || u.Available == nil || u.Checking || u.Downloading || u.Installed ||
 		(snap.Section == domain.NavSettings && s.settingsTab == "关于与更新") {
@@ -29,24 +30,17 @@ func (s *Shell) renderUpdateReminder(c *mygoui.Context, tok theme.Tokens, pal ui
 		return
 	}
 	m := tok.Metrics
-	mygoui.Row(c.Key("update-reminder")).
-		Shrink(0).
-		Margin(0, inset, m.SpaceSM, inset).
-		Padding(m.SpaceXS, m.SpaceSM).
-		Gap(m.SpaceSM).
-		AlignItems(mygoui.Center).
-		Background(toColor(tok.Colors.NoticeBg)).
-		Border(1, toColor(tok.Colors.NoticeBorder)).
-		Radius(m.RadiusSM).
-		Transition(mp.notice).
+
+	mygoui.Row().Key("update-reminder").
+		Style(style.NoShrink(true), style.Margin(0, inset, m.SpaceSM, inset), style.Padding(m.SpaceXS, m.SpaceSM), style.Gap(m.SpaceSM), style.Align(style.Center), style.Background(toColor(tok.Colors.NoticeBg)), style.BorderWidth(1), style.BorderColor(toColor(tok.Colors.NoticeBorder)), style.Radius(m.RadiusSM)).
+		Style(mp.notice.attr()).
 		Children(func() {
-			mygoui.Text(c.Key("update-reminder-title"), "发现新版本 "+displayAppVersion(version)).
-				Grow(1).MinWidth(0).FontSize(m.FontSM).FontWeight(600).
-				TextColor(toColor(pal.textPrimary)).NoWrap().Ellipsis("…")
-			s.renderGhostButton(c, tok, pal, mp, "update-later", "稍后再说", "稍后再说", func() {
+			mygoui.Text("发现新版本 "+displayAppVersion(version)).Key("update-reminder-title").
+				Style(style.Grow(1), style.MinWidth(0), style.FontSize(m.FontSM), style.FontWeight(600), style.TextColor(toColor(pal.textPrimary)), style.NoWrap(true), style.Ellipsis("…"))
+			s.renderGhostButton(tok, pal, mp, "update-later", "稍后再说", "稍后再说", func() {
 				s.dismissedUpdateVersion = version
 			})
-			s.renderChoiceChip(c, tok, pal, mp, "", "update-details", "查看更新", true, func() {
+			s.renderChoiceChip(tok, pal, mp, "", "update-details", "查看更新", true, func() {
 				s.dismissedUpdateVersion = version
 				s.OpenUpdateSettings()
 			})
@@ -56,7 +50,7 @@ func (s *Shell) renderUpdateReminder(c *mygoui.Context, tok theme.Tokens, pal ui
 // renderUpdateSettingsCard draws the signed update flow: check, download and
 // relaunch. Network work lives in the host; this card only reads the immutable
 // snapshot and dispatches user intent.
-func (s *Shell) renderUpdateSettingsCard(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+func (s *Shell) renderUpdateSettingsCard(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	u := snap.Update
 	version := displayAppVersion(u.CurrentVersion)
 	status := "尚未检查更新。"
@@ -75,85 +69,74 @@ func (s *Shell) renderUpdateSettingsCard(c *mygoui.Context, tok theme.Tokens, pa
 		status = "当前已是最新版本。"
 	}
 
-	s.renderSettingsCard(c, tok, pal, mp, "settings-update", "软件更新", func() {
-		s.renderSettingRow(c, tok, pal, "row-update-version", "当前版本", status, func() {
-			mygoui.Text(c.Key("update-current-version"), version).
-				FontSize(tok.Metrics.FontSM).
-				FontWeight(600).
-				TextColor(toColor(pal.textSecondary)).
-				NoWrap()
+	s.renderSettingsCard(tok, pal, mp, "settings-update", "软件更新", func() {
+		s.renderSettingRow(tok, pal, "row-update-version", "当前版本", status, func() {
+			mygoui.Text(version).Key("update-current-version").
+				Style(style.FontSize(tok.Metrics.FontSM), style.FontWeight(600), style.TextColor(toColor(pal.textSecondary)), style.NoWrap(true))
 		})
 
 		if u.Available != nil {
-			mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
+			mygoui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(toColor(pal.divider))).Style(mp.surfaceColors.attr())
 			title := "发现新版本 " + displayAppVersion(u.Available.Version)
 			if u.Available.Date != "" {
 				title += " · " + u.Available.Date
 			}
-			mygoui.Text(c.Key("update-available-title"), title).
-				FontSize(tok.Metrics.FontSM).
-				FontWeight(600).
-				TextColor(toColor(pal.textPrimary)).
-				LineHeight(1.4)
+
+			mygoui.Text(title).Key("update-available-title").
+				Style(style.FontSize(tok.Metrics.FontSM), style.FontWeight(600), style.TextColor(toColor(pal.textPrimary)), style.LineHeight(1.4))
+
 			if notes := trimUpdateNotes(u.Available.Notes); notes != "" {
-				mygoui.Text(c.Key("update-release-notes"), notes).
-					FontSize(tok.Metrics.FontXS).
-					TextColor(toColor(pal.textMuted)).
-					LineHeight(1.55)
+				mygoui.Text(notes).Key("update-release-notes").
+					Style(style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textMuted)), style.LineHeight(1.55))
 			}
 		}
 
 		if u.Downloading {
-			mygoui.Progress(c.Key("update-progress"), u.Progress()).FillWidth()
-			mygoui.Text(c.Key("update-progress-caption"), updateDownloadCaption(u)).
-				FontSize(tok.Metrics.FontXS).
-				TextColor(toColor(pal.textSecondary)).
-				LineHeight(1.5)
+			mygoui.ProgressBar(u.Progress()).Key("update-progress").Style(style.Width(style.Fill))
+
+			mygoui.Text(updateDownloadCaption(u)).Key("update-progress-caption").
+				Style(style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textSecondary)), style.LineHeight(1.5))
 		}
 
 		if u.Installed {
-			mygoui.Text(c.Key("update-installed"), "新版本已下载完成，重新启动后生效。").
-				FontSize(tok.Metrics.FontXS).
-				TextColor(toColor(pal.accent)).
-				LineHeight(1.5)
+			mygoui.Text("新版本已下载完成，重新启动后生效。").Key("update-installed").
+				Style(style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.accent)), style.LineHeight(1.5))
 		}
 
 		if u.Error != "" && !u.Downloading {
-			mygoui.Text(c.Key("update-error"), u.Error).
-				FontSize(tok.Metrics.FontXS).
-				TextColor(toColor(pal.textMuted)).
-				LineHeight(1.55)
+			mygoui.Text(u.Error).Key("update-error").
+				Style(style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textMuted)), style.LineHeight(1.55))
 		}
 
-		mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
-		s.renderSettingRow(c, tok, pal, "row-update-action", updateActionTitle(u), updateActionDescription(u), func() {
+		mygoui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(toColor(pal.divider))).Style(mp.surfaceColors.attr())
+		s.renderSettingRow(tok, pal, "row-update-action", updateActionTitle(u), updateActionDescription(u), func() {
 			switch {
 			case u.Installed:
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-relaunch-update", "重新启动以完成更新", true, func() {
+				s.renderChoiceChip(tok, pal, mp, "", "btn-relaunch-update", "重新启动以完成更新", true, func() {
 					s.dispatch(domain.Action{Kind: domain.ActionRelaunchUpdate})
 				})
 			case u.Downloading:
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-update-downloading", "正在下载…", false, nil)
+				s.renderChoiceChip(tok, pal, mp, "", "btn-update-downloading", "正在下载…", false, nil)
 			case u.Checking:
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-update-checking", "正在检查…", false, nil)
+				s.renderChoiceChip(tok, pal, mp, "", "btn-update-checking", "正在检查…", false, nil)
 			case u.Available != nil:
 				label := "下载并安装 " + displayAppVersion(u.Available.Version)
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-install-update", label, true, func() {
+				s.renderChoiceChip(tok, pal, mp, "", "btn-install-update", label, true, func() {
 					s.dispatch(domain.Action{Kind: domain.ActionInstallUpdate})
 				})
 			default:
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-check-update", "检查更新", false, func() {
+				s.renderChoiceChip(tok, pal, mp, "", "btn-check-update", "检查更新", false, func() {
 					s.dispatch(domain.Action{Kind: domain.ActionCheckUpdate})
 				})
 			}
 		})
 		enabled := !snap.Settings.DisableAutoUpdateChecks
-		s.renderSettingRow(c, tok, pal, "row-auto-updates", "自动检查更新", "启动后检查一次，之后每 6 小时检查一次。仅提醒，不自动下载。", func() {
+		s.renderSettingRow(tok, pal, "row-auto-updates", "自动检查更新", "启动后检查一次，之后每 6 小时检查一次。仅提醒，不自动下载。", func() {
 			label := "已关闭"
 			if enabled {
 				label = "已开启"
 			}
-			s.renderChoiceChip(c, tok, pal, mp, "", "btn-auto-updates", label, enabled, func() {
+			s.renderChoiceChip(tok, pal, mp, "", "btn-auto-updates", label, enabled, func() {
 				s.dispatch(domain.Action{Kind: domain.ActionSetAutoUpdateChecks, BoolValue: !enabled})
 			})
 		})

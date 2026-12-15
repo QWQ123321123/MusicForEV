@@ -52,7 +52,7 @@ MusicForEV is a native Windows music player built with Go and MyGo. It supports 
 
 本文对应 [0.3.4](mygo.json)，主要发布平台为 **Windows x64**。其他平台的交叉编译结果不代表已完成实机验证，详见[验收报告](docs/ACCEPTANCE.md)。
 
-使用 Go 1.27.3 或更高版本，框架固定为 `github.com/egoist/mygo v0.11.1`。界面使用 MyGo 原生 UI，不依赖 WebView、Electron 或 Node.js，桌面版可关闭 CGO 构建。首次构建需要下载 `go.mod` 中的模块。在仓库根目录打开 PowerShell：
+使用 Go 1.27.3 或更高版本，框架固定为 `github.com/egoist/mygo v1.0.0-beta.13`（预发布版）。界面使用 MyGo 原生 UI 和 Signal 响应式绑定，不依赖 WebView、Electron 或 Node.js，桌面版可关闭 CGO 构建。首次构建需要下载 `go.mod` 中的模块。在仓库根目录打开 PowerShell：
 
 ```powershell
 $env:CGO_ENABLED = '0'

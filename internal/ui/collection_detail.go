@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 	"musicforev/internal/theme"
@@ -23,7 +25,7 @@ const (
 )
 
 type collectionView struct {
-	scroll                        mygoui.ScrollState
+	scroll                        *mygoui.ScrollState
 	page                          *domain.CollectionPage
 	query, order, tab             string
 	lastQuery, lastOrder, lastTab string
@@ -39,7 +41,7 @@ func (s *Shell) openCollection(col domain.CatalogCollection) {
 	v := &s.collection
 	a := domain.Action{Kind: domain.ActionOpenCollection, Collection: &col}
 	if v.page != nil {
-		a.ReturnTo = domain.CollectionPosition{Tab: v.tab, Query: v.query, Order: v.order, OffsetY: v.scroll.Y}
+		a.ReturnTo = domain.CollectionPosition{Tab: v.tab, Query: v.query, Order: v.order, OffsetY: v.scroll.Y()}
 	}
 	s.dispatch(a)
 }
@@ -54,11 +56,11 @@ func (v *collectionView) begin(d domain.DiscoverState) {
 		return
 	}
 	if v.page == nil || v.page.Collection.SourceID != p.Collection.SourceID || v.page.Collection.ID != p.Collection.ID || v.page.Collection.Kind != p.Collection.Kind || p.Page < v.page.Page {
-		*v = collectionView{tab: collectionAll, order: sortOriginal}
+		*v = collectionView{scroll: mygoui.NewScrollState(), tab: collectionAll, order: sortOriginal}
 		// Apply only when entering this visit, never on later append/error frames.
 		if pos := d.CollectionResume; pos.Tab != "" {
 			v.tab, v.query, v.order = pos.Tab, pos.Query, pos.Order
-			v.scroll.Y = pos.OffsetY
+			v.scroll.ScrollTo(0, pos.OffsetY)
 			v.resumePending = pos.OffsetY > 0
 		}
 	}
@@ -113,7 +115,7 @@ func (v *collectionView) tracks() []domain.Track {
 		return v.visible
 	}
 	if v.lastTab != "" {
-		v.scroll.Y = 0
+		v.scroll.ScrollTo(0, 0)
 	}
 	v.lastQuery, v.lastOrder, v.lastTab = q, v.order, v.tab
 	items := v.page.Tracks
@@ -155,18 +157,19 @@ func collectionProgress(p *domain.CollectionPage) string {
 	return fmt.Sprintf("已加载 %d 首", len(p.Tracks))
 }
 
-func (s *Shell) renderCollectionControls(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile) {
+func (s *Shell) renderCollectionControls(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	v := &s.collection
+
 	if v.page.Collection.Kind == domain.CatalogArtist && (len(v.hot) > 0 || len(v.albums) > 0) {
-		mygoui.Row(c.Key("collection-tabs")).FillWidth().Wrap().Gap(tok.Metrics.SpaceSM).Children(func() {
+		mygoui.Row().Key("collection-tabs").Style(style.Width(style.Fill), style.Wrap(true), style.Gap(tok.Metrics.SpaceSM)).Children(func() {
 			for _, tab := range []string{collectionAll, collectionHot, collectionAlbums} {
 				if tab == collectionHot && len(v.hot) == 0 || tab == collectionAlbums && len(v.albums) == 0 {
 					continue
 				}
-				s.renderChoiceChip(c, tok, pal, mp, "", "collection-tab-"+tab, tab, v.tab == tab, func() {
+				s.renderChoiceChip(tok, pal, mp, "", "collection-tab-"+tab, tab, v.tab == tab, func() {
 					if v.tab != tab {
 						v.tab, v.query, v.order = tab, "", sortOriginal
-						v.scroll.Y = 0
+						v.scroll.ScrollTo(0, 0)
 					}
 				})
 			}
@@ -175,13 +178,23 @@ func (s *Shell) renderCollectionControls(c *mygoui.Context, tok theme.Tokens, pa
 	if v.tab == collectionAlbums {
 		return
 	}
-	mygoui.Row(c.Key("collection-filter")).FillWidth().AlignItems(mygoui.Center).Gap(tok.Metrics.SpaceSM).Children(func() {
-		mygoui.SearchField(c.Key("collection-query"), &v.query).Bind(&s.collectionSearch).Grow(1).MinWidth(0).Label("搜索已加载歌曲").Placeholder("搜索已加载的歌名、艺人或专辑 (Ctrl+F)")
-		mygoui.Select(c.Key("collection-sort"), &v.order, v.choices).Label("歌曲排序").Shrink(0)
+
+	mygoui.Row().Key("collection-filter").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(tok.Metrics.SpaceSM)).Children(func() {
+		field := s.draftInput(&v.query, mygoui.SearchField)
+		field.Placeholder("搜索已加载的歌名、艺人或专辑 (Ctrl+F)").Key("collection-query").Style(style.Grow(1), style.MinWidth(0)).Label("搜索已加载歌曲")
+		if !snap.CommandPaletteOpen && !snap.QueueOpen && snap.Relink == nil {
+			mygoui.Shortcut(mygoui.Ctrl, mygoui.KeyF, func() {
+				v.scroll.ScrollTo(0, 0)
+				field.Focus()
+				field.SetTextSelection(0, utf8.RuneCountInString(v.query))
+			})
+		}
+
+		s.draftSelect(&v.order, v.choices).Key("collection-sort").Label("歌曲排序").Style(style.NoShrink(true))
 	})
 }
 
-func (s *Shell) renderCollectionFooter(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+func (s *Shell) renderCollectionFooter(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	v := &s.collection
 	p := v.page
 	if !p.HasMore || v.tab != collectionAll {
@@ -193,29 +206,32 @@ func (s *Shell) renderCollectionFooter(c *mygoui.Context, tok theme.Tokens, pal 
 		v.autoPage = number
 		s.dispatch(domain.Action{Kind: domain.ActionLoadMoreCollection, Collection: &col, PageNumber: number})
 	}
-	footer := mygoui.Row(c.Key(fmt.Sprintf("collection-more-%d", number))).FillWidth().Wrap().AlignItems(mygoui.Center).Gap(tok.Metrics.SpaceSM)
+
+	footer := mygoui.Row().Key(fmt.Sprintf("collection-more-%d", number)).Style(style.Width(style.Fill), style.Wrap(true), style.Align(style.Center), style.Gap(tok.Metrics.SpaceSM))
 	footer.Children(func() {
-		mygoui.Text(c, collectionProgress(p)).FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
+		mygoui.Text(collectionProgress(p)).Style(style.FontSize(tok.Metrics.FontSM), style.TextColor(toColor(pal.textSecondary)))
 		switch {
 		case snap.Discover.CollectionBusy:
-			mygoui.Text(c, "正在加载更多歌曲…").FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textMuted))
+
+			mygoui.Text("正在加载更多歌曲…").Style(style.FontSize(tok.Metrics.FontSM), style.TextColor(toColor(pal.textMuted)))
 		case snap.Discover.CollectionError != "":
-			s.renderGhostButton(c, tok, pal, mp, "retry-collection", "重试", "重试加载下一页", load)
-			mygoui.Text(c, "加载失败："+snap.Discover.CollectionError).FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textMuted))
+			s.renderGhostButton(tok, pal, mp, "retry-collection", "重试", "重试加载下一页", load)
+
+			mygoui.Text("加载失败："+snap.Discover.CollectionError).Style(style.FontSize(tok.Metrics.FontSM), style.TextColor(toColor(pal.textMuted)))
 		default:
-			s.renderGhostButton(c, tok, pal, mp, "more-collection", "加载更多", "加载更多歌曲", load)
+			s.renderGhostButton(tok, pal, mp, "more-collection", "加载更多", "加载更多歌曲", load)
 		}
 	})
 	// The marker has a separate identity for each page. Only a committed near-end
 	// viewport may start one guarded request. A filter never drains the catalog.
 	// The outer stage clips InViewMargin outside the visible scroll box.
 	// Check remaining scroll distance, but not until this page has laid out.
-	if footer.Bounds().H <= 0 {
+	if v.scroll.MaxY() <= 0 {
 		return
 	}
 	// Restoring the end of a long list is not a request to restart canceled I/O.
 	// Manual loading is always available; scrolling away re-arms prefetch.
-	if v.scroll.MaxY-v.scroll.Y > 5*catalogRowHeight || v.scroll.Y <= 0 {
+	if v.scroll.MaxY()-v.scroll.Y() > 5*catalogRowHeight || v.scroll.Y() <= 0 {
 		v.resumePending = false
 		return
 	}
@@ -227,8 +243,8 @@ func (s *Shell) renderCollectionFooter(c *mygoui.Context, tok theme.Tokens, pal 
 
 // Reserve the full extent in a single scroll container. Include the bounded
 // detail header and several extra rows so even a scrollbar jump is covered.
-func (v *collectionView) window(c *mygoui.Context, n int) (int, int) {
-	_, h := c.Size()
-	first := int(v.scroll.Y / catalogRowHeight)
+func (v *collectionView) window(n int) (int, int) {
+	_, h := windowSize()
+	first := int(v.scroll.Y() / catalogRowHeight)
 	return min(n, max(0, first-16)), min(n, first+int(h/catalogRowHeight)+7)
 }

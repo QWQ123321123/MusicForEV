@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 
+	"github.com/egoist/mygo/style"
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 	"musicforev/internal/theme"
@@ -22,7 +23,7 @@ func statsWindowDigestLabel(w domain.StatsWindow) string {
 	}
 }
 
-func (s *Shell) renderStatsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+func (s *Shell) renderStatsPage(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	rep := snap.Stats
 	win := rep.Window
 	if !win.Valid() {
@@ -39,27 +40,28 @@ func (s *Shell) renderStatsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 		{domain.StatsWindowAll, "全部"},
 	}
 
-	mygoui.Column(c.Key("stats-root")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
-		mygoui.Row(c.Key("stats-toolbar")).FillWidth().Gap(6).AlignItems(mygoui.Center).Wrap().Children(func() {
+	mygoui.Column().Key("stats-root").Style(style.Width(style.Fill), style.Gap(tok.Metrics.SpaceMD)).Children(func() {
+		mygoui.Row().Key("stats-toolbar").Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 			for _, w := range windows {
 				item := w
-				s.renderChoiceChip(c, tok, pal, mp, "stats-win", "stats-win-"+string(item.id), item.label, win == item.id, func() {
+				s.renderChoiceChip(tok, pal, mp, "stats-win", "stats-win-"+string(item.id), item.label, win == item.id, func() {
 					s.dispatch(domain.Action{Kind: domain.ActionSetStatsWindow, StatsWindow: item.id})
 				})
 			}
-			s.renderGhostButton(c, tok, pal, mp, "btn-stats-refresh", "刷新", "刷新听歌统计", func() {
+			s.renderGhostButton(tok, pal, mp, "btn-stats-refresh", "刷新", "刷新听歌统计", func() {
 				s.dispatch(domain.Action{Kind: domain.ActionRefreshStats})
 			})
-			mygoui.Spacer(c)
-			mygoui.Text(c, "统计包含未入库的在线试听记录").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+			mygoui.Spacer()
+
+			mygoui.Text("统计包含未入库的在线试听记录").Style(style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textMuted)))
 		})
 
 		// KPI overview cards.
-		mygoui.Row(c.Key("stats-kpi-row")).FillWidth().Gap(12).Children(func() {
-			s.renderStatsKPICard(c, tok, pal, mp, "kpi-duration", "累计时长", formatStatsDuration(rep.TotalListenMS))
-			s.renderStatsKPICard(c, tok, pal, mp, "kpi-completed", "完播次数", fmt.Sprintf("%d", rep.CompletedCount))
-			s.renderStatsKPICard(c, tok, pal, mp, "kpi-unique", "听过曲目", fmt.Sprintf("%d", rep.UniqueTracks))
-			s.renderStatsKPICard(c, tok, pal, mp, "kpi-skipped", "跳过次数", fmt.Sprintf("%d", rep.SkippedCount))
+		mygoui.Row().Key("stats-kpi-row").Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+			s.renderStatsKPICard(tok, pal, mp, "kpi-duration", "累计时长", formatStatsDuration(rep.TotalListenMS))
+			s.renderStatsKPICard(tok, pal, mp, "kpi-completed", "完播次数", fmt.Sprintf("%d", rep.CompletedCount))
+			s.renderStatsKPICard(tok, pal, mp, "kpi-unique", "听过曲目", fmt.Sprintf("%d", rep.UniqueTracks))
+			s.renderStatsKPICard(tok, pal, mp, "kpi-skipped", "跳过次数", fmt.Sprintf("%d", rep.SkippedCount))
 		})
 
 		// 24-hour local-time histogram rendered directly with ui.Painter (zero per-frame heap allocations).
@@ -74,18 +76,17 @@ func (s *Shell) renderStatsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 		emptyBarColor := toColor(pal.trackRail)
 		gridColor := toColor(pal.divider.WithAlpha(0.55))
 
-		chartCard := s.newSurfaceCard(c.Key("stats-hourly-card"), tok, pal, mp)
+		chartCard := s.newSurfaceCard(tok, pal, mp)
 		chartCard.Children(func() {
-			mygoui.Row(c.Key("stats-hourly-head")).FillWidth().AlignItems(mygoui.Center).Children(func() {
-				mygoui.Text(c, "24 小时时段分布").FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
-				mygoui.Spacer(c)
+			mygoui.Row().Key("stats-hourly-head").Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+				mygoui.Text("24 小时时段分布").Style(style.FontSize(tok.Metrics.FontSM), style.FontWeight(600), style.TextColor(toColor(pal.textPrimary)))
+				mygoui.Spacer()
 				if maxHour > 0 {
-					mygoui.Textf(c, "峰值时段 %s", formatStatsDuration(maxHour)).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+					mygoui.Textf("峰值时段 %s", formatStatsDuration(maxHour)).Style(style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textMuted)))
 				}
 			})
-			mygoui.Box(c.Key("stats-hourly-canvas")).
-				FillWidth().
-				Height(132).
+			mygoui.Box().Key("stats-hourly-canvas").
+				Style(style.Width(style.Fill), style.Height(132)).
 				Draw(func(p *mygoui.Painter, r mygoui.Rect) {
 					if r.W <= 24 || r.H <= 16 {
 						return
@@ -121,29 +122,29 @@ func (s *Shell) renderStatsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 						p.FillRadii(mygoui.Rect{X: x, Y: baseY - bh, W: barW, H: bh}, radii, barColor)
 					}
 				})
-			mygoui.Row(c.Key("stats-hourly-axis")).FillWidth().Justify(mygoui.SpaceBetween).Children(func() {
+			mygoui.Row().Key("stats-hourly-axis").Style(style.Width(style.Fill), style.Justify(style.SpaceBetween)).Children(func() {
 				for _, tick := range []string{"00:00", "04:00", "08:00", "12:00", "16:00", "20:00", "23:00"} {
-					mygoui.Text(c, tick).FontSize(11).TextColor(toColor(pal.textMuted))
+					mygoui.Text(tick).Style(style.FontSize(11), style.TextColor(toColor(pal.textMuted)))
 				}
 			})
 		})
 
-		s.renderStatsRankCard(c, tok, pal, mp, "stats-top-tracks", "常听曲目 Top 10", rep.TopTracks)
+		s.renderStatsRankCard(tok, pal, mp, "stats-top-tracks", "常听曲目 Top 10", rep.TopTracks)
 
-		mygoui.Row(c.Key("stats-rank-split")).FillWidth().Gap(12).AlignItems(mygoui.Start).Children(func() {
-			mygoui.Box(c.Key("stats-top-artists-wrap")).Grow(1).MinWidth(0).Children(func() {
-				s.renderStatsRankCard(c, tok, pal, mp, "stats-top-artists", "常听艺人 Top 10", rep.TopArtists)
+		mygoui.Row().Key("stats-rank-split").Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Start)).Children(func() {
+			mygoui.Box().Key("stats-top-artists-wrap").Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+				s.renderStatsRankCard(tok, pal, mp, "stats-top-artists", "常听艺人 Top 10", rep.TopArtists)
 			})
-			mygoui.Box(c.Key("stats-top-tags-wrap")).Grow(1).MinWidth(0).Children(func() {
-				s.renderStatsRankCard(c, tok, pal, mp, "stats-top-tags", "常听标签 Top 10", rep.TopTags)
+			mygoui.Box().Key("stats-top-tags-wrap").Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+				s.renderStatsRankCard(tok, pal, mp, "stats-top-tags", "常听标签 Top 10", rep.TopTags)
 			})
 		})
 
-		recentCard := s.newSurfaceCard(c.Key("stats-recent-card"), tok, pal, mp)
+		recentCard := s.newSurfaceCard(tok, pal, mp)
 		recentCard.Children(func() {
-			mygoui.Text(c, "最近播放").FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
+			mygoui.Text("最近播放").Style(style.FontSize(tok.Metrics.FontSM), style.FontWeight(600), style.TextColor(toColor(pal.textPrimary)))
 			if len(rep.Recent) == 0 {
-				mygoui.Text(c, "该时间范围内暂无有效播放记录。").FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textMuted))
+				mygoui.Text("该时间范围内暂无有效播放记录。").Style(style.FontSize(tok.Metrics.FontSM), style.TextColor(toColor(pal.textMuted)))
 				return
 			}
 			for i, ev := range rep.Recent {
@@ -157,54 +158,48 @@ func (s *Shell) renderStatsPage(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 					outcomeLabel = "跳过"
 					outcomeColor = tok.Colors.Danger
 				}
-				mygoui.Row(c.Key(fmt.Sprintf("stats-recent-%d-%d", ev.Event.ID, i))).
-					FillWidth().
-					Padding(5, 0, 5, 0).
-					Gap(10).
-					AlignItems(mygoui.Center).
+				mygoui.Row().Key(fmt.Sprintf("stats-recent-%d-%d", ev.Event.ID, i)).
+					Style(style.Width(style.Fill), style.Padding(5, 0, 5, 0), style.Gap(10), style.Align(style.Center)).
 					Children(func() {
-						mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(1).Children(func() {
-							mygoui.Text(c, fallbackText(ev.Title, string(ev.Event.TrackKey))).
-								FillWidth().SingleLine().
-								FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textPrimary))
-							mygoui.Text(c, fallbackText(ev.Artist, ev.Event.SourceID)).
-								FillWidth().SingleLine().
-								FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+						mygoui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Overflow(style.ClipX), style.Align(style.Stretch), style.Gap(1)).Children(func() {
+							mygoui.Text(fallbackText(ev.Title, string(ev.Event.TrackKey))).
+								Style(style.Width(style.Fill), style.SingleLine(true), style.FontSize(tok.Metrics.FontSM), style.TextColor(toColor(pal.textPrimary)))
+
+							mygoui.Text(fallbackText(ev.Artist, ev.Event.SourceID)).
+								Style(style.Width(style.Fill), style.SingleLine(true), style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textMuted)))
 						})
-						mygoui.Text(c, outcomeLabel).Shrink(0).FontSize(11).FontWeight(500).TextColor(toColor(outcomeColor))
-						mygoui.Text(c, formatStatsDuration(ev.Event.ListenedMS)).Shrink(0).Width(64).TextAlign(mygoui.End).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textSecondary))
-						mygoui.Text(c, ev.Event.StartedAt.Local().Format("01-02 15:04")).Shrink(0).Width(78).TextAlign(mygoui.End).FontSize(11).TextColor(toColor(pal.textMuted))
+
+						mygoui.Text(outcomeLabel).Style(style.NoShrink(true), style.FontSize(11), style.FontWeight(500), style.TextColor(toColor(outcomeColor)))
+
+						mygoui.Text(formatStatsDuration(ev.Event.ListenedMS)).Style(style.NoShrink(true), style.Width(64), style.TextAlign(style.End), style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textSecondary)))
+
+						mygoui.Text(ev.Event.StartedAt.Local().Format("01-02 15:04")).Style(style.NoShrink(true), style.Width(78), style.TextAlign(style.End), style.FontSize(11), style.TextColor(toColor(pal.textMuted)))
 					})
 			}
 		})
 	})
 }
 
-func (s *Shell) renderStatsKPICard(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, key, label, value string) {
-	card := mygoui.Column(c.Key(key)).
-		Grow(1).
-		MinWidth(0).
-		Padding(16, 18, 16, 18).
-		Gap(6).
-		Background(toColor(pal.cardBg)).
-		Border(1, toColor(pal.border)).
-		Radius(tok.Metrics.RadiusLG).
-		Transition(mp.surfaceColors)
+func (s *Shell) renderStatsKPICard(tok theme.Tokens, pal uiPalette, mp motionProfile, key, label, value string) {
+	card := mygoui.Column().Key(key).
+		Style(style.Grow(1), style.MinWidth(0), style.Padding(16, 18, 16, 18), style.Gap(6), style.Background(toColor(pal.cardBg)), style.BorderWidth(1), style.BorderColor(toColor(pal.border)), style.Radius(tok.Metrics.RadiusLG)).
+		Style(mp.surfaceColors.attr())
 	if pal.hasWallpaper {
-		card.Shadow(0, 4, 20, 0, toColor(pal.cardShadow))
+		card.Style(style.Shadow(style.BoxShadow{Y: 4, Blur: 20, Color: toColor(pal.cardShadow)}))
 	}
 	card.Children(func() {
-		mygoui.Text(c, label).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted)).NoWrap()
-		mygoui.Text(c, value).FontSize(22).FontWeight(600).TextColor(toColor(pal.textPrimary)).NoWrap()
+		mygoui.Text(label).Style(style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textMuted)), style.NoWrap(true))
+
+		mygoui.Text(value).Style(style.FontSize(22), style.FontWeight(600), style.TextColor(toColor(pal.textPrimary)), style.NoWrap(true))
 	})
 }
 
-func (s *Shell) renderStatsRankCard(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, key, title string, items []domain.StatsRankItem) {
-	card := s.newSurfaceCard(c.Key(key), tok, pal, mp)
+func (s *Shell) renderStatsRankCard(tok theme.Tokens, pal uiPalette, mp motionProfile, key, title string, items []domain.StatsRankItem) {
+	card := s.newSurfaceCard(tok, pal, mp)
 	card.Children(func() {
-		mygoui.Text(c, title).FontSize(tok.Metrics.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
+		mygoui.Text(title).Style(style.FontSize(tok.Metrics.FontSM), style.FontWeight(600), style.TextColor(toColor(pal.textPrimary)))
 		if len(items) == 0 {
-			mygoui.Text(c, "暂无排行数据。").FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textMuted))
+			mygoui.Text("暂无排行数据。").Style(style.FontSize(tok.Metrics.FontSM), style.TextColor(toColor(pal.textMuted)))
 			return
 		}
 		peak := items[0].ListenMS
@@ -218,21 +213,22 @@ func (s *Shell) renderStatsRankCard(c *mygoui.Context, tok theme.Tokens, pal uiP
 			if ratio < 0.04 && item.ListenMS > 0 {
 				ratio = 0.04
 			}
-			mygoui.Column(c.Key(fmt.Sprintf("%s-item-%d", key, i))).FillWidth().Gap(4).Children(func() {
-				mygoui.Row(c).FillWidth().Gap(8).AlignItems(mygoui.Center).Children(func() {
-					mygoui.Textf(c, "%d", i+1).Shrink(0).Width(18).TextAlign(mygoui.End).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
-					mygoui.Box(c).Grow(1).Shrink(1).MinWidth(0).ClipX().Children(func() {
-						mygoui.Text(c, item.Title).FillWidth().SingleLine().FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textPrimary))
+			mygoui.Column().Key(fmt.Sprintf("%s-item-%d", key, i)).Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+				mygoui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+					mygoui.Textf("%d", i+1).Style(style.NoShrink(true), style.Width(18), style.TextAlign(style.End), style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textMuted)))
+					mygoui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Overflow(style.ClipX)).Children(func() {
+						mygoui.Text(item.Title).Style(style.Width(style.Fill), style.SingleLine(true), style.FontSize(tok.Metrics.FontSM), style.TextColor(toColor(pal.textPrimary)))
 					})
 					if item.Subtitle != "" {
-						mygoui.Box(c).Shrink(1).MinWidth(0).MaxWidth(150).ClipX().Children(func() {
-							mygoui.Text(c, item.Subtitle).FillWidth().SingleLine().FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+						mygoui.Box().Style(style.Shrink(1), style.MinWidth(0), style.MaxWidth(150), style.Overflow(style.ClipX)).Children(func() {
+							mygoui.Text(item.Subtitle).Style(style.Width(style.Fill), style.SingleLine(true), style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textMuted)))
 						})
 					}
-					mygoui.Textf(c, "%d 次 · %s", item.PlayCount, formatStatsDuration(item.ListenMS)).
-						Shrink(0).FontSize(11).TextColor(toColor(pal.textMuted)).NoWrap()
+
+					mygoui.Textf("%d 次 · %s", item.PlayCount, formatStatsDuration(item.ListenMS)).
+						Style(style.NoShrink(true), style.FontSize(11), style.TextColor(toColor(pal.textMuted)), style.NoWrap(true))
 				})
-				mygoui.Box(c).FillWidth().Height(4).Draw(func(p *mygoui.Painter, r mygoui.Rect) {
+				mygoui.Box().Style(style.Width(style.Fill), style.Height(4)).Draw(func(p *mygoui.Painter, r mygoui.Rect) {
 					p.Fill(r, railCol, 2)
 					if ratio > 0 {
 						p.Fill(mygoui.Rect{X: r.X, Y: r.Y, W: r.W * ratio, H: r.H}, fillCol, 2)

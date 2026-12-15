@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 	"musicforev/internal/theme"
@@ -15,18 +16,18 @@ import (
 
 var playbackSpeedPresets = []float64{0.75, 1.0, 1.25, 1.5, 2.0}
 
-func applyButtonPose(el mygoui.Element, mp motionProfile, hovered, pressed bool, hoverPose, pressPose mygoui.Pose) {
+func controlFeedback(pal uiPalette) style.Attr {
+	return style.Of(style.Hover(style.Background(toColor(pal.surfaceHover))), style.Pressed(style.Background(toColor(pal.surfaceActive))))
+}
+func applyButtonPose(el mygoui.Element, mp motionProfile, group bool, hoverPose, pressPose pose) {
 	if mp.reduced {
 		return
 	}
-	switch {
-	case pressed:
-		el.AnimatePose(pressPose, mp.pressPose)
-	case hovered:
-		el.AnimatePose(hoverPose, mp.hoverPose)
-	default:
-		el.AnimatePose(mygoui.Pose{}, mp.pressPose)
+	hover, press := style.Hover, style.Pressed
+	if group {
+		hover, press = style.GroupHover, style.GroupPressed
 	}
+	el.Style(hover(hoverPose.attrs()), press(pressPose.attrs()), mygoui.Animate(&mygoui.Transition{Pose: true, Animation: mp.pressPose}))
 }
 
 func (s *Shell) coverImage(ref string) mygoui.ImageSource {
@@ -38,23 +39,17 @@ func (s *Shell) coverImage(ref string) mygoui.ImageSource {
 
 // renderCoverThumb draws the compact rounded artwork tile used by personal
 // collection rows and playlist cards. The key must be unique among siblings.
-func (s *Shell) renderCoverThumb(c *mygoui.Context, key string, tok theme.Tokens, pal uiPalette, ref string, size float32) {
-	thumb := mygoui.Box(c.Key(key)).
-		Shrink(0).
-		Width(size).
-		Height(size).
-		Radius(6).
-		Clip().
-		Background(toColor(pal.artworkBg)).
-		Border(1, toColor(pal.controlBorder)).
-		Center()
+func (s *Shell) renderCoverThumb(key string, tok theme.Tokens, pal uiPalette, ref string, size float32) {
+	thumb := mygoui.Box().Key(key).
+		Style(style.NoShrink(true), style.Width(size), style.Height(size), style.Radius(6), style.Overflow(style.Clip), style.Background(toColor(pal.artworkBg)), style.BorderWidth(1), style.BorderColor(toColor(pal.controlBorder)), style.Align(style.Center), style.Justify(style.Center))
 	thumb.Children(func() {
 		if img := s.coverImage(ref); img != nil {
-			mygoui.Image(c, img).Fill().Fit(mygoui.Cover)
+			mygoui.Image(func() mygoui.ImageSource { return img }).Fit(mygoui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
 			return
 		}
 		iconSize := size * 0.42
-		mygoui.Icon(c, iconDisc).Width(iconSize).Height(iconSize).TextColor(toColor(pal.textMuted.WithAlpha(0.55)))
+
+		mygoui.Icon(iconDisc).Style(style.Width(iconSize), style.Height(iconSize), style.TextColor(toColor(pal.textMuted.WithAlpha(0.55))))
 	})
 }
 
@@ -92,7 +87,7 @@ func (s *Shell) syncPlaybackSliders(snap domain.Snapshot) {
 	s.playbackSlidersInit = true
 }
 
-func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+func (s *Shell) renderLibraryPage(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	tracks := snap.LibraryTracks
 	folders := snap.Settings.LocalFolders
 	var activeKey domain.TrackKey
@@ -108,7 +103,8 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 		hasPlayable = slices.ContainsFunc(tracks, func(tr domain.Track) bool { return tr.Available })
 	}
 	m := tok.Metrics
-	w, _ := c.Size()
+
+	w, _ := windowSize()
 	inset := m.PageInset(w)
 	layout := m.TrackLayout(s.libraryCompact)
 	titleWidth := snap.Settings.LibraryTitlePercent
@@ -116,59 +112,51 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 		titleWidth = 60
 	}
 	titleGrow, albumGrow := float32(titleWidth)/20, float32(100-titleWidth)/20
-	mygoui.Column(c.Key("library-wrap")).
-		Fill().
-		Padding(m.SpaceSM, inset, m.SpaceMD, inset).
-		AlignItems(mygoui.Stretch).
+
+	mygoui.Column().Key("library-wrap").
+		Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(m.SpaceSM, inset, m.SpaceMD, inset), style.Align(style.Stretch)).
 		Children(func() {
-			mygoui.Column(c.Key("main-content-library")).
-				Fill().
-				MaxWidth(tok.Metrics.ContentMaxWidth).
-				Gap(m.SpaceSM).
-				AlignItems(mygoui.Stretch).
+			mygoui.Column().Key("main-content-library").
+				Style(style.Width(style.Fill), style.Height(style.Fill), style.MaxWidth(tok.Metrics.ContentMaxWidth), style.Gap(m.SpaceSM), style.Align(style.Stretch)).
 				Children(func() {
-					mygoui.Row(c.Key("library-header-box")).Shrink(0).FillWidth().Gap(m.SpaceSM).AlignItems(mygoui.Center).Children(func() {
-						mygoui.Text(c, meta.title).FontSize(m.FontTitle).FontWeight(600).TextColor(toColor(pal.textPrimary))
+					mygoui.Row().Key("library-header-box").Style(style.NoShrink(true), style.Width(style.Fill), style.Gap(m.SpaceSM), style.Align(style.Center)).Children(func() {
+						mygoui.Text(meta.title).Style(style.FontSize(m.FontTitle), style.FontWeight(600), style.TextColor(toColor(pal.textPrimary)))
 						if snap.LibraryBusy {
-							mygoui.Text(c.Key("library-status"), "正在读取标签与封面…").FontSize(m.FontSM).TextColor(toColor(pal.accent))
+							mygoui.Text("正在读取标签与封面…").Key("library-status").Style(style.FontSize(m.FontSM), style.TextColor(toColor(pal.accent)))
 						} else if snap.LibraryFiltering {
-							mygoui.Text(c.Key("library-filtering"), "正在筛选…").FontSize(m.FontSM).TextColor(toColor(pal.accent))
+							mygoui.Text("正在筛选…").Key("library-filtering").Style(style.FontSize(m.FontSM), style.TextColor(toColor(pal.accent)))
 						} else if len(tracks) > 0 {
-							mygoui.Textf(c, "%d 首", len(tracks)).FontSize(m.FontSM).TextColor(toColor(pal.textMuted))
+							mygoui.Textf("%d 首", len(tracks)).Style(style.FontSize(m.FontSM), style.TextColor(toColor(pal.textMuted)))
 						}
-						mygoui.Spacer(c)
+						mygoui.Spacer()
 						if len(tracks) > 0 {
-							s.renderSegment(c, tok, pal, mp, "library-relaxed", "宽松", "宽松列表", !s.libraryCompact, func() { s.libraryCompact = false })
-							s.renderSegment(c, tok, pal, mp, "library-compact", "紧凑", "紧凑列表", s.libraryCompact, func() { s.libraryCompact = true })
+							s.renderSegment(tok, pal, mp, "library-relaxed", "宽松", "宽松列表", !s.libraryCompact, func() { s.libraryCompact = false })
+							s.renderSegment(tok, pal, mp, "library-compact", "紧凑", "紧凑列表", s.libraryCompact, func() { s.libraryCompact = true })
 						}
 					})
 					showMissing := func() {
 						if filter.Issue == domain.IssueMissing {
 							return
 						}
-						s.renderChoiceChip(c, tok, pal, mp, "", "btn-lib-show-missing", "显示缺源", filter.IncludeUnavailable, func() {
+						s.renderChoiceChip(tok, pal, mp, "", "btn-lib-show-missing", "显示缺源", filter.IncludeUnavailable, func() {
 							next := filter.Clone()
 							next.IncludeUnavailable = !next.IncludeUnavailable
 							s.dispatch(domain.Action{Kind: domain.ActionSetLibraryFilter, LibraryFilter: &next})
 						})
 					}
 					if len(tracks) == 0 && !hasFilter && len(folders) == 0 && !snap.LibraryFiltering {
-						s.renderEmptyLibraryHero(c, tok, pal, mp, snap)
-						mygoui.Row(c.Key("library-empty-filters")).FillWidth().Justify(mygoui.Center).Children(showMissing)
+						s.renderEmptyLibraryHero(tok, pal, mp, snap)
+						mygoui.Row().Key("library-empty-filters").Style(style.Width(style.Fill), style.Justify(style.Center)).Children(showMissing)
 						return
 					}
-					mygoui.Row(c.Key("library-toolbar")).
-						Shrink(0).
-						FillWidth().
-						Gap(8).
-						AlignItems(mygoui.Center).
-						Wrap().
+					mygoui.Row().Key("library-toolbar").
+						Style(style.NoShrink(true), style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).
 						Children(func() {
 							var addFolder func()
 							if !snap.LibraryBusy {
 								addFolder = func() { s.dispatch(domain.Action{Kind: domain.ActionAddLocalFolder}) }
 							}
-							s.renderChoiceChip(c, tok, pal, mp, "", "btn-add-folder", "添加本地文件夹", true, addFolder)
+							s.renderChoiceChip(tok, pal, mp, "", "btn-add-folder", "添加本地文件夹", true, addFolder)
 							if len(folders) > 0 {
 								rescanLabel := "重新扫描"
 								var rescan func()
@@ -177,14 +165,14 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 								} else {
 									rescan = func() { s.dispatch(domain.Action{Kind: domain.ActionRescanLocal}) }
 								}
-								s.renderGhostButton(c, tok, pal, mp, "btn-rescan-local", rescanLabel, "重新扫描本地文件夹", rescan)
+								s.renderGhostButton(tok, pal, mp, "btn-rescan-local", rescanLabel, "重新扫描本地文件夹", rescan)
 							}
 							if hasPlayable {
-								s.renderGhostButton(c, tok, pal, mp, "btn-play-all", "全部播放", "播放全部曲库曲目", func() {
+								s.renderGhostButton(tok, pal, mp, "btn-play-all", "全部播放", "播放全部曲库曲目", func() {
 									s.dispatch(domain.Action{Kind: domain.ActionPlayLibraryIndex, Index: 0})
 								})
 							}
-							s.renderChoiceChip(c, tok, pal, mp, "", "btn-lib-liked-only", "只看红心", filter.LikedOnly, func() {
+							s.renderChoiceChip(tok, pal, mp, "", "btn-lib-liked-only", "只看红心", filter.LikedOnly, func() {
 								next := filter.Clone()
 								next.LikedOnly = !next.LikedOnly
 								s.dispatch(domain.Action{Kind: domain.ActionSetLibraryFilter, LibraryFilter: &next})
@@ -194,10 +182,10 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 							if filter.Issue != "" || filter.Sort != "" {
 								label = "整理中"
 							}
-							s.renderChoiceChip(c, tok, pal, mp, "", "library-organize", label, s.libraryOrganize, func() { s.libraryOrganize = !s.libraryOrganize })
+							s.renderChoiceChip(tok, pal, mp, "", "library-organize", label, s.libraryOrganize, func() { s.libraryOrganize = !s.libraryOrganize })
 							if filter.Album != "" {
 								albumName := filter.Album
-								s.renderChoiceChip(c, tok, pal, mp, "", "btn-lib-album-filter", "专辑："+albumName, true, func() {
+								s.renderChoiceChip(tok, pal, mp, "", "btn-lib-album-filter", "专辑："+albumName, true, func() {
 									next := filter.Clone()
 									next.Album = ""
 									s.dispatch(domain.Action{Kind: domain.ActionSetLibraryFilter, LibraryFilter: &next})
@@ -205,40 +193,32 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 							}
 							if filter.Artist != "" {
 								artistName := filter.Artist
-								s.renderChoiceChip(c, tok, pal, mp, "", "btn-lib-artist-filter", "艺人："+artistName, true, func() {
+								s.renderChoiceChip(tok, pal, mp, "", "btn-lib-artist-filter", "艺人："+artistName, true, func() {
 									next := filter.Clone()
 									next.Artist = ""
 									s.dispatch(domain.Action{Kind: domain.ActionSetLibraryFilter, LibraryFilter: &next})
 								})
 							}
 							if len(snap.Tags.All) > 0 && len(tracks) > 0 {
-								s.renderChoiceChip(c, tok, pal, mp, "", "btn-lib-batch-tag", "批量打标", s.libraryBatchOpen, func() {
+								s.renderChoiceChip(tok, pal, mp, "", "btn-lib-batch-tag", "批量打标", s.libraryBatchOpen, func() {
 									s.libraryBatchOpen = !s.libraryBatchOpen
 								})
 							}
 						})
+
 					if len(folders) > 0 && !s.libraryOrganize {
-						mygoui.Row(c.Key("library-folders")).
-							Shrink(0).
-							FillWidth().
-							Wrap().
-							Gap(8).
+						mygoui.Row().Key("library-folders").
+							Style(style.NoShrink(true), style.Width(style.Fill), style.Wrap(true), style.Gap(8)).
 							Children(func() {
 								for i, folder := range folders {
 									target := folder
 									base := folderBaseName(target)
-									mygoui.Row(c.Key(fmt.Sprintf("folder-chip-%d", i))).
-										Padding(4, 8, 4, 10).
-										Gap(6).
-										AlignItems(mygoui.Center).
-										Radius(tok.Metrics.RadiusPill).
-										Background(toColor(pal.controlBg)).
-										Border(1, toColor(pal.controlBorder)).
+
+									mygoui.Row().Key(fmt.Sprintf("folder-chip-%d", i)).
+										Style(style.Padding(4, 8, 4, 10), style.Gap(6), style.Align(style.Center), style.Radius(tok.Metrics.RadiusPill), style.Background(toColor(pal.controlBg)), style.BorderWidth(1), style.BorderColor(toColor(pal.controlBorder))).
 										Children(func() {
-											mygoui.Text(c, base).
-												FontSize(tok.Metrics.FontXS).
-												TextColor(toColor(pal.textSecondary)).
-												NoWrap()
+											mygoui.Text(base).
+												Style(style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textSecondary)), style.NoWrap(true))
 											rmKey := fmt.Sprintf("folder-rm-%d", i)
 											armed := s.confirmActionKey == rmKey && time.Now().Before(s.confirmActionUntil)
 											rmText := "×"
@@ -247,17 +227,18 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 												rmText = "确认?"
 												rmAria = "再次点击确认移除音乐文件夹 " + base
 											}
-											rm := mygoui.Box(c.Key(rmKey)).
-												Padding(1, 5, 1, 5).
-												Radius(tok.Metrics.RadiusPill).
-												Cursor(mygoui.CursorPointer).
+
+											rm := mygoui.Box().Key(rmKey).
+												Style(style.Padding(1, 5, 1, 5), style.Radius(tok.Metrics.RadiusPill), style.Cursor(style.CursorPointer)).
 												Role(mygoui.RoleButton).
 												Label(rmAria).
 												Focusable().
 												Disabled(snap.LibraryBusy)
 											rmColor := pal.textMuted
-											if armed || rm.Hovered() {
-												rm.Background(toColor(pal.controlHoverBg))
+
+											rm.Group().Style(controlFeedback(pal))
+											if armed {
+												rm.Style(style.Background(toColor(pal.controlHoverBg)))
 												rmColor = tok.Colors.Danger
 											}
 											rm.OnClick(func() {
@@ -274,7 +255,7 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 												s.confirmActionUntil = time.Now().Add(confirmActionWindow)
 											})
 											rm.Children(func() {
-												mygoui.Text(c, rmText).FontSize(12).TextColor(toColor(rmColor))
+												mygoui.Text(rmText).Style(style.FontSize(12), style.TextColor(toColor(rmColor)))
 											})
 										})
 								}
@@ -282,16 +263,16 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 					}
 
 					if s.libraryOrganize {
-						s.renderLibraryOrganizer(c, tok, pal, mp, snap, hasPlayable)
+						s.renderLibraryOrganizer(tok, pal, mp, snap, hasPlayable)
 					}
 					if s.libraryBatchOpen && len(snap.Tags.All) > 0 && len(tracks) > 0 {
-						s.renderBatchTagStrip(c, tok, pal, mp, "lib-batch", snap.Tags.All, tracks)
+						s.renderBatchTagStrip(tok, pal, mp, "lib-batch", snap.Tags.All, tracks)
 					}
 
 					if snap.InspectedKey != "" {
 						for _, candidate := range tracks {
 							if candidate.Key == snap.InspectedKey {
-								s.renderTrackInspector(c, tok, pal, mp, snap, candidate)
+								s.renderTrackInspector(tok, pal, mp, snap, candidate)
 								break
 							}
 						}
@@ -303,10 +284,10 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 							message = "没有符合当前筛选条件的歌曲。"
 						}
 						if !snap.LibraryBusy && !snap.LibraryFiltering {
-							mygoui.Column(c.Key("library-empty")).Grow(1).FillWidth().Center().Gap(m.SpaceSM).Children(func() {
-								mygoui.Text(c, message).FontSize(m.FontBody).TextColor(toColor(pal.textSecondary))
+							mygoui.Column().Key("library-empty").Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(m.SpaceSM)).Children(func() {
+								mygoui.Text(message).Style(style.FontSize(m.FontBody), style.TextColor(toColor(pal.textSecondary)))
 								if hasFilter {
-									s.renderChoiceChip(c, tok, pal, mp, "", "library-reset", "清除筛选", true, func() {
+									s.renderChoiceChip(tok, pal, mp, "", "library-reset", "清除筛选", true, func() {
 										s.dispatch(domain.Action{Kind: domain.ActionSetLibraryFilter, LibraryFilter: &domain.LibraryFilter{}})
 									})
 								}
@@ -314,184 +295,139 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 						}
 						return
 					}
-					card := mygoui.Column(c.Key("library-list-card")).
-						Grow(1).
-						MinHeight(0).
-						FillWidth().
-						Background(toColor(pal.cardBg)).
-						Border(1, toColor(pal.border)).
-						Radius(tok.Metrics.RadiusLG).
-						Clip().
-						Transition(mp.surfaceColors)
+
+					card := mygoui.Column().Key("library-list-card").
+						Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(toColor(pal.cardBg)), style.BorderWidth(1), style.BorderColor(toColor(pal.border)), style.Radius(tok.Metrics.RadiusLG), style.Overflow(style.Clip)).
+						Style(mp.surfaceColors.attr())
 					if pal.hasWallpaper {
-						card.Shadow(0, 4, 20, 0, toColor(pal.cardShadow))
+						card.Style(style.Shadow(style.BoxShadow{Y: 4, Blur: 20, Color: toColor(pal.cardShadow)}))
 					}
 					card.Children(func() {
-						mygoui.Row(c.Key("library-table-head")).
-							Shrink(0).
-							FillWidth().
-							Height(34).
-							Padding(0, 26, 0, 16).
-							Gap(12).
-							AlignItems(mygoui.Center).
+						mygoui.Row().Key("library-table-head").
+							Style(style.NoShrink(true), style.Width(style.Fill), style.Height(34), style.Padding(0, 26, 0, 16), style.Gap(12), style.Align(style.Center)).
 							Children(func() {
-								mygoui.Box(c.Key("cover-space")).Width(layout.Cover).Shrink(0)
-								mygoui.Text(c, "标题 / 艺人").Grow(titleGrow).MinWidth(0).FontSize(tok.Metrics.FontXS).FontWeight(600).TextColor(toColor(pal.textMuted))
-								mygoui.Text(c, "专辑").Grow(albumGrow).MinWidth(0).FontSize(tok.Metrics.FontXS).FontWeight(600).TextColor(toColor(pal.textMuted))
-								mygoui.Text(c, "时长").Width(layout.Time).Shrink(0).TextAlign(mygoui.End).FontSize(tok.Metrics.FontXS).FontWeight(600).TextColor(toColor(pal.textMuted))
-								mygoui.Box(c).Width(layout.Actions).Shrink(0)
+								mygoui.Box().Key("cover-space").Style(style.Width(layout.Cover), style.NoShrink(true))
+
+								mygoui.Text("标题 / 艺人").Style(style.Grow(titleGrow), style.MinWidth(0), style.FontSize(tok.Metrics.FontXS), style.FontWeight(600), style.TextColor(toColor(pal.textMuted)))
+
+								mygoui.Text("专辑").Style(style.Grow(albumGrow), style.MinWidth(0), style.FontSize(tok.Metrics.FontXS), style.FontWeight(600), style.TextColor(toColor(pal.textMuted)))
+
+								mygoui.Text("时长").Style(style.Width(layout.Time), style.NoShrink(true), style.TextAlign(style.End), style.FontSize(tok.Metrics.FontXS), style.FontWeight(600), style.TextColor(toColor(pal.textMuted)))
+
+								mygoui.Box().Style(style.Width(layout.Actions), style.NoShrink(true))
 							})
-						mygoui.Box(c).Shrink(0).FillWidth().Height(1).Background(toColor(pal.divider))
 
-						s.syncLibraryWindow(snap)
-						s.libraryList.Selected = &s.librarySelected
-						s.libraryList.SelectionColor = toColor(pal.accentSoft)
-						s.libraryList.SelectionTextColor = toColor(pal.textPrimary)
-						s.libraryList.Label = func(i int) string {
-							if i < 0 || i >= len(tracks) {
-								return ""
-							}
-							return trackDisplayTitle(tracks[i])
+						mygoui.Box().Style(style.NoShrink(true), style.Width(style.Fill), style.Height(1), style.Background(toColor(pal.divider)))
+
+						var selected domain.TrackKey
+						if s.librarySelected >= 0 && s.librarySelected < len(tracks) {
+							selected = tracks[s.librarySelected].Key
 						}
-						mygoui.List(c.Key("library-list"), &s.libraryList, len(tracks)).
-							Grow(1).
-							MinHeight(0).
-							FillWidth().
-							ItemKey(func(i int) any {
-								return tracks[i].Key
-							}).
-							Rows(func(r mygoui.ListRow) {
-								rc := r.Context
-								idx := r.Index
-								tr := tracks[idx]
-								title := trackDisplayTitle(tr)
-								artist := tr.Artist
-								if artist == "" {
-									artist = "未知艺人"
-								}
-								album := tr.Album
-								if album == "" {
-									album = "—"
-								}
-								isCurrent := activeKey != "" && tr.Key == activeKey
-								if r.Hovered() {
-									s.noteTrackHover(tr)
-								}
+						sel := mygoui.NewSignal(selected)
+						mygoui.Watch(sel.Get, func(k, prev domain.TrackKey) {
+							s.librarySelected = slices.IndexFunc(tracks, func(tr domain.Track) bool { return tr.Key == k })
+						})
+						s.libraryList = mygoui.List(tracks, func(t domain.Track) domain.TrackKey { return t.Key }, func(tr domain.Track, r mygoui.ListRow) {
+							idx := r.Index()
+							title := trackDisplayTitle(tr)
+							artist := tr.Artist
+							if artist == "" {
+								artist = "未知艺人"
+							}
+							album := tr.Album
+							if album == "" {
+								album = "—"
+							}
+							isCurrent := activeKey != "" && tr.Key == activeKey
+							rowBg := theme.Color{}
+							if isCurrent {
+								rowBg = pal.accentSoft
+							}
 
-								rowBg := theme.Color{}
-								switch {
-								case r.Pressed():
-									rowBg = pal.surfaceActive
-								case r.Selected():
-									// Outer List row already paints pal.accentSoft via ListState.SelectionColor.
-								case isCurrent:
-									rowBg = pal.accentSoft
-								case r.Hovered():
-									rowBg = pal.surfaceHover
+							menu := s.libraryTrackMenu(snap.DownloadByKey[tr.Key], tr, idx)
+
+							row := mygoui.Row().Key("track").ContextMenu(menu).
+								Style(style.Width(style.Fill), style.Height(layout.Row), style.Padding(0, 26, 0, 16), style.Gap(12), style.Align(style.Center), style.Background(toColor(rowBg)))
+
+							over := s.trackHover(row, tr)
+							row.Style(style.Hover(style.Background(toColor(pal.surfaceHover))), style.Pressed(style.Background(toColor(pal.surfaceActive))))
+							row.Children(func() {
+								if isCurrent {
+									mygoui.Box().Key("lib-active-bar").
+										Style(style.Position(style.Absolute), style.Left(4), style.Top((layout.Row-24)/2), style.Width(2.5), style.Height(24), style.Radius(tok.Metrics.RadiusPill), style.Background(toColor(pal.accent))).IgnoreInput(true)
+
 								}
+								mainArea := mygoui.Row().Key("lib-row-main").
+									Style(style.Grow(5), style.Shrink(1), style.MinWidth(0), style.Height(style.Fill), style.Overflow(style.ClipX), style.Gap(12), style.Align(style.Center), style.Cursor(style.CursorPointer))
 
-								menu := s.libraryTrackMenu(snap.DownloadByKey[tr.Key], tr, idx)
-								row := mygoui.Row(rc.Key("track")).ContextMenu(menu).
-									FillWidth().
-									Height(layout.Row).
-									Padding(0, 26, 0, 16).
-									Gap(12).
-									AlignItems(mygoui.Center).
-									Background(toColor(rowBg))
-
-								reveal := r.Hovered() || (r.Selected() && r.ListFocused()) || row.FocusWithin()
-								row.Children(func() {
-									if isCurrent {
-										mygoui.Box(rc.Key("lib-active-bar")).
-											Absolute().
-											Left(4).
-											Top((layout.Row - 24) / 2).
-											Width(2.5).
-											Height(24).
-											Radius(tok.Metrics.RadiusPill).
-											IgnoreInput(true).
-											Background(toColor(pal.accent))
+								mainArea.OnClick(func() {
+									s.librarySelected = idx
+									sel.Set(tr.Key)
+									s.libraryList.Focus()
+									if tr.Available {
+										s.dispatch(domain.Action{Kind: domain.ActionPlayLibraryIndex, Index: idx})
+									} else {
+										cp := tr
+										s.dispatch(domain.Action{Kind: domain.ActionOpenRelink, Track: &cp})
 									}
-									mainArea := mygoui.Row(rc.Key("lib-row-main")).
-										Grow(5).
-										Shrink(1).
-										MinWidth(0).
-										FillHeight().
-										ClipX().
-										Gap(12).
-										AlignItems(mygoui.Center).
-										Cursor(mygoui.CursorPointer)
-									if mainArea.RowClicked() {
-										if tr.Available {
-											s.dispatch(domain.Action{Kind: domain.ActionPlayLibraryIndex, Index: idx})
-										} else {
-											cp := tr
-											s.dispatch(domain.Action{Kind: domain.ActionOpenRelink, Track: &cp})
-										}
-									}
-									mainArea.Children(func() {
-										coverImg := s.coverImage(tr.CoverRef)
-										mygoui.Box(rc.Key("lib-cover")).
-											Shrink(0).
-											Width(layout.Cover).
-											Height(layout.Cover).
-											Radius(6).
-											Clip().
-											Background(toColor(pal.artworkBg)).
-											Border(1, toColor(pal.controlBorder)).
-											Center().
-											Children(func() {
-												if coverImg != nil {
-													mygoui.Image(rc, coverImg).Fill().Fit(mygoui.Cover)
-												} else {
-													mygoui.Icon(rc.Key("music"), iconMusic).Width(m.FontBody).Height(m.FontBody).TextColor(toColor(pal.textMuted))
-												}
-											})
+								})
+								mainArea.Children(func() {
+									coverImg := s.coverImage(tr.CoverRef)
 
-										mygoui.Column(rc).Grow(titleGrow).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(2).Children(func() {
-											titleColor := pal.textPrimary
-											weight := 450
-											if isCurrent {
-												titleColor = pal.accent
-												if tok.IsDark() && pal.hasWallpaper {
-													titleColor = pal.textPrimary
-												}
-												weight = 600
+									mygoui.Box().Key("lib-cover").
+										Style(style.NoShrink(true), style.Width(layout.Cover), style.Height(layout.Cover), style.Radius(6), style.Overflow(style.Clip), style.Background(toColor(pal.artworkBg)), style.BorderWidth(1), style.BorderColor(toColor(pal.controlBorder)), style.Align(style.Center), style.Justify(style.Center)).
+										Children(func() {
+											if coverImg != nil {
+												mygoui.Image(func() mygoui.ImageSource { return coverImg }).Fit(mygoui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
+											} else {
+												mygoui.Icon(iconMusic).Key("music").Style(style.Width(m.FontBody), style.Height(m.FontBody), style.TextColor(toColor(pal.textMuted)))
 											}
-											titleEl := mygoui.Text(rc, title).
-												FillWidth().
-												SingleLine().
-												FontSize(tok.Metrics.FontBody).
-												FontWeight(weight).
-												TextColor(toColor(titleColor))
-											trackHint(rc, tok, titleEl, title, artist, album)
-											s.renderTrackArtistLine(rc, tok, pal, tr, artist, "lib", idx)
 										})
 
-										if strings.TrimSpace(tr.Album) != "" {
-											s.renderTrackAlbumCell(rc, tok, pal, tr, "lib", idx, albumGrow)
-										} else {
-											mygoui.Box(rc).Grow(albumGrow).Shrink(1).MinWidth(0).ClipX().Children(func() {
-												mygoui.Text(rc, album).
-													FillWidth().
-													SingleLine().
-													FontSize(tok.Metrics.FontSM).
-													TextColor(toColor(pal.textSecondary))
-											})
+									mygoui.Column().Style(style.Grow(titleGrow), style.Shrink(1), style.MinWidth(0), style.Overflow(style.ClipX), style.Align(style.Stretch), style.Gap(2)).Children(func() {
+										titleColor := pal.textPrimary
+										weight := 450
+										if isCurrent {
+											titleColor = pal.accent
+											if tok.IsDark() && pal.hasWallpaper {
+												titleColor = pal.textPrimary
+											}
+											weight = 600
 										}
+
+										titleEl := mygoui.Text(title).
+											Style(style.Width(style.Fill), style.SingleLine(true), style.FontSize(tok.Metrics.FontBody), style.FontWeight(style.Weight(weight)), style.TextColor(toColor(titleColor)))
+
+										trackHint(tok, titleEl, title, artist, album)
+
+										s.renderTrackArtistLine(tok, pal, tr, artist, "lib", idx)
 									})
 
-									mygoui.Text(rc, formatDurationMS(tr.DurationMS)).
-										Shrink(0).
-										Width(layout.Time).
-										TextAlign(mygoui.End).
-										FontSize(tok.Metrics.FontXS).
-										TextColor(toColor(pal.textMuted))
-
-									s.renderLibraryActions(rc, tok, pal, layout, tr, snap.TrackMeta[tr.Key].Liked, reveal, menu)
-									mygoui.Box(rc).Absolute().Right(26).Bottom(0).Left(16).Height(1).IgnoreInput(true).Background(toColor(pal.divider))
+									if strings.TrimSpace(tr.Album) != "" {
+										s.renderTrackAlbumCell(tok, pal, tr, "lib", idx, albumGrow)
+									} else {
+										mygoui.Box().Style(style.Grow(albumGrow), style.Shrink(1), style.MinWidth(0), style.Overflow(style.ClipX)).Children(func() {
+											mygoui.Text(album).
+												Style(style.Width(style.Fill), style.SingleLine(true), style.FontSize(tok.Metrics.FontSM), style.TextColor(toColor(pal.textSecondary)))
+										})
+									}
 								})
+
+								mygoui.Text(formatDurationMS(tr.DurationMS)).
+									Style(style.NoShrink(true), style.Width(layout.Time), style.TextAlign(style.End), style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textMuted)))
+
+								mygoui.DynamicOn(func() bool { return sel.Get() == tr.Key || over.Get() || row.FocusWithin() }, func(reveal bool) {
+									s.renderLibraryActions(tok, pal, layout, tr, snap.TrackMeta[tr.Key].Liked, reveal, menu)
+								})
+
+								mygoui.Box().Style(style.Position(style.Absolute), style.Right(26), style.Bottom(0), style.Left(16), style.Height(1), style.Background(toColor(pal.divider))).IgnoreInput(true)
 							})
+						}).RowHeight(layout.Row).Select(sel).RowLabel(trackDisplayTitle).SelectionColor(toColor(pal.accentSoft)).SelectionTextColor(toColor(pal.textPrimary)).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill))
+						if s.libraryScroll == nil {
+							s.libraryScroll = mygoui.NewScrollState()
+						}
+						s.libraryList.Key("library-list").Label("曲库列表").TrackScroll(s.libraryScroll)
+						s.collectionArt.library = true
 					})
 				})
 		})
@@ -500,86 +436,81 @@ func (s *Shell) renderLibraryPage(c *mygoui.Context, tok theme.Tokens, pal uiPal
 func (s *Shell) libraryTrackMenu(rec domain.DownloadRecord, tr domain.Track, index int) func(*mygoui.Menu) {
 	return func(menu *mygoui.Menu) {
 		if tr.Available {
-			if menu.Item("播放").Chosen() {
+			menu.Item("播放").OnClick(func() {
 				s.dispatch(domain.Action{Kind: domain.ActionPlayLibraryIndex, Index: index})
-			}
-			if menu.Item("下一首播放").Chosen() {
+			})
+			menu.Item("下一首播放").OnClick(func() {
 				s.dispatch(domain.Action{Kind: domain.ActionPlayNext, Track: &tr})
-			}
-			if menu.Item("加入队列").Chosen() {
+			})
+			menu.Item("加入队列").OnClick(func() {
 				s.dispatch(domain.Action{Kind: domain.ActionEnqueueTrack, Track: &tr})
-			}
-		} else if menu.Item("缺源换源").Chosen() {
-			s.dispatch(domain.Action{Kind: domain.ActionOpenRelink, Track: &tr})
+			})
+		} else {
+			menu.Item("缺源换源").OnClick(func() { s.dispatch(domain.Action{Kind: domain.ActionOpenRelink, Track: &tr}) })
 		}
 		menu.Separator()
 		if tr.Available {
-			if menu.Item("更换封面并锁定…").Chosen() {
+			menu.Item("更换封面并锁定…").OnClick(func() {
 				s.dispatch(domain.Action{Kind: domain.ActionReplaceCover, Track: &tr})
-			}
+			})
+
 			if strings.HasPrefix(tr.CoverRef, domain.LockedCoverPrefix) {
-				if menu.Item("解除锁定，恢复自动封面").Chosen() {
+				menu.Item("解除锁定，恢复自动封面").OnClick(func() {
 					s.dispatch(domain.Action{Kind: domain.ActionUnlockCover, Track: &tr})
-				}
-			} else if tr.CoverRef != "" && menu.Item("锁定当前封面").Chosen() {
-				s.dispatch(domain.Action{Kind: domain.ActionLockCover, Track: &tr})
+				})
+			} else if tr.CoverRef != "" {
+				menu.Item("锁定当前封面").OnClick(func() { s.dispatch(domain.Action{Kind: domain.ActionLockCover, Track: &tr}) })
 			}
 			menu.Separator()
 		}
-		if menu.Item("曲目详情").Chosen() {
+		menu.Item("曲目详情").OnClick(func() {
 			s.dispatch(domain.Action{Kind: domain.ActionInspectTrack, TrackKey: tr.Key})
-		}
-		if _, _, label, action := trackDownloadAction(rec, tr); label != "" && menu.Item(label).Chosen() {
-			s.dispatch(action)
+		})
+
+		if _, _, label, action := trackDownloadAction(rec, tr); label != "" {
+			menu.Item(label).OnClick(func() { s.dispatch(action) })
 		}
 	}
 }
 
 // Reserve the same three slots in every state so hover never shifts the columns.
-func (s *Shell) renderLibraryActions(c *mygoui.Context, tok theme.Tokens, pal uiPalette, l theme.TrackLayout, tr domain.Track, liked, reveal bool, menu func(*mygoui.Menu)) {
+func (s *Shell) renderLibraryActions(tok theme.Tokens, pal uiPalette, l theme.TrackLayout, tr domain.Track, liked, reveal bool, menu func(*mygoui.Menu)) {
 	title := trackDisplayTitle(tr)
 	button := func(key, label string) mygoui.Element {
-		return mygoui.Box(c.Key(key)).Width(l.Button).Height(l.Button).Center().Radius(tok.Metrics.RadiusSM).Cursor(mygoui.CursorPointer).Role(mygoui.RoleButton).Label(label + " " + title).Tooltip(label).Focusable()
+		return mygoui.Box().Key(key).Style(style.Width(l.Button), style.Height(l.Button), style.Align(style.Center), style.Justify(style.Center), style.Radius(tok.Metrics.RadiusSM), style.Cursor(style.CursorPointer)).Role(mygoui.RoleButton).Label(label + " " + title).Tooltip(label).Focusable()
 	}
-	mygoui.Row(c.Key("lib-row-actions")).Shrink(0).Width(l.Actions).Justify(mygoui.End).AlignItems(mygoui.Center).Children(func() {
+
+	mygoui.Row().Key("lib-row-actions").Style(style.NoShrink(true), style.Width(l.Actions), style.Justify(style.End), style.Align(style.Center)).Children(func() {
 		heart, col := iconHeart, pal.textMuted
 		if liked {
 			heart, col = iconHeartFilled, pal.accent
 		}
 		button("like", "切换红心").OnClick(func() { s.dispatch(domain.Action{Kind: domain.ActionSetTrackLiked, Track: &tr, BoolValue: !liked}) }).Children(func() {
-			mygoui.Icon(c, heart).Width(tok.Metrics.FontBody).Height(tok.Metrics.FontBody).TextColor(toColor(col))
+			mygoui.Icon(heart).Style(style.Width(tok.Metrics.FontBody), style.Height(tok.Metrics.FontBody), style.TextColor(toColor(col)))
 		})
 		if !tr.Available {
 			button("relink", "缺源换源").OnClick(func() { s.dispatch(domain.Action{Kind: domain.ActionOpenRelink, Track: &tr}) }).Children(func() {
-				mygoui.Text(c, "缺源").FontSize(tok.Metrics.FontXS).TextColor(toColor(tok.Colors.Danger)).NoWrap()
+				mygoui.Text("缺源").Style(style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(tok.Colors.Danger)), style.NoWrap(true))
 			})
 		} else if reveal {
 			button("next", "下一首播放").OnClick(func() { s.dispatch(domain.Action{Kind: domain.ActionPlayNext, Track: &tr}) }).Children(func() {
-				mygoui.Icon(c, iconNext).Width(tok.Metrics.FontBody).Height(tok.Metrics.FontBody).TextColor(toColor(pal.textSecondary))
+				mygoui.Icon(iconNext).Style(style.Width(tok.Metrics.FontBody), style.Height(tok.Metrics.FontBody), style.TextColor(toColor(pal.textSecondary)))
 			})
 		} else {
-			mygoui.Box(c.Key("next-space")).Width(l.Button)
+			mygoui.Box().Key("next-space").Style(style.Width(l.Button))
 		}
 		if reveal {
 			button("more", "更多操作").Menu(menu).Children(func() {
-				mygoui.Text(c, "···").NoWrap().FontWeight(600).FontSize(tok.Metrics.FontHeading).TextColor(toColor(pal.textSecondary))
+				mygoui.Text("···").Style(style.NoWrap(true), style.FontWeight(600), style.FontSize(tok.Metrics.FontHeading), style.TextColor(toColor(pal.textSecondary)))
 			})
 		} else {
-			mygoui.Box(c.Key("more-space")).Width(l.Button)
+			mygoui.Box().Key("more-space").Style(style.Width(l.Button))
 		}
 	})
 }
 
-func (s *Shell) renderProgressBar(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, handle *mygoui.Handle, key, label string, pb domain.PlaybackSnapshot, hitHeight, railHeight float32, alignTop, showLoop bool) {
+func (s *Shell) renderProgressBar(tok theme.Tokens, pal uiPalette, mp motionProfile, key, label string, pb domain.PlaybackSnapshot, hitHeight, railHeight float32, alignTop, showLoop bool) {
 	dur := pb.DurationMS
-	playedRatio := float32(0)
-	if dur > 0 {
-		playedRatio = float32(min(max(float64(pb.PositionMS)/float64(dur), 0), 1))
-	}
-	bufRatio := float32(min(max(pb.BufferedRatio, 0), 1))
-	if bufRatio < playedRatio {
-		bufRatio = playedRatio
-	}
 	var loopStartRatio, loopEndRatio float32
 	hasLoopA := showLoop && dur > 0 && pb.LoopASet
 	hasLoopSpan := showLoop && dur > 0 && pb.LoopActive && pb.LoopEndMS > pb.LoopStartMS
@@ -588,80 +519,101 @@ func (s *Shell) renderProgressBar(c *mygoui.Context, tok theme.Tokens, pal uiPal
 		loopEndRatio = float32(min(max(float64(pb.LoopEndMS)/float64(dur), 0), 1))
 	}
 
-	bar := mygoui.Box(c.Key(key)).
-		Bind(handle).
-		FillWidth().
-		Height(hitHeight).
+	bar := mygoui.Box().Key(key).
+		Style(style.Width(style.Fill), style.Height(hitHeight)).
 		Role(mygoui.RoleButton).
 		Label(label)
 	if dur > 0 {
-		bar.Cursor(mygoui.CursorPointer)
-	}
-	px, _, over := bar.PointerPosition()
-	pressed := bar.Pressed() && dur > 0
-	bounds := handle.Bounds(c)
-	canSeek := dur > 0 && over && bounds.W > 0
-	var targetMS int64
-	if canSeek {
-		ratio := min(max(float64(px)/float64(bounds.W), 0), 1)
-		targetMS = int64(math.Round(ratio * float64(dur)))
-	}
-	if dur > 0 {
-		bar.OnClick(func() {
-			if canSeek {
-				s.dispatch(domain.Action{Kind: domain.ActionSeekMS, Int64Value: targetMS})
-			}
-		})
+		bar.Style(style.Cursor(style.CursorPointer))
 	}
 
-	hovered := over && dur > 0
-	targetRail := railHeight
-	if hovered || pressed {
-		targetRail = railHeight + 1.8
+	x := mygoui.NewSignal(float32(0))
+	over, down := mygoui.NewSignal(false), mygoui.NewSignal(false)
+	seekAt := func(px, w float32) int64 {
+		return int64(math.Round(min(max(float64(px)/float64(w), 0), 1) * float64(dur)))
 	}
-	targetKnob := float32(0)
-	if !alignTop {
-		if pressed {
-			targetKnob = 1.25
-		} else if hovered {
-			targetKnob = 1.0
-		} else {
-			targetKnob = 0.62
+	if dur > 0 {
+		bar.OnHover(func(in bool) { over.Set(in) }).OnPress(func(pressed bool) { down.Set(pressed) }).OnPointerMove(func(px, _ float32) { x.Set(px) }).OnPointer(func(ev mygoui.PointerEvent) { x.Set(ev.X) })
+		bar.OnClick(func() {
+			if w := bar.Bounds().W; w > 0 {
+				s.dispatch(domain.Action{Kind: domain.ActionSeekMS, Int64Value: seekAt(x.Peek(), w)})
+			}
+		})
+		bar.Children(func() {
+			mygoui.Dynamic(func() {
+				px := x.Get()
+				bounds := bar.Bounds()
+				canSeek := over.Get() && bounds.W > 0
+				if !canSeek {
+					return
+				}
+				targetMS := seekAt(px, bounds.W)
+				if canSeek {
+					m := tok.Metrics
+					preview := formatDurationMS(targetMS)
+					width := min(bounds.W, m.FontSM*7)
+					if buffered := s.buffered.Get(); buffered > 0 && buffered < 1 && bounds.W >= m.FontXS*11 {
+						preview += fmt.Sprintf("  ·  缓存 %.0f%%", buffered*100)
+						width = min(bounds.W, m.FontSM*13)
+					}
+					bottom := hitHeight + m.SpaceXS
+					if !showLoop {
+						// The bottom bar stacks its transport buttons above the rail.
+						bottom = m.PlayerBarHeight
+					}
+
+					mygoui.Box().Key("seek-preview").Style(style.Position(style.Absolute), style.ZIndex(5), style.Bottom(bottom), style.Left(min(max(px-width/2, 0), bounds.W-width)), style.Width(width), style.Align(style.Center), style.Justify(style.Center), style.Padding(m.SpaceXS), style.Background(toColor(pal.drawerBg)), style.BorderWidth(1), style.BorderColor(toColor(pal.border)), style.Radius(m.RadiusSM)).IgnoreInput(true).Children(func() {
+						mygoui.Text(preview).Style(style.SingleLine(true), style.FontSize(m.FontXS), style.TextColor(toColor(pal.textPrimary)))
+					})
+				}
+			})
+		})
+	}
+	rail := func() float32 {
+		if over.Get() || down.Get() {
+			return railHeight + 1.8
 		}
+		return railHeight
 	}
-	effectiveRail := targetRail
-	knobScale := targetKnob
+	knob := func() float32 {
+		if down.Get() {
+			return 1.25
+		}
+		if over.Get() {
+			return 1
+		}
+		return 0.62
+	}
 	if !mp.reduced {
-		effectiveRail = bar.AnimateTo("rail", targetRail, mp.hoverPose)
-		knobScale = bar.AnimateTo("knob", targetKnob, mp.pressPose)
+		rail = mygoui.AnimateTo(rail, mp.hoverPose).Get
+		knob = mygoui.AnimateTo(knob, mp.pressPose).Get
 	}
+	mygoui.Effect(func() {
+		x.Get()
+		rail()
+		knob()
+		s.position.Get()
+		s.buffered.Get()
+		bar.Repaint()
+	})
 	railCol := toColor(pal.trackRail)
 	bufCol := toColor(pal.trackBuffer)
 	fillCol := toColor(pal.trackFill)
 	loopCol := toColor(pal.accent.WithAlpha(0.34))
 	markerCol := toColor(pal.accent)
-	hoverX := px
-	if canSeek {
-		m := tok.Metrics
-		preview := formatDurationMS(targetMS)
-		width := min(bounds.W, m.FontSM*7)
-		if pb.BufferedRatio > 0 && pb.BufferedRatio < 1 && bounds.W >= m.FontXS*11 {
-			preview += fmt.Sprintf("  ·  缓存 %.0f%%", pb.BufferedRatio*100)
-			width = min(bounds.W, m.FontSM*13)
-		}
-		bottom := hitHeight + m.SpaceXS
-		if handle == &s.barProgressHandle {
-			// The bottom bar stacks its transport buttons above the rail.
-			bottom = m.PlayerBarHeight
-		}
-		bar.Children(func() {
-			mygoui.Box(c.Key("seek-preview")).Absolute().IgnoreInput(true).ZIndex(5).Bottom(bottom).Left(min(max(px-width/2, 0), bounds.W-width)).Width(width).Center().Padding(m.SpaceXS).Background(toColor(pal.drawerBg)).Border(1, toColor(pal.border)).Radius(m.RadiusSM).Children(func() {
-				mygoui.Text(c, preview).SingleLine().FontSize(m.FontXS).TextColor(toColor(pal.textPrimary))
-			})
-		})
-	}
 
 	bar.Draw(func(p *mygoui.Painter, r mygoui.Rect) {
+		playedRatio := float32(0)
+		if dur > 0 {
+			playedRatio = float32(min(max(float64(s.position.Peek())/float64(dur), 0), 1))
+		}
+		bufRatio := float32(min(max(s.buffered.Peek(), 0), 1))
+		if bufRatio < playedRatio {
+			bufRatio = playedRatio
+		}
+
+		effectiveRail, knobScale := rail(), knob()
+		hovered, hoverX := over.Peek(), x.Peek()
 		if r.W <= 0 {
 			return
 		}
@@ -701,7 +653,7 @@ func (s *Shell) renderProgressBar(c *mygoui.Context, tok theme.Tokens, pal uiPal
 	})
 }
 
-func (s *Shell) renderTransportControls(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, prefix, labelPrefix string, pb domain.PlaybackSnapshot, circleSize float32) {
+func (s *Shell) renderTransportControls(tok theme.Tokens, pal uiPalette, mp motionProfile, prefix, labelPrefix string, pb domain.PlaybackSnapshot, circleSize float32) {
 	isPlaying := pb.Status == domain.PlaybackPlaying
 	isLoading := pb.Status == domain.PlaybackLoading
 	isCompactBar := prefix == "bar"
@@ -741,31 +693,27 @@ func (s *Shell) renderTransportControls(c *mygoui.Context, tok theme.Tokens, pal
 		}
 	}
 	gap := tok.Metrics.FontBody
+
 	if mini {
 		gap = min(tok.Metrics.SpaceXS, 6)
-	} else if w, _ := c.Size(); isCompactBar && tok.Metrics.NarrowPane(w) {
+	} else if w, _ := windowSize(); isCompactBar && tok.Metrics.NarrowPane(w) {
 		gap = tok.Metrics.SpaceXS
 	}
-	mygoui.Row(c.Key(prefix + "-transport")).Shrink(0).Gap(gap).AlignItems(mygoui.Center).Children(func() {
+
+	mygoui.Row().Key(prefix+"-transport").Style(style.NoShrink(true), style.Gap(gap), style.Align(style.Center)).Children(func() {
 		if !mini {
-			s.renderSVGIconButton(c, tok, pal, mp, prefix+"-shuffle", iconShuffle, labelPrefix+"随机播放", 30, 15, pb.Shuffle, func() {
+			s.renderSVGIconButton(tok, pal, mp, prefix+"-shuffle", iconShuffle, labelPrefix+"随机播放", 30, 15, pb.Shuffle, func() {
 				s.dispatch(domain.Action{Kind: domain.ActionToggleShuffle})
 			})
 		}
-		s.renderTransportSkipButton(c, pal, mp, prefix+"-prev", iconPrev, labelPrefix+"上一首", -1, prev)
+		s.renderTransportSkipButton(pal, mp, prefix+"-prev", iconPrev, labelPrefix+"上一首", -1, prev)
 
-		playBtn := mygoui.Box(c.Key(prefix + "-play-circle")).
-			Width(circleSize).
-			Height(circleSize).
-			Radius(tok.Metrics.RadiusPill).
-			Cursor(mygoui.CursorPointer).
-			Role(mygoui.RoleButton).
+		playBtn := mygoui.Box().Key(prefix+"-play-circle").
+			Style(style.Width(circleSize), style.Height(circleSize), style.Radius(tok.Metrics.RadiusPill), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.Center)).Role(mygoui.RoleButton).
 			Label(playLabel).
 			Focusable().
-			Center().
 			Disabled(!hasTrack)
-		playHovered := playBtn.Hovered()
-		playPressed := playBtn.Pressed()
+
 		circleBg := theme.Color{}
 		circleBorder := theme.Color{}
 		if !isCompactBar {
@@ -776,38 +724,26 @@ func (s *Shell) renderTransportControls(c *mygoui.Context, tok theme.Tokens, pal
 				circleBorder = pal.accentBorder
 			}
 		}
-		if playPressed {
-			circleBg = pal.surfaceActive
-		} else if playHovered {
-			circleBg = pal.surfaceHover
-			if !isCompactBar {
-				circleBorder = pal.accentBorder
-			}
+		playBtn.Style(style.Background(toColor(circleBg)), style.BorderWidth(1), style.BorderColor(toColor(circleBorder)), controlFeedback(pal), mp.hoverColors.attr())
+		if !isCompactBar {
+			playBtn.Style(style.Hover(style.BorderColor(toColor(pal.accentBorder))))
 		}
-		playBtn.
-			Background(toColor(circleBg)).
-			Border(1, toColor(circleBorder)).
-			Transition(mp.hoverColors)
-		applyButtonPose(playBtn, mp, playHovered, playPressed, mygoui.Pose{Scale: 1.09}, mygoui.Pose{Scale: 0.90})
+		applyButtonPose(playBtn, mp, false, pose{Scale: 1.09}, pose{Scale: 0.90})
 		if hasTrack {
 			playBtn.OnClick(func() {
 				s.dispatch(domain.Action{Kind: domain.ActionTogglePlayPause})
 			})
 		}
 		playBtn.Children(func() {
-			mygoui.Box(c.Key(prefix + "-play-glyph-stage")).
-				Width(22).
-				Height(22).
-				Clip().
-				ChildExit(mp.glyphExit).
+			mygoui.Box().Key(prefix+"-play-glyph-stage").
+				Style(style.Width(22), style.Height(22), style.Overflow(style.Clip)).
+				ChildExit(mp.glyphExit.exitStyle()).
 				Children(func() {
-					slot := mygoui.Box(c.Key(prefix + "-play-glyph-" + playStateKey)).
-						Absolute().
-						Fill().
-						Center().
-						Transition(mp.glyphSwap)
+					slot := mygoui.Box().Key(prefix+"-play-glyph-"+playStateKey).
+						Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).
+						Style(mp.glyphSwap.attr())
 					if playStateKey == "paused" {
-						slot.Padding(0, 0, 0, 1.5)
+						slot.Style(style.Padding(0, 0, 0, 1.5))
 					}
 					slot.Children(func() {
 						size := float32(19)
@@ -818,85 +754,66 @@ func (s *Shell) renderTransportControls(c *mygoui.Context, tok theme.Tokens, pal
 						if !isCompactBar && isPlaying && !tok.IsDark() {
 							glyphColor = pal.accent
 						}
-						ico := mygoui.Icon(c, playIcon).Width(size).Height(size)
-						ico.TextColor(ico.AnimateColor("fg", toColor(glyphColor), mp.hoverColor))
-						if isLoading && !mp.reduced && !c.WindowHidden() {
-							ico.Rotate(ico.Loop("spin", 900_000_000, mygoui.Linear) * 360)
+						ico := mygoui.Icon(playIcon).Style(style.Width(size), style.Height(size))
+
+						ico.Style(style.TextColor(toColor(glyphColor)), mygoui.Animate(&mygoui.Transition{Colors: true, Animation: mp.hoverColor}))
+
+						if isLoading && !mp.reduced {
+							ico.Style(spinnerRotation())
 						}
 					})
 				})
 		})
 
-		s.renderTransportSkipButton(c, pal, mp, prefix+"-next", iconNext, labelPrefix+"下一首", 1, next)
+		s.renderTransportSkipButton(pal, mp, prefix+"-next", iconNext, labelPrefix+"下一首", 1, next)
 		if mini {
 			return
 		}
-		s.renderSwapSVGButton(c, tok, pal, mp, prefix+"-repeat", repeatIcon, repeatStateKey, labelPrefix+"循环模式", 30, 15, repeatActive, func() {
+		s.renderSwapSVGButton(tok, pal, mp, prefix+"-repeat", repeatIcon, repeatStateKey, labelPrefix+"循环模式", 30, 15, repeatActive, func() {
 			s.dispatch(domain.Action{Kind: domain.ActionCycleRepeat})
 		})
 	})
 }
 
-func (s *Shell) renderTransportSkipButton(c *mygoui.Context, pal uiPalette, mp motionProfile, key string, svg *mygoui.SVG, label string, dir float32, onClick func()) {
-	btn := mygoui.Box(c.Key(key)).
-		Width(32).
-		Height(32).
-		Radius(999).
-		Cursor(mygoui.CursorPointer).
-		Role(mygoui.RoleButton).
+func (s *Shell) renderTransportSkipButton(pal uiPalette, mp motionProfile, key string, svg *mygoui.SVG, label string, dir float32, onClick func()) {
+	btn := mygoui.Box().Key(key).
+		Style(style.Width(32), style.Height(32), style.Radius(999), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.Center)).Role(mygoui.RoleButton).
 		Label(label).
-		Focusable().
-		Center()
+		Focusable()
+
 	if onClick == nil {
 		btn.Disabled(true)
 	}
-	hovered := btn.Hovered()
-	pressed := btn.Pressed()
-	bg := mygoui.Transparent
+
+	bg := style.Transparent
 	fg := pal.textPrimary
 	if onClick == nil {
 		fg = pal.textMuted
 	}
-	if pressed {
-		bg = toColor(pal.surfaceActive)
-	} else if hovered {
-		bg = toColor(pal.surfaceHover)
-	}
-	btn.Background(bg).Transition(mp.hoverColors)
+	btn.Group().Style(controlFeedback(pal))
+
+	btn.Style(style.Background(bg)).Style(mp.hoverColors.attr())
 	if onClick != nil {
 		btn.OnClick(onClick)
 	}
-	applyButtonPose(btn, mp, hovered, pressed, mygoui.Pose{Scale: 1.07}, mygoui.Pose{Scale: 0.88})
+	applyButtonPose(btn, mp, false, pose{Scale: 1.07}, pose{Scale: 0.88})
 	btn.Children(func() {
-		ico := mygoui.Icon(c.Key(key+"-ico"), svg).Width(16).Height(16)
-		ico.TextColor(ico.AnimateColor("fg", toColor(fg), mp.hoverColor))
+		ico := mygoui.Icon(svg).Key(key+"-ico").Style(style.Width(16), style.Height(16))
+
+		ico.Style(style.TextColor(toColor(fg)), mygoui.Animate(&mygoui.Transition{Colors: true, Animation: mp.hoverColor}))
 		if !mp.reduced {
-			pose := mygoui.Pose{}
-			anim := mp.nudgePose
-			if pressed {
-				pose = mygoui.Pose{X: 3.4 * dir, Scale: 0.94}
-			} else if hovered {
-				pose = mygoui.Pose{X: 1.2 * dir}
-				anim = mp.hoverPose
-			}
-			ico.AnimatePose(pose, anim)
+			ico.Style(style.GroupHover(pose{X: 1.2 * dir}.attrs()), style.GroupPressed(pose{X: 3.4 * dir, Scale: 0.94}.attrs()), mygoui.Animate(&mygoui.Transition{Pose: true, Animation: mp.nudgePose}))
 		}
 	})
 }
 
-func (s *Shell) renderSVGIconButton(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, key string, svg *mygoui.SVG, label string, boxSize, iconSize float32, active bool, onClick func()) {
-	btn := mygoui.Box(c.Key(key)).
-		Width(boxSize).
-		Height(boxSize).
-		Radius(tok.Metrics.RadiusSM).
-		Cursor(mygoui.CursorPointer).
-		Role(mygoui.RoleButton).
+func (s *Shell) renderSVGIconButton(tok theme.Tokens, pal uiPalette, mp motionProfile, key string, svg *mygoui.SVG, label string, boxSize, iconSize float32, active bool, onClick func()) {
+	btn := mygoui.Box().Key(key).
+		Style(style.Width(boxSize), style.Height(boxSize), style.Radius(tok.Metrics.RadiusSM), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.Center)).Role(mygoui.RoleButton).
 		Label(label).
-		Focusable().
-		Center()
-	hovered := btn.Hovered()
-	pressed := btn.Pressed()
-	bg := mygoui.Transparent
+		Focusable()
+
+	bg := style.Transparent
 	fg := pal.textMuted
 	if active {
 		fg = pal.accent
@@ -905,34 +822,27 @@ func (s *Shell) renderSVGIconButton(c *mygoui.Context, tok theme.Tokens, pal uiP
 		}
 		bg = toColor(pal.accentSoft)
 	}
-	if pressed {
-		bg = toColor(pal.surfaceActive)
-		fg = pal.textPrimary
-	} else if hovered && !active {
-		bg = toColor(pal.surfaceHover)
-		fg = pal.textPrimary
+	if !active {
+		btn.Style(controlFeedback(pal))
 	}
-	btn.Background(bg).Transition(mp.hoverColors).OnClick(onClick)
-	applyButtonPose(btn, mp, hovered, pressed, mygoui.Pose{Scale: 1.06}, mygoui.Pose{Scale: 0.90})
+	btn.Group()
+
+	btn.Style(style.Background(bg)).Style(mp.hoverColors.attr()).OnClick(onClick)
+	applyButtonPose(btn, mp, false, pose{Scale: 1.06}, pose{Scale: 0.90})
 	btn.Children(func() {
-		ico := mygoui.Icon(c.Key(key+"-ico"), svg).Width(iconSize).Height(iconSize)
-		ico.TextColor(ico.AnimateColor("fg", toColor(fg), mp.hoverColor))
+		ico := mygoui.Icon(svg).Key(key+"-ico").Style(style.Width(iconSize), style.Height(iconSize))
+
+		ico.Style(style.TextColor(toColor(fg)), mygoui.Animate(&mygoui.Transition{Colors: true, Animation: mp.hoverColor}))
 	})
 }
 
-func (s *Shell) renderSwapSVGButton(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, key string, svg *mygoui.SVG, stateKey, label string, boxSize, iconSize float32, active bool, onClick func()) {
-	btn := mygoui.Box(c.Key(key)).
-		Width(boxSize).
-		Height(boxSize).
-		Radius(tok.Metrics.RadiusSM).
-		Cursor(mygoui.CursorPointer).
-		Role(mygoui.RoleButton).
+func (s *Shell) renderSwapSVGButton(tok theme.Tokens, pal uiPalette, mp motionProfile, key string, svg *mygoui.SVG, stateKey, label string, boxSize, iconSize float32, active bool, onClick func()) {
+	btn := mygoui.Box().Key(key).
+		Style(style.Width(boxSize), style.Height(boxSize), style.Radius(tok.Metrics.RadiusSM), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.Center)).Role(mygoui.RoleButton).
 		Label(label).
-		Focusable().
-		Center()
-	hovered := btn.Hovered()
-	pressed := btn.Pressed()
-	bg := mygoui.Transparent
+		Focusable()
+
+	bg := style.Transparent
 	fg := pal.textMuted
 	if active {
 		fg = pal.accent
@@ -941,30 +851,25 @@ func (s *Shell) renderSwapSVGButton(c *mygoui.Context, tok theme.Tokens, pal uiP
 		}
 		bg = toColor(pal.accentSoft)
 	}
-	if pressed {
-		bg = toColor(pal.surfaceActive)
-		fg = pal.textPrimary
-	} else if hovered && !active {
-		bg = toColor(pal.surfaceHover)
-		fg = pal.textPrimary
+	if !active {
+		btn.Style(controlFeedback(pal))
 	}
-	btn.Background(bg).Transition(mp.hoverColors).OnClick(onClick)
-	applyButtonPose(btn, mp, hovered, pressed, mygoui.Pose{Scale: 1.06}, mygoui.Pose{Scale: 0.90})
+	btn.Group()
+
+	btn.Style(style.Background(bg)).Style(mp.hoverColors.attr()).OnClick(onClick)
+	applyButtonPose(btn, mp, false, pose{Scale: 1.06}, pose{Scale: 0.90})
 	btn.Children(func() {
-		mygoui.Box(c.Key(key + "-stage")).
-			Width(iconSize + 4).
-			Height(iconSize + 4).
-			Clip().
-			ChildExit(mp.glyphExit).
+		mygoui.Box().Key(key+"-stage").
+			Style(style.Width(iconSize+4), style.Height(iconSize+4), style.Overflow(style.Clip)).
+			ChildExit(mp.glyphExit.exitStyle()).
 			Children(func() {
-				mygoui.Box(c.Key(key + "-s-" + stateKey)).
-					Absolute().
-					Fill().
-					Center().
-					Transition(mp.glyphSwap).
+				mygoui.Box().Key(key+"-s-"+stateKey).
+					Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).
+					Style(mp.glyphSwap.attr()).
 					Children(func() {
-						ico := mygoui.Icon(c, svg).Width(iconSize).Height(iconSize)
-						ico.TextColor(ico.AnimateColor("fg", toColor(fg), mp.hoverColor))
+						ico := mygoui.Icon(svg).Style(style.Width(iconSize), style.Height(iconSize))
+
+						ico.Style(style.TextColor(toColor(fg)), mygoui.Animate(&mygoui.Transition{Colors: true, Animation: mp.hoverColor}))
 					})
 			})
 	})
@@ -980,8 +885,8 @@ func formatCompactDurationMS(ms int64) string {
 	return fmt.Sprintf("%d:%02d", mins, secs)
 }
 
-func (s *Shell) renderPlayerBar(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
-	w, _ := c.Size()
+func (s *Shell) renderPlayerBar(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+	w, _ := windowSize()
 	layout := tok.Metrics.PlayerLayout(w)
 	pb := snap.Playback
 	hasTrack := pb.Current != nil
@@ -998,92 +903,57 @@ func (s *Shell) renderPlayerBar(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 	if pal.hasWallpaper {
 		barBg = pal.playerBarBg
 	}
-	bar := mygoui.Column(c.Key("player-bar")).
-		Shrink(0).
-		FillWidth().
-		Height(tok.Metrics.PlayerBarHeight).
-		Background(toColor(barBg)).
-		Transition(mp.surfaceColors).
-		AlignItems(mygoui.Stretch)
+
+	bar := mygoui.Column().Key("player-bar").
+		Style(style.NoShrink(true), style.Width(style.Fill), style.Height(tok.Metrics.PlayerBarHeight), style.Background(toColor(barBg)), style.Align(style.Stretch)).Style(mp.surfaceColors.attr())
+
 	bar.Children(func() {
 		if !pal.hasWallpaper {
-			mygoui.Box(c).Shrink(0).FillWidth().Height(1).Background(toColor(pal.divider))
+			mygoui.Box().Style(style.NoShrink(true), style.Width(style.Fill), style.Height(1), style.Background(toColor(pal.divider)))
 		}
 
-		mygoui.Row(c.Key("player-bar-inner")).
-			Grow(1).
-			FillWidth().
-			Padding(tok.Metrics.SpaceXS, layout.Inset, tok.Metrics.SpaceXS, layout.Inset).
-			Gap(layout.Gap).
-			AlignItems(mygoui.Center).
+		mygoui.Row().Key("player-bar-inner").
+			Style(style.Grow(1), style.Width(style.Fill), style.Padding(tok.Metrics.SpaceXS, layout.Inset, tok.Metrics.SpaceXS, layout.Inset), style.Gap(layout.Gap), style.Align(style.Center)).
 			Children(func() {
 				// Left: rounded square artwork + single-line track caption (opens Now Playing overlay).
-				mygoui.Box(c.Key("player-bar-left")).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					trackTrigger := mygoui.Row(c.Key("open-now-playing")).
-						Bind(&s.openOverlayHandle).
-						FillWidth().MaxWidth(280).Tooltip(title).
-						MinWidth(0).
-						Gap(layout.Gap).
-						AlignItems(mygoui.Center).
-						Padding(5, 8, 5, 6).
-						Radius(tok.Metrics.RadiusSM).
-						ClipX().
-						Cursor(mygoui.CursorPointer).
+				mygoui.Box().Key("player-bar-left").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+					trackTrigger := mygoui.Row().Key("open-now-playing").
+						Style(style.Width(style.Fill), style.MaxWidth(280), style.MinWidth(0), style.Gap(layout.Gap), style.Align(style.Center), style.Padding(5, 8, 5, 6), style.Radius(tok.Metrics.RadiusSM), style.Overflow(style.ClipX), style.Cursor(style.CursorPointer)).Tooltip(title).
 						Role(mygoui.RoleButton).
 						Label("展开正在播放").
 						Focusable()
-					hovered := trackTrigger.Hovered()
-					pressed := trackTrigger.Pressed()
-					triggerBg := mygoui.Transparent
-					if pressed {
-						triggerBg = toColor(pal.surfaceActive)
-					} else if hovered {
-						triggerBg = toColor(pal.surfaceHover)
-					}
-					trackTrigger.Background(triggerBg).Transition(mp.hoverColors)
-					applyButtonPose(trackTrigger, mp, hovered, pressed, mygoui.Pose{}, mygoui.Pose{Scale: 0.985})
+
+					trackTrigger.Group().Style(controlFeedback(pal), mp.hoverColors.attr())
+					applyButtonPose(trackTrigger, mp, false, pose{}, pose{Scale: 0.985})
 					trackTrigger.OnClick(func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: true})
 					})
 					trackTrigger.Children(func() {
-						cover := mygoui.Box(c.Key("cover-placeholder")).
-							Shrink(0).
-							Width(layout.Artwork).
-							Height(layout.Artwork).
-							Radius(9).
-							Clip().
-							Background(toColor(pal.artworkBg)).
-							Border(1, toColor(pal.controlBorder)).
-							Center().
-							Transition(mp.surfaceColors)
-						applyButtonPose(cover, mp, hovered, pressed, mygoui.Pose{Y: -1, Scale: 1.04}, mygoui.Pose{Scale: 0.95})
+						cover := mygoui.Box().Key("cover-placeholder").
+							Style(style.NoShrink(true), style.Width(layout.Artwork), style.Height(layout.Artwork), style.Radius(9), style.Overflow(style.Clip), style.Background(toColor(pal.artworkBg)), style.BorderWidth(1), style.BorderColor(toColor(pal.controlBorder)), style.Align(style.Center), style.Justify(style.Center)).
+							Style(mp.surfaceColors.attr())
+						applyButtonPose(cover, mp, true, pose{Y: -1, Scale: 1.04}, pose{Scale: 0.95})
 						cover.Children(func() {
 							if coverImg != nil {
-								mygoui.Image(c, coverImg).Fill().Fit(mygoui.Cover)
+								mygoui.Image(func() mygoui.ImageSource { return coverImg }).Fit(mygoui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
 							} else {
-								mygoui.Icon(c, iconMusic).Width(18).Height(18).TextColor(toColor(pal.textMuted.WithAlpha(0.75)))
+								mygoui.Icon(iconMusic).Style(style.Width(18), style.Height(18), style.TextColor(toColor(pal.textMuted.WithAlpha(0.75))))
 							}
 						})
-						mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).ClipX().AlignItems(mygoui.Stretch).Gap(2).Children(func() {
+						mygoui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Overflow(style.ClipX), style.Align(style.Stretch), style.Gap(2)).Children(func() {
 							titleCol := pal.textMuted
 							weight := 400
 							if hasTrack {
 								titleCol = pal.textPrimary
 								weight = 500
 							}
-							t := mygoui.Text(c, title).
-								FillWidth().
-								SingleLine().
-								FontSize(tok.Metrics.FontSM).
-								FontWeight(weight).
-								TextColor(toColor(titleCol))
+
+							t := mygoui.Text(title).
+								Style(style.Width(style.Fill), style.SingleLine(true), style.FontSize(tok.Metrics.FontSM), style.FontWeight(style.Weight(weight)), style.TextColor(toColor(titleCol)))
 							applyBackdropTextShadow(t, pal, 5)
 							if subtitle != "" {
-								sub := mygoui.Text(c, subtitle).
-									FillWidth().
-									SingleLine().
-									FontSize(tok.Metrics.FontXS).
-									TextColor(toColor(pal.textMuted))
+								sub := mygoui.Text(subtitle).
+									Style(style.Width(style.Fill), style.SingleLine(true), style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textMuted)))
 								applyBackdropTextShadow(sub, pal, 4)
 							}
 						})
@@ -1091,55 +961,37 @@ func (s *Shell) renderPlayerBar(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 				})
 
 				// Center: stacked monochrome SVG transport buttons directly over the flanked progress rail.
-				mygoui.Column(c.Key("player-bar-center")).
-					Width(layout.Transport).
-					Shrink(1).
-					MinWidth(0).
-					AlignItems(mygoui.Center).
-					Justify(mygoui.Center).
-					Gap(2).
+
+				mygoui.Column().Key("player-bar-center").
+					Style(style.Width(layout.Transport), style.Shrink(1), style.MinWidth(0), style.Align(style.Center), style.Justify(style.Center), style.Gap(2)).
 					Children(func() {
-						s.renderTransportControls(c, tok, pal, mp, "bar", "", pb, 36)
-						mygoui.Row(c.Key("player-bar-scrubber")).
-							FillWidth().
-							Gap(10).
-							AlignItems(mygoui.Center).
+						s.renderTransportControls(tok, pal, mp, "bar", "", pb, 36)
+						mygoui.Row().Key("player-bar-scrubber").
+							Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).
 							Children(func() {
-								mygoui.Text(c, formatCompactDurationMS(pb.PositionMS)).
-									Shrink(0).
-									Width(34).
-									TextAlign(mygoui.End).
-									FontSize(11).
-									TextColor(toColor(pal.textMuted)).
-									NoWrap()
-								mygoui.Box(c).Grow(1).MinWidth(60).Children(func() {
-									s.renderProgressBar(c, tok, pal, mp, &s.barProgressHandle, "progress-rail", "播放进度", pb, 16, 3.5, false, false)
+								mygoui.Text(func() string { return formatCompactDurationMS(s.position.Get()) }).
+									Style(style.NoShrink(true), style.Width(34), style.TextAlign(style.End), style.FontSize(11), style.TextColor(toColor(pal.textMuted)), style.NoWrap(true))
+								mygoui.Box().Style(style.Grow(1), style.MinWidth(60)).Children(func() {
+									s.renderProgressBar(tok, pal, mp, "progress-rail", "播放进度", pb, 16, 3.5, false, false)
 								})
-								mygoui.Text(c, formatCompactDurationMS(pb.DurationMS)).
-									Shrink(0).
-									Width(34).
-									FontSize(11).
-									TextColor(toColor(pal.textMuted)).
-									NoWrap()
+
+								mygoui.Text(formatCompactDurationMS(pb.DurationMS)).
+									Style(style.NoShrink(true), style.Width(34), style.FontSize(11), style.TextColor(toColor(pal.textMuted)), style.NoWrap(true))
 							})
 					})
 
 				// Right: quiet SVG utility controls (Now Playing / lyrics, Queue drawer, Mute + compact slider).
-				mygoui.Row(c.Key("player-bar-actions")).
-					Grow(1).
-					Shrink(1).
-					MinWidth(0).
-					Justify(mygoui.End).
-					AlignItems(mygoui.Center).
-					Gap(tok.Metrics.SpaceXS / 2).
+
+				mygoui.Row().Key("player-bar-actions").
+					Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Justify(style.End), style.Align(style.Center), style.Gap(tok.Metrics.SpaceXS/2)).
 					Children(func() {
-						s.renderSVGIconButton(c, tok, pal, mp, "btn-toggle-float-lyrics", iconFloatLyrics, "切换桌面悬浮歌词", layout.Button, 16, snap.Settings.LyricOverlayVisible, func() {
+						s.renderSVGIconButton(tok, pal, mp, "btn-toggle-float-lyrics", iconFloatLyrics, "切换桌面悬浮歌词", layout.Button, 16, snap.Settings.LyricOverlayVisible, func() {
 							s.dispatch(domain.Action{Kind: domain.ActionToggleLyricOverlay})
 						})
-						s.renderSVGIconButton(c, tok, pal, mp, "btn-expand-np", iconLyrics, "打开播放页", layout.Button, 16, snap.NowPlayingOpen, func() {
+						s.renderSVGIconButton(tok, pal, mp, "btn-expand-np", iconLyrics, "打开播放页", layout.Button, 16, snap.NowPlayingOpen, func() {
 							s.dispatch(domain.Action{Kind: domain.ActionToggleNowPlaying})
 						})
-						s.renderSVGIconButton(c, tok, pal, mp, "btn-toggle-queue", iconQueue, "切换播放队列", layout.Button, 16, snap.QueueOpen, func() {
+						s.renderSVGIconButton(tok, pal, mp, "btn-toggle-queue", iconQueue, "切换播放队列", layout.Button, 16, snap.QueueOpen, func() {
 							s.dispatch(domain.Action{Kind: domain.ActionToggleQueueDrawer})
 						})
 						volIcon := iconVolume
@@ -1150,14 +1002,17 @@ func (s *Shell) renderPlayerBar(c *mygoui.Context, tok theme.Tokens, pal uiPalet
 							volKey = "muted"
 							muteLabel = "取消静音"
 						}
-						s.renderSwapSVGButton(c, tok, pal, mp, "btn-mute", volIcon, volKey, muteLabel, layout.Button, 16, pb.Muted, func() {
+						s.renderSwapSVGButton(tok, pal, mp, "btn-mute", volIcon, volKey, muteLabel, layout.Button, 16, pb.Muted, func() {
 							s.dispatch(domain.Action{Kind: domain.ActionToggleMute})
 						})
-						mygoui.Slider(c.Key("slider-volume"), &s.volVal, 0, 1).
+
+						volValSignal := mygoui.NewSignal(s.volVal)
+						mygoui.Slider(volValSignal, 0, 1).Key("slider-volume").OnPress(s.sliderPress).
 							Step(0.01).
-							MinWidth(0).Width(layout.Volume).
+							Style(style.MinWidth(0), style.Width(layout.Volume)).
 							Label("音量").
 							OnChange(func() {
+								s.volVal = volValSignal.Peek()
 								val := math.Round(s.volVal*100) / 100
 								s.lastSnapVol = val
 								s.dispatch(domain.Action{Kind: domain.ActionSetVolume, FloatValue: val})
@@ -1172,16 +1027,20 @@ type queueRowKey struct {
 	occ int
 }
 
-func (s *Shell) renderQueueDrawer(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+func (s *Shell) renderQueueDrawer(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+	c := mygoui.Current()
 	queue := snap.Playback.Queue
 	curIdx := snap.Playback.QueueIndex
-	bar := c.TitleBar()
+
+	bar := c.TitleBar().Peek()
 	topPad := max(bar.Bottom, 18) + tok.Metrics.SpaceSM
 
+	labels := make(map[domain.TrackKey]string, len(queue))
 	rowKeys := make([]queueRowKey, len(queue))
 	seen := make(map[domain.TrackKey]int, len(queue))
 	for i, tr := range queue {
 		seen[tr.Key]++
+		labels[tr.Key] = trackDisplayTitle(tr)
 		rowKeys[i] = queueRowKey{key: tr.Key, occ: seen[tr.Key]}
 	}
 
@@ -1189,213 +1048,158 @@ func (s *Shell) renderQueueDrawer(c *mygoui.Context, tok theme.Tokens, pal uiPal
 	// must not keep stealing pointer or Tab focus through the scrim above it.
 	coveredByModal := snap.NowPlayingOpen || snap.CommandPaletteOpen || snap.Relink != nil
 
-	mygoui.Box(c.Key("queue-scrim")).
-		Absolute().
-		Top(0).
-		Right(0).
-		Bottom(tok.Metrics.PlayerBarHeight).
-		Left(0).
-		ZIndex(11).
+	mygoui.Box().Key("queue-scrim").
+		Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(tok.Metrics.PlayerBarHeight), style.Left(0), style.ZIndex(11)).
 		Hidden(snap.NowPlayingOpen).
 		IgnoreInput(coveredByModal).
 		OnClick(func() {
 			s.dispatch(domain.Action{Kind: domain.ActionSetQueueDrawerOpen, BoolValue: false})
 		})
 
-	mygoui.Column(c.Key("queue-drawer")).
-		Absolute().
-		Top(0).
-		Right(0).
-		Bottom(tok.Metrics.PlayerBarHeight).
-		Width(340).
-		ZIndex(12).
-		Hidden(snap.NowPlayingOpen).
+	mygoui.Column().Key("queue-drawer").
+		Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(tok.Metrics.PlayerBarHeight), style.Width(340), style.ZIndex(12), style.Background(toColor(pal.drawerBg)), style.Shadow(style.BoxShadow{X: -6, Y: 0, Blur: 24, Spread: 0, Color: toColor(tok.Colors.GlassShadow)}), style.Align(style.Stretch)).Hidden(snap.NowPlayingOpen).
 		IgnoreInput(coveredByModal).
-		Background(toColor(pal.drawerBg)).
-		Shadow(-6, 0, 24, 0, toColor(tok.Colors.GlassShadow)).
-		Transition(mp.queueDrawer).
-		AlignItems(mygoui.Stretch).
+		Style(mp.queueDrawer.attr()).
 		Children(func() {
-			mygoui.Box(c).Absolute().Top(0).Bottom(0).Left(0).Width(1).IgnoreInput(true).Background(toColor(pal.border))
-			mygoui.Row(c.Key("queue-drawer-head")).
-				Shrink(0).
-				FillWidth().
-				Padding(topPad, 16, 14, 20).
-				Gap(8).
-				AlignItems(mygoui.Center).
+			mygoui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(0), style.Width(1), style.Background(toColor(pal.border))).IgnoreInput(true)
+
+			mygoui.Row().Key("queue-drawer-head").
+				Style(style.NoShrink(true), style.Width(style.Fill), style.Padding(topPad, 16, 14, 20), style.Gap(8), style.Align(style.Center)).
 				Children(func() {
-					mygoui.Column(c).Grow(1).Gap(2).Children(func() {
-						mygoui.Text(c, "播放队列").
-							FontSize(tok.Metrics.FontBody).
-							FontWeight(600).
-							TextColor(toColor(pal.textPrimary))
-						mygoui.Textf(c, "%d 首曲目", len(queue)).
-							FontSize(tok.Metrics.FontXS).
-							TextColor(toColor(pal.textMuted))
+					mygoui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
+						mygoui.Text("播放队列").
+							Style(style.FontSize(tok.Metrics.FontBody), style.FontWeight(600), style.TextColor(toColor(pal.textPrimary)))
+
+						mygoui.Textf("%d 首曲目", len(queue)).
+							Style(style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textMuted)))
 					})
 					if len(queue) > 0 {
-						s.renderConfirmDangerButton(c, tok, pal, mp, "btn-clear-queue", "清空", "确认清空？", "清空播放队列", func() {
+						s.renderConfirmDangerButton(tok, pal, mp, "btn-clear-queue", "清空", "确认清空？", "清空播放队列", func() {
 							s.dispatch(domain.Action{Kind: domain.ActionClearQueue})
 						})
 					}
-					s.renderGhostButton(c, tok, pal, mp, "btn-close-queue", "收起", "关闭播放队列", func() {
+					s.renderGhostButton(tok, pal, mp, "btn-close-queue", "收起", "关闭播放队列", func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSetQueueDrawerOpen, BoolValue: false})
 					})
 				})
-			mygoui.Box(c).Shrink(0).FillWidth().Height(1).Background(toColor(pal.divider))
 
-			s.renderQueueTools(c, tok, pal, mp, snap.Playback)
+			mygoui.Box().Style(style.NoShrink(true), style.Width(style.Fill), style.Height(1), style.Background(toColor(pal.divider)))
+
+			s.renderQueueTools(tok, pal, mp, snap.Playback)
 			if len(queue) == 0 {
-				mygoui.Column(c.Key("queue-empty")).Grow(1).FillWidth().Center().Gap(6).Padding(24, 24, 24, 24).Children(func() {
-					mygoui.Text(c, "队列为空").FontSize(tok.Metrics.FontBody).TextColor(toColor(pal.textSecondary))
-					mygoui.Text(c, "从“全部曲库”点击曲目即可开始播放。").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+				mygoui.Column().Key("queue-empty").Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(6), style.Padding(24, 24, 24, 24)).Children(func() {
+					mygoui.Text("队列为空").Style(style.FontSize(tok.Metrics.FontBody), style.TextColor(toColor(pal.textSecondary)))
+
+					mygoui.Text("从“全部曲库”点击曲目即可开始播放。").Style(style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textMuted)))
 				})
 				return
 			}
 
-			s.queueList.Label = func(i int) string {
-				if i < 0 || i >= len(queue) {
-					return ""
+			s.queueList = mygoui.List(rowKeys, func(k queueRowKey) queueRowKey { return k }, func(_ queueRowKey, r mygoui.ListRow) {
+				idx := r.Index()
+				tr := queue[idx]
+				title := trackDisplayTitle(tr)
+				artist := tr.Artist
+				if artist == "" {
+					artist = "未知艺人"
 				}
-				return "队列 " + trackDisplayTitle(queue[i])
-			}
-			mygoui.List(c.Key("queue-list"), &s.queueList, len(queue)).
-				Grow(1).
-				MinHeight(0).
-				FillWidth().
-				ItemKey(func(i int) any {
-					return rowKeys[i]
-				}).
-				Rows(func(r mygoui.ListRow) {
-					rc := r.Context
-					idx := r.Index
-					tr := queue[idx]
-					title := trackDisplayTitle(tr)
-					artist := tr.Artist
-					if artist == "" {
-						artist = "未知艺人"
-					}
-					isCurrent := idx == curIdx
-					if r.Hovered() {
-						s.noteTrackHover(tr)
-					}
+				isCurrent := idx == curIdx
+				rowBg := theme.Color{}
+				if isCurrent {
+					rowBg = pal.accentSoft
+				}
+				row := mygoui.Row()
+				s.trackHover(row, tr)
+				row.Style(style.Hover(style.Background(toColor(pal.surfaceHover))), style.Pressed(style.Background(toColor(pal.surfaceActive)))).
+					Style(style.Width(style.Fill), style.Height(50), style.Padding(0, 24, 0, 18), style.Gap(8), style.Align(style.Center), style.Background(toColor(rowBg))).
+					Children(func() {
+						if isCurrent {
+							mygoui.Box().Key("queue-active-bar").
+								Style(style.Position(style.Absolute), style.Left(4), style.Top(14), style.Width(2.5), style.Height(22), style.Radius(tok.Metrics.RadiusPill), style.Background(toColor(pal.accent))).IgnoreInput(true)
 
-					rowBg := theme.Color{}
-					switch {
-					case r.Pressed():
-						rowBg = pal.surfaceActive
-					case isCurrent:
-						rowBg = pal.accentSoft
-					case r.Hovered():
-						rowBg = pal.surfaceHover
-					}
+						}
+						info := mygoui.Column().Key("queue-row-main").
+							Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Height(style.Fill), style.Justify(style.Center), style.Overflow(style.ClipX), style.Gap(2), style.Cursor(style.CursorPointer))
 
-					mygoui.Row(rc).
-						FillWidth().
-						Height(50).
-						Padding(0, 24, 0, 18).
-						Gap(8).
-						AlignItems(mygoui.Center).
-						Background(toColor(rowBg)).
-						Children(func() {
+						info.OnClick(func() { s.dispatch(domain.Action{Kind: domain.ActionPlayQueueIndex, Index: idx}) })
+
+						info.Style(style.Align(style.Stretch)).Children(func() {
+							titleColor := pal.textPrimary
+							if !snap.Playback.Shuffle && idx < curIdx {
+								titleColor = pal.textMuted
+							}
+							weight := 450
 							if isCurrent {
-								mygoui.Box(rc.Key("queue-active-bar")).
-									Absolute().
-									Left(4).
-									Top(14).
-									Width(2.5).
-									Height(22).
-									Radius(tok.Metrics.RadiusPill).
-									IgnoreInput(true).
-									Background(toColor(pal.accent))
+								titleColor = pal.accent
+								weight = 600
 							}
-							info := mygoui.Column(rc.Key("queue-row-main")).
-								Grow(1).
-								Shrink(1).
-								MinWidth(0).
-								FillHeight().
-								Justify(mygoui.Center).
-								ClipX().
-								Gap(2).
-								Cursor(mygoui.CursorPointer)
-							if info.RowClicked() {
-								s.dispatch(domain.Action{Kind: domain.ActionPlayQueueIndex, Index: idx})
-							}
-							info.AlignItems(mygoui.Stretch).Children(func() {
-								titleColor := pal.textPrimary
-								if !snap.Playback.Shuffle && idx < curIdx {
-									titleColor = pal.textMuted
-								}
-								weight := 450
-								if isCurrent {
-									titleColor = pal.accent
-									weight = 600
-								}
-								mygoui.Text(rc, title).
-									FillWidth().
-									SingleLine().
-									FontSize(tok.Metrics.FontSM).
-									FontWeight(weight).
-									TextColor(toColor(titleColor))
-								s.renderTrackMetaLine(rc, tok, pal, tr, artist, "queue", idx)
-							})
 
-							if s.queueTool == "sort" {
-								for _, delta := range []int{-1, 1} {
-									dest := idx + delta
-									arrow, action := "↑", "上移"
-									if delta > 0 {
-										arrow, action = "↓", "下移"
-									}
-									var move func()
-									if dest >= 0 && dest < len(queue) {
-										move = func() {
-											s.dispatch(domain.Action{Kind: domain.ActionMoveQueue, Index: idx, SecondaryID: int64(dest), TrackKey: tr.Key})
-										}
-									}
-									s.renderGhostButton(rc, tok, pal, mp, fmt.Sprintf("queue-move-%d", delta), arrow, action+" "+title, move)
+							mygoui.Text(title).
+								Style(style.Width(style.Fill), style.SingleLine(true), style.FontSize(tok.Metrics.FontSM), style.FontWeight(style.Weight(weight)), style.TextColor(toColor(titleColor)))
+
+							s.renderTrackMetaLine(tok, pal, tr, artist, "queue", idx)
+						})
+
+						if s.queueTool == "sort" {
+							for _, delta := range []int{-1, 1} {
+								dest := idx + delta
+								arrow, action := "↑", "上移"
+								if delta > 0 {
+									arrow, action = "↓", "下移"
 								}
+								var move func()
+								if dest >= 0 && dest < len(queue) {
+									move = func() {
+										s.dispatch(domain.Action{Kind: domain.ActionMoveQueue, Index: idx, SecondaryID: int64(dest), TrackKey: tr.Key})
+									}
+								}
+
+								s.renderGhostButton(tok, pal, mp, fmt.Sprintf("queue-move-%d", delta), arrow, action+" "+title, move)
+							}
+							return
+						}
+						rmKey := fmt.Sprintf("queue-rm-%s-%d", tr.Key, idx)
+						armed := s.confirmActionKey == rmKey && time.Now().Before(s.confirmActionUntil)
+						rmText := "×"
+						rmAria := fmt.Sprintf("从队列移除 %s", title)
+						if armed {
+							rmText = "确认?"
+							rmAria = fmt.Sprintf("再次点击确认从队列移除 %s", title)
+						}
+
+						rm := mygoui.Box().Key("queue-rm").
+							Style(style.NoShrink(true), style.Padding(4, 7, 4, 7), style.Radius(tok.Metrics.RadiusSM), style.Cursor(style.CursorPointer)).
+							Role(mygoui.RoleButton).
+							Label(rmAria).
+							Focusable()
+						if armed {
+							rm.Style(style.Background(toColor(pal.controlHoverBg)))
+						}
+						rm.OnClick(func() {
+							if s.confirmActionKey == rmKey && time.Now().Before(s.confirmActionUntil) {
+								s.confirmActionKey = ""
+								s.confirmActionUntil = time.Time{}
+								s.dispatch(domain.Action{Kind: domain.ActionRemoveQueueIndex, Index: idx})
 								return
 							}
-							rmKey := fmt.Sprintf("queue-rm-%s-%d", tr.Key, idx)
-							armed := s.confirmActionKey == rmKey && time.Now().Before(s.confirmActionUntil)
-							rmText := "×"
-							rmAria := fmt.Sprintf("从队列移除 %s", title)
-							if armed {
-								rmText = "确认?"
-								rmAria = fmt.Sprintf("再次点击确认从队列移除 %s", title)
-							}
-							rm := mygoui.Box(rc.Key("queue-rm")).
-								Shrink(0).
-								Padding(4, 7, 4, 7).
-								Radius(tok.Metrics.RadiusSM).
-								Cursor(mygoui.CursorPointer).
-								Role(mygoui.RoleButton).
-								Label(rmAria).
-								Focusable()
-							if armed {
-								rm.Background(toColor(pal.controlHoverBg))
-							}
-							rm.OnClick(func() {
-								if s.confirmActionKey == rmKey && time.Now().Before(s.confirmActionUntil) {
-									s.confirmActionKey = ""
-									s.confirmActionUntil = time.Time{}
-									s.dispatch(domain.Action{Kind: domain.ActionRemoveQueueIndex, Index: idx})
-									return
-								}
-								s.confirmActionKey = rmKey
-								s.confirmActionUntil = time.Now().Add(confirmActionWindow)
-							})
-							rm.Children(func() {
-								mygoui.Text(rc, rmText).FontSize(13).TextColor(toColor(pal.textMuted))
-							})
-							mygoui.Box(rc).Absolute().Right(24).Bottom(0).Left(18).Height(1).IgnoreInput(true).Background(toColor(pal.divider))
+							s.confirmActionKey = rmKey
+							s.confirmActionUntil = time.Now().Add(confirmActionWindow)
 						})
-				})
+						rm.Children(func() {
+							mygoui.Text(rmText).Style(style.FontSize(13), style.TextColor(toColor(pal.textMuted)))
+						})
+
+						mygoui.Box().Style(style.Position(style.Absolute), style.Right(24), style.Bottom(0), style.Left(18), style.Height(1), style.Background(toColor(pal.divider))).IgnoreInput(true)
+					})
+			}).RowHeight(50).RowLabel(func(k queueRowKey) string { return "队列 " + labels[k.key] }).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill))
+			if s.queueScroll == nil {
+				s.queueScroll = mygoui.NewScrollState()
+			}
+			s.queueList.Key("queue-list").TrackScroll(s.queueScroll)
 		})
 }
 
-func (s *Shell) renderPlaybackSettingsCard(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+func (s *Shell) renderPlaybackSettingsCard(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	cfOn := snap.Settings.CrossfadeEnabled
 	cfLabel := "已关闭"
 	if cfOn {
@@ -1406,104 +1210,102 @@ func (s *Shell) renderPlaybackSettingsCard(c *mygoui.Context, tok theme.Tokens, 
 		decoderInfo = "支持 WAV、FLAC、MP3、Ogg Vorbis、MP4 与 AAC-LC 音频。"
 	}
 
-	s.renderSettingsCard(c, tok, pal, mp, "settings-playback", "播放选项", func() {
-		s.renderSettingRow(c, tok, pal, "row-mini-player", "切歌小窗", "新歌开始播放时显示 5 秒，或常驻桌面。拖动封面或曲名可移动小窗。", func() {
-			mygoui.Row(c.Key("mini-player-modes")).Gap(tok.Metrics.SpaceXS).Children(func() {
+	s.renderSettingsCard(tok, pal, mp, "settings-playback", "播放选项", func() {
+		s.renderSettingRow(tok, pal, "row-mini-player", "切歌小窗", "新歌开始播放时显示 5 秒，或常驻桌面。拖动封面或曲名可移动小窗。", func() {
+			mygoui.Row().Key("mini-player-modes").Style(style.Gap(tok.Metrics.SpaceXS)).Children(func() {
 				for _, option := range []struct {
 					label string
 					mode  domain.MiniPlayerMode
 				}{
 					{"关闭", domain.MiniPlayerOff}, {"切歌时显示", domain.MiniPlayerAuto}, {"常驻", domain.MiniPlayerPinned},
 				} {
-					s.renderChoiceChip(c, tok, pal, mp, "mini-player", "mini-mode-"+string(option.mode), option.label, snap.Settings.MiniPlayerMode == option.mode, func() {
+					s.renderChoiceChip(tok, pal, mp, "mini-player", "mini-mode-"+string(option.mode), option.label, snap.Settings.MiniPlayerMode == option.mode, func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSetMiniPlayerMode, StringValue: string(option.mode)})
 					})
 				}
 			})
 		})
-		s.renderSettingRow(c, tok, pal, "row-crossfade-on", "切歌平滑淡变", "自动切歌时让上一首淡出、下一首淡入；单曲循环与 AB 复读期间不启用。", func() {
+		s.renderSettingRow(tok, pal, "row-crossfade-on", "切歌平滑淡变", "自动切歌时让上一首淡出、下一首淡入；单曲循环与 AB 复读期间不启用。", func() {
 			next := !cfOn
-			s.renderChoiceChip(c, tok, pal, mp, "", "toggle-crossfade", cfLabel, cfOn, func() {
+			s.renderChoiceChip(tok, pal, mp, "", "toggle-crossfade", cfLabel, cfOn, func() {
 				s.dispatch(domain.Action{Kind: domain.ActionSetCrossfadeEnabled, BoolValue: next})
 			})
 		})
 
-		s.renderSettingRow(c, tok, pal, "row-crossfade-sec", "淡变重叠时长", "调整自动切歌时的淡入淡出重叠秒数（0.5–12.0 秒）。", func() {
-			mygoui.Row(c.Key("crossfade-sec-control")).Width(228).Gap(12).AlignItems(mygoui.Center).Children(func() {
-				mygoui.Slider(c.Key("slider-crossfade-sec"), &s.crossfadeVal, 0.5, 12.0).
+		s.renderSettingRow(tok, pal, "row-crossfade-sec", "淡变重叠时长", "调整自动切歌时的淡入淡出重叠秒数（0.5–12.0 秒）。", func() {
+			mygoui.Row().Key("crossfade-sec-control").Style(style.Width(228), style.Gap(12), style.Align(style.Center)).Children(func() {
+				crossfadeValSignal := mygoui.NewSignal(s.crossfadeVal)
+				mygoui.Slider(crossfadeValSignal, 0.5, 12.0).Key("slider-crossfade-sec").OnPress(s.sliderPress).
 					Step(0.5).
-					Grow(1).
+					Style(style.Grow(1)).
 					Label("淡变重叠时长").
 					OnChange(func() {
+						s.crossfadeVal = crossfadeValSignal.Peek()
 						val := math.Round(s.crossfadeVal*2) / 2
 						s.lastSnapCrossfade = val
 						s.dispatch(domain.Action{Kind: domain.ActionSetCrossfadeSec, FloatValue: val})
 					})
-				mygoui.Textf(c, "%.1f s", s.crossfadeVal).
-					Width(44).
-					TextAlign(mygoui.End).
-					FontSize(tok.Metrics.FontSM).
-					TextColor(toColor(pal.textSecondary))
+
+				mygoui.Textf("%.1f s", crossfadeValSignal).
+					Style(style.Width(44), style.TextAlign(style.End), style.FontSize(tok.Metrics.FontSM), style.TextColor(toColor(pal.textSecondary)))
 			})
 		})
 
-		mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
+		mygoui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(toColor(pal.divider))).Style(mp.surfaceColors.attr())
 
 		devicePauseOn := snap.Settings.AutoPauseOnDeviceLost
 		devicePauseLabel := "已关闭"
 		if devicePauseOn {
 			devicePauseLabel = "已开启"
 		}
-		s.renderSettingRow(c, tok, pal, "row-device-pause", "输出设备断开时自动暂停", "蓝牙耳机断连或音频输出设备被拔除时立即暂停播放，避免声音突然外放；手动切换设备不会暂停。", func() {
+		s.renderSettingRow(tok, pal, "row-device-pause", "输出设备断开时自动暂停", "蓝牙耳机断连或音频输出设备被拔除时立即暂停播放，避免声音突然外放；手动切换设备不会暂停。", func() {
 			next := !devicePauseOn
-			s.renderChoiceChip(c, tok, pal, mp, "", "toggle-device-pause", devicePauseLabel, devicePauseOn, func() {
+			s.renderChoiceChip(tok, pal, mp, "", "toggle-device-pause", devicePauseLabel, devicePauseOn, func() {
 				s.dispatch(domain.Action{Kind: domain.ActionSetAutoPauseOnDeviceLost, BoolValue: next})
 			})
 		})
 
-		mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
+		mygoui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(toColor(pal.divider))).Style(mp.surfaceColors.attr())
 
-		mygoui.Text(c.Key("decoder-status"), decoderInfo).
-			FontSize(tok.Metrics.FontXS).
-			TextColor(toColor(pal.textMuted)).
-			LineHeight(1.5)
+		mygoui.Text(decoderInfo).Key("decoder-status").
+			Style(style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textMuted)), style.LineHeight(1.5))
 	})
 }
 
-func (s *Shell) renderCacheSettingsCard(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+func (s *Shell) renderCacheSettingsCard(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	usageDesc := fmt.Sprintf("当前占用 %s · %d 项（在线播放的临时缓存）。", formatBytes(snap.Cache.UsedBytes), snap.Cache.EntryCount)
-	s.renderSettingsCard(c, tok, pal, mp, "settings-cache", "在线音频缓存", func() {
-		s.renderSettingRow(c, tok, pal, "row-cache-cap", "在线音频缓存上限", usageDesc, func() {
-			mygoui.Row(c.Key("cache-cap-control")).Width(228).Gap(12).AlignItems(mygoui.Center).Children(func() {
-				mygoui.Slider(c.Key("slider-cache-cap"), &s.cacheGBVal, 0.5, 32.0).
+	s.renderSettingsCard(tok, pal, mp, "settings-cache", "在线音频缓存", func() {
+		s.renderSettingRow(tok, pal, "row-cache-cap", "在线音频缓存上限", usageDesc, func() {
+			mygoui.Row().Key("cache-cap-control").Style(style.Width(228), style.Gap(12), style.Align(style.Center)).Children(func() {
+				cacheGBValSignal := mygoui.NewSignal(s.cacheGBVal)
+				mygoui.Slider(cacheGBValSignal, 0.5, 32.0).Key("slider-cache-cap").OnPress(s.sliderPress).
 					Step(0.5).
-					Grow(1).
+					Style(style.Grow(1)).
 					Label("音频缓存上限").
 					OnChange(func() {
+						s.cacheGBVal = cacheGBValSignal.Peek()
 						gb := math.Round(s.cacheGBVal*2) / 2
 						s.lastSnapCacheGB = gb
 						bytes := int64(gb * 1024 * 1024 * 1024)
 						s.dispatch(domain.Action{Kind: domain.ActionSetCacheMaxBytes, Int64Value: bytes})
 					})
-				mygoui.Textf(c, "%.1f GB", s.cacheGBVal).
-					Width(52).
-					TextAlign(mygoui.End).
-					FontSize(tok.Metrics.FontSM).
-					TextColor(toColor(pal.textSecondary))
+
+				mygoui.Textf("%.1f GB", cacheGBValSignal).
+					Style(style.Width(52), style.TextAlign(style.End), style.FontSize(tok.Metrics.FontSM), style.TextColor(toColor(pal.textSecondary)))
 			})
 		})
 
-		s.renderSettingRow(c, tok, pal, "row-cache-actions", "缓存目录管理", snap.Storage.CacheDir, func() {
-			mygoui.Row(c.Key("cache-action-buttons")).Gap(8).AlignItems(mygoui.Center).Children(func() {
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-pick-cache-dir", "更改目录", false, func() {
+		s.renderSettingRow(tok, pal, "row-cache-actions", "缓存目录管理", snap.Storage.CacheDir, func() {
+			mygoui.Row().Key("cache-action-buttons").Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				s.renderChoiceChip(tok, pal, mp, "", "btn-pick-cache-dir", "更改目录", false, func() {
 					s.dispatch(domain.Action{Kind: domain.ActionPickCacheDir})
 				})
 				if snap.Settings.CacheDir != "" {
-					s.renderGhostButton(c, tok, pal, mp, "btn-reset-cache-dir", "恢复默认", "恢复默认缓存目录", func() {
+					s.renderGhostButton(tok, pal, mp, "btn-reset-cache-dir", "恢复默认", "恢复默认缓存目录", func() {
 						s.dispatch(domain.Action{Kind: domain.ActionResetCacheDir})
 					})
 				}
-				s.renderConfirmDangerButton(c, tok, pal, mp, "btn-clear-cache", "清空缓存", "确认清空？", "清空在线音频缓存", func() {
+				s.renderConfirmDangerButton(tok, pal, mp, "btn-clear-cache", "清空缓存", "确认清空？", "清空在线音频缓存", func() {
 					s.dispatch(domain.Action{Kind: domain.ActionClearAudioCache})
 				})
 			})

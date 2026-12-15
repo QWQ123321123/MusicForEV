@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 
+	"github.com/egoist/mygo/style"
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 	"musicforev/internal/theme"
@@ -52,7 +53,7 @@ func trackDownloadAction(rec domain.DownloadRecord, tr domain.Track) (text, shor
 	return "下载", "↓", "下载", domain.Action{Kind: domain.ActionDownloadTrack, Track: &tr}
 }
 
-func (s *Shell) renderDownloadAction(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, prefix string, tr domain.Track, compact bool) {
+func (s *Shell) renderDownloadAction(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, prefix string, tr domain.Track, compact bool) {
 	text, short, label, action := trackDownloadAction(snap.DownloadByKey[tr.Key], tr)
 	if label == "" {
 		return
@@ -60,12 +61,12 @@ func (s *Shell) renderDownloadAction(c *mygoui.Context, tok theme.Tokens, pal ui
 	if compact {
 		text = short
 	}
-	s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("%s-dl-%s", prefix, tr.Key), text, label+" "+trackDisplayTitle(tr), func() { s.dispatch(action) })
+	s.renderGhostButton(tok, pal, mp, fmt.Sprintf("%s-dl-%s", prefix, tr.Key), text, label+" "+trackDisplayTitle(tr), func() { s.dispatch(action) })
 }
 
 // renderDownloadSettingsCard exposes the shared online quality, download root
 // and live queue state. It only reads the snapshot and dispatches actions.
-func (s *Shell) renderDownloadSettingsCard(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+func (s *Shell) renderDownloadSettingsCard(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	quality := snap.Settings.StreamQuality
 	if !quality.Valid() {
 		quality = domain.DefaultStreamQuality
@@ -87,65 +88,65 @@ func (s *Shell) renderDownloadSettingsCard(c *mygoui.Context, tok theme.Tokens, 
 		}
 	}
 
-	s.renderSettingsCard(c, tok, pal, mp, "settings-downloads", "在线音质与下载", func() {
-		s.renderSettingRow(c, tok, pal, "row-stream-quality", "在线音质", "播放与下载共用；音源不提供所选档位时会自动降级到较高音质。", func() {
-			mygoui.Row(c.Key("stream-quality-group")).Gap(6).Children(func() {
+	s.renderSettingsCard(tok, pal, mp, "settings-downloads", "在线音质与下载", func() {
+		s.renderSettingRow(tok, pal, "row-stream-quality", "在线音质", "播放与下载共用；音源不提供所选档位时会自动降级到较高音质。", func() {
+			mygoui.Row().Key("stream-quality-group").Style(style.Gap(6)).Children(func() {
 				for _, opt := range []domain.StreamQuality{
 					domain.StreamQualityStandard,
 					domain.StreamQualityHigh,
 					domain.StreamQualityLossless,
 				} {
 					q := opt
-					s.renderChoiceChip(c, tok, pal, mp, "stream-quality", "quality-"+string(q), streamQualityLabel(q), quality == q, func() {
+					s.renderChoiceChip(tok, pal, mp, "stream-quality", "quality-"+string(q), streamQualityLabel(q), quality == q, func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSetStreamQuality, StringValue: string(q)})
 					})
 				}
 			})
 		})
 
-		mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
+		mygoui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(toColor(pal.divider))).Style(mp.surfaceColors.attr())
 
-		s.renderSettingRow(c, tok, pal, "row-download-dir", "下载目录", snap.Storage.DownloadDir, func() {
-			mygoui.Row(c.Key("download-dir-actions")).Gap(8).AlignItems(mygoui.Center).Children(func() {
-				s.renderGhostButton(c, tok, pal, mp, "btn-download-dir-pick", "更改目录", "更改下载目录", func() {
+		s.renderSettingRow(tok, pal, "row-download-dir", "下载目录", snap.Storage.DownloadDir, func() {
+			mygoui.Row().Key("download-dir-actions").Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				s.renderGhostButton(tok, pal, mp, "btn-download-dir-pick", "更改目录", "更改下载目录", func() {
 					s.dispatch(domain.Action{Kind: domain.ActionPickDownloadDir})
 				})
 				if snap.Settings.DownloadDir != "" {
-					s.renderGhostButton(c, tok, pal, mp, "btn-download-dir-reset", "恢复默认", "恢复默认下载目录", func() {
+					s.renderGhostButton(tok, pal, mp, "btn-download-dir-reset", "恢复默认", "恢复默认下载目录", func() {
 						s.dispatch(domain.Action{Kind: domain.ActionResetDownloadDir})
 					})
 				}
-				s.renderGhostButton(c, tok, pal, mp, "btn-download-dir-open", "打开目录", "打开下载目录", func() {
+				s.renderGhostButton(tok, pal, mp, "btn-download-dir-open", "打开目录", "打开下载目录", func() {
 					s.dispatch(domain.Action{Kind: domain.ActionOpenDownloadDir})
 				})
 			})
 		})
 
-		mygoui.Box(c).FillWidth().Height(1).Background(toColor(pal.divider)).Transition(mp.surfaceColors)
+		mygoui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(toColor(pal.divider))).Style(mp.surfaceColors.attr())
 
 		summary := fmt.Sprintf("已完成 %d 首", completed)
 		if queued > 0 {
 			summary += fmt.Sprintf(" · 排队 %d 首", queued)
 		}
 		if len(active) == 0 && len(failed) == 0 {
-			s.renderSettingRow(c, tok, pal, "row-download-queue", "下载任务", summary+"。在曲目详情、搜索与合集页可随时下载。", func() {
-				s.renderGhostButton(c, tok, pal, mp, "btn-download-open", "打开下载目录", "打开下载目录", func() {
+			s.renderSettingRow(tok, pal, "row-download-queue", "下载任务", summary+"。在曲目详情、搜索与合集页可随时下载。", func() {
+				s.renderGhostButton(tok, pal, mp, "btn-download-open", "打开下载目录", "打开下载目录", func() {
 					s.dispatch(domain.Action{Kind: domain.ActionOpenDownloadDir})
 				})
 			})
 			return
 		}
 
-		mygoui.Column(c.Key("download-jobs")).FillWidth().Gap(8).Children(func() {
-			mygoui.Text(c, summary).FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+		mygoui.Column().Key("download-jobs").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			mygoui.Text(summary).Style(style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textMuted)))
 			for i, rec := range active {
 				job := rec
-				mygoui.Row(c.Key(fmt.Sprintf("download-active-%d", i))).FillWidth().Gap(10).AlignItems(mygoui.Center).Children(func() {
-					mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-						mygoui.Text(c, job.Title).FillWidth().SingleLine().FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textPrimary))
-						mygoui.Progress(c.Key(fmt.Sprintf("download-progress-%d", i)), downloadProgressRatio(job)).FillWidth()
+				mygoui.Row().Key(fmt.Sprintf("download-active-%d", i)).Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+					mygoui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+						mygoui.Text(job.Title).Style(style.Width(style.Fill), style.SingleLine(true), style.FontSize(tok.Metrics.FontSM), style.TextColor(toColor(pal.textPrimary)))
+						mygoui.ProgressBar(downloadProgressRatio(job)).Key(fmt.Sprintf("download-progress-%d", i)).Style(style.Width(style.Fill))
 					})
-					s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("download-cancel-%d", i), "取消", "取消下载 "+job.Title, func() {
+					s.renderGhostButton(tok, pal, mp, fmt.Sprintf("download-cancel-%d", i), "取消", "取消下载 "+job.Title, func() {
 						s.dispatch(domain.Action{Kind: domain.ActionCancelDownload, TrackKey: job.TrackKey})
 					})
 				})
@@ -159,12 +160,12 @@ func (s *Shell) renderDownloadSettingsCard(c *mygoui.Context, tok theme.Tokens, 
 				if job.Downloaded > 0 {
 					desc = fmt.Sprintf("已保留 %.1f MB · %s", float64(job.Downloaded)/(1024*1024), desc)
 				}
-				s.renderSettingRow(c, tok, pal, fmt.Sprintf("download-failed-%d", i), job.Title, desc, func() {
-					s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("download-retry-%d", i), "重试", "重新下载 "+job.Title, func() {
+				s.renderSettingRow(tok, pal, fmt.Sprintf("download-failed-%d", i), job.Title, desc, func() {
+					s.renderGhostButton(tok, pal, mp, fmt.Sprintf("download-retry-%d", i), "重试", "重新下载 "+job.Title, func() {
 						s.dispatch(domain.Action{Kind: domain.ActionRetryDownload, TrackKey: job.TrackKey})
 					})
 					if job.FilePath != "" {
-						s.renderGhostButton(c, tok, pal, mp, fmt.Sprintf("download-discard-%d", i), "取消", "取消下载 "+job.Title, func() { s.dispatch(domain.Action{Kind: domain.ActionCancelDownload, TrackKey: job.TrackKey}) })
+						s.renderGhostButton(tok, pal, mp, fmt.Sprintf("download-discard-%d", i), "取消", "取消下载 "+job.Title, func() { s.dispatch(domain.Action{Kind: domain.ActionCancelDownload, TrackKey: job.TrackKey}) })
 					}
 				})
 			}

@@ -5,12 +5,12 @@
 ## 1. 技术基线与硬性约束
 
 - **应用名称**：`MusicForEV`
-- **框架与版本锁定**：`github.com/egoist/mygo v0.11.1`（纯 Go Native UI，即时模式 `ui.View`）。
-  - **禁止**未经用户明确同意升级/切换 `mygo` 版本（尤其是不要混入 `v1.0.0-beta.x` 的 Signal API）。
+- **框架与版本锁定**：`github.com/egoist/mygo v1.0.0-beta.13`（纯 Go Native UI，响应式 `ui.View` 与 Signal，预发布版）。
+  - **禁止**未经用户明确同意升级/切换 `mygo` 版本，不要混用 0.x 即时模式 API。
   - **禁止**引入 WebView 作为主界面渲染方案，或引入 Node/Bun 作为桌面运行时依赖。
 - **Go 与构建模式**：Go `1.27.3+`，桌面端必须保持 `CGO_ENABLED=0` 可编译、可测试。
 - **API 核验**：调用或修改任何 MyGo API 之前，必须先核对本地 pinned 源码（通过 `go list -m -f '{{.Dir}}' github.com/egoist/mygo` 定位），不得凭记忆猜测签名或行为。
-- **优先复用框架能力**：音频播放与峰值（`mygo/audio`）、跨平台着色器（`mygo/ui/shader`）、媒体键/SMTC（`mygo.NowPlaying`）、托盘、全局快捷键、机密存储、文件监视、系统对话框、窗口状态存储（`WindowStateStore`）均优先复用 `mygo v0.11.1` 内置 API，避免引入重复第三方库。
+- **优先复用框架能力**：音频播放与峰值（`mygo/audio`）、跨平台着色器（`mygo/ui/shader`）、媒体键/SMTC（`mygo.NowPlaying`）、托盘、全局快捷键、机密存储、文件监视、系统对话框、窗口状态存储（`WindowStateStore`）均优先复用 `mygo v1.0.0-beta.13` 内置 API，避免引入重复第三方库。
 - **开源协议与许可红线**：主仓库源码采用 **MIT** 协议。已批准默认启用 `github.com/egoist/mygo/audio/aac`（底层 `go-aac` 为 LGPL 2.1+，且不支持 HE-AAC），但**必须**隔离在 `//go:build !noaac` 文件中，并在仓库维护 `THIRD_PARTY_NOTICES.md` 说明 LGPL 2.1+ 条款与 `-tags noaac` 重编译方式。除已批准的 `audio/aac` 外，不得擅自引入其他 GPL/LGPL/AGPL 依赖；新增第三方 Go 依赖必须保持最小化、无 CGO，并在说明中标注用途与协议。
 - **数据路径与便携约定**：默认使用标准系统目录（配置/SQLite/插件/主题在 `AppData`，在线音频 LRU 缓存在 `LocalAppData` 且支持用户自定义路径）；检测到程序同级存在 `portable.flag` 时统一切换至 `./data`。禁止在业务代码中硬编码相对工作目录或 `%AppData%` 字符串，统一经路径解析模块获取。
 
@@ -36,26 +36,23 @@ main.go
 - `internal/player`：只消费 `domain.Track` 与统一 `audio.Decoder` / `io.ReadSeeker`，不感知具体音源是本地文件还是第三方插件；启动播放前配置 `audio.SetLatency(audio.LatencyPlayback)`。
 - `internal/source` 与 `internal/plugin`：所有音源与在线歌词必须实现 `internal/source` 统一接口，插件运行时不得向上反向依赖 `internal/ui` 或 `internal/player`。
 
-## 3. MyGo v0.11.1 原生 UI 与并发铁律
+## 3. MyGo v1.0.0-beta.13 原生 UI 与并发铁律
 
-- **禁止持久化短暂构建对象**：
-  - 不得把 `*ui.Context`、`ui.Element` 或 custom parts 存入应用结构体、闭包外部或 goroutine。
-  - 仅保存领域数据、widget 状态、`ui.Handle` 以及通过 `c.Services()` 获取的服务句柄。
-- **稳定身份与焦点管理**：
-  - 使用 `.Bind(&handle)` 绑定持久身份；在输入回调中用 `handle.Bounds(c)` 查询已提交几何，不得捕获旧构建的 `Element`。
-  - 所有带状态控件与动态兄弟节点在构建前赋予唯一稳定 `c.Key(key)`；容器 `.Key(key)` 必须写在子元素和局部状态之前。
-  - 列表控件须在 `.Rows` 之前完成配置并使用 `.ItemKey`；行态样式使用 `ui.ListRow.Selected()/ListFocused()/Hovered()/Pressed()/PointerPosition()`，避免在内层元素调用 `Hovered()/Pressed()` 抢占行点击。
-  - 需要通过模型数据驱动焦点时使用 `.FocusBind`，局部/作用域快捷键使用 `handle.OnShortcut` 或 `c.OnShortcut`。
-- **渲染纯净无副作用**：
-  - 单次事件可能触发同一视图多次重建。严禁在 `view(c *ui.Context)` 渲染过程中无条件发起网络请求、扫库、解码图片/音频、写库或启动 goroutine；副作用只能由显式动作处理器或带防重守卫的后台 job 触发。
-  - 绑定字段优先直接指向持久化模型状态；修改正在构建的集合时使用延迟动作。
+- **视图与生命周期**：
+  - `ui.View` 使用 `func()`，每次窗口挂载执行一次；结构变化使用 `ui.Show`、`ui.For` 或局部 `ui.DynamicOn`。事件处理器只更新状态，不在其中创建元素。
+  - 元素引用或 `.Ref(&el)` 仅在挂载期有效，使用前按需检查 `Valid()`；用 `ui.OnCleanup` 清理组件资源。禁止在后台线程调用 `ui.Current()`、操作元素或读写 Signal。
+- **信号、身份与输入**：
+  - 属性绑定通过 `Get()` 订阅 Signal，单次读取用 `Peek()` 或 `ui.Untrack`；不得在绑定或 memo 中写信号。派生值优先使用 `ui.NewMemo`，集合更新须写时复制。
+  - 动态节点使用稳定业务键，长列表使用虚拟化 `ui.List`。窗口快捷键通过 `ui.Shortcut` 注册，输入框和局部控件优先处理自身按键。拖动滑块时保留指针捕获，松开后再刷新快照。
+  - 宿主发布新快照后在 UI 线程调用相应窗口的 `Refresh`。播放进度、缓冲和能量使用 `PlaybackChanged` 局部更新，不得按播放时钟重建整窗。
+- **渲染纯净无副作用**：禁止在视图构建或绑定中无条件发起网络请求、扫库、解码图片/音频、写库或启动 goroutine；副作用由显式动作处理器或带防重和清理的后台 job 触发。
 - **后台线程与过期结果丢弃**：
   - 扫库、标签解析、封面解码/缩放、主色提取、`audio.ReadPeaks`、SQLite 查询、Range 网络缓冲与插件 JS 执行必须全部放在 UI 主线程之外。
   - 后台结果通过 `Window.Update` 异步提交到主线程模型；`Invalidate` 仅用于请求重绘，不替代同步写入。
   - 切歌、切换搜索词、切换页面或关闭窗口时，必须取消对应 `context.Context` 并校验单调递增的 `generation`，立即丢弃过期结果并释放句柄/解码器。
 - **绘制性能与低功耗**：
-  - `Draw` 回调只负责绘制，不得在其中分配大缓冲区或执行 I/O。
-  - 流体着色器、黑胶旋转、逐字歌词等动画仅在播放中、过渡中且窗口可见时调用 `p.AnimationFrame()`；暂停或隐藏后必须停止高频重绘，并尊重“减弱动态效果”/低功耗设置。
+  - `Draw` 回调只负责绘制，不自动订阅信号，按需通过 `Effect` 或 `Watch` 调用元素的 `Repaint()`，不得在其中分配大缓冲区或执行 I/O。
+  - 流体着色器、黑胶旋转、逐字歌词等动画仅在播放中、过渡中且窗口可见时使用 `ui.OnFrame` 或 `p.AnimationFrame()`；暂停或隐藏后必须停止高频重绘，并尊重“减弱动态效果”/低功耗设置。
   - 桌面悬浮歌词窗口采用独立无边框透明置顶窗口，锁定点击穿透（`IgnoreMouseEvents`）时必须始终保留全局快捷键与托盘解锁入口。
   - 切歌小窗使用配置 v2 可选字段 `mini_player_mode`（缺省或空串为关闭，`auto` 为切歌时显示，`pinned` 为常驻）。通过 `ShowInactive` 显示，自动模式按成功播放的新曲目计时 5 秒，超时回调通过 `Window.Update` 校验 `generation`。两个桌面浮窗共用 `Controller.OverlaySnapshot()`，其中当前曲目与歌词只读共享，禁止原地修改。
 

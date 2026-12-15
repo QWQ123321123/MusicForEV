@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"time"
+
+	s "github.com/egoist/mygo/style"
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 	"musicforev/internal/theme"
-	"time"
 )
 
 // ThemeResolver resolves built-in and hot-reloaded custom JSON theme tokens without exposing file I/O to internal/ui.
@@ -123,20 +125,22 @@ func applyBackdropTextShadow(el mygoui.Element, pal uiPalette, blur float32) myg
 	if !pal.hasWallpaper {
 		return el
 	}
-	return el.TextShadow(0, 1, blur, toColor(pal.textShadow))
+
+	return el.Style(mygoui.TextShadow(0, 1, blur, toColor(pal.textShadow)))
 }
 
-func toColor(c theme.Color) mygoui.Color {
+func toColor(c theme.Color) s.Color {
 	if c.A >= 1 {
-		return mygoui.RGB(c.R, c.G, c.B)
+		return s.RGB(c.R, c.G, c.B)
 	}
 	if c.A <= 0 {
-		return mygoui.RGBA(c.R, c.G, c.B, 0)
+		return s.RGBA(c.R, c.G, c.B, 0)
 	}
-	return mygoui.RGBA(c.R, c.G, c.B, c.A)
+	return s.RGBA(c.R, c.G, c.B, c.A)
 }
 
-func applyUITheme(c *mygoui.Context, tok theme.Tokens) {
+func applyUITheme(tok theme.Tokens) {
+	c := mygoui.Current()
 	var base *mygoui.Theme
 	if tok.IsDark() {
 		base = mygoui.DarkTheme()

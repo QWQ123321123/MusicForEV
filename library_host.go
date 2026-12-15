@@ -21,7 +21,7 @@ import (
 // cross-source playlists, smart playlist compilation, transactional relink, incremental listening
 // statistics, and sanitized JSON backup import/export) off the UI main thread.
 type libraryHost struct {
-	win     *mygo.Window
+	win     *mainWindow
 	st      *store.Store
 	ctrl    *app.Controller
 	audHost *audioHost
@@ -43,7 +43,7 @@ type libraryHost struct {
 	jobs     sync.WaitGroup
 }
 
-func newLibraryHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, audHost *audioHost) *libraryHost {
+func newLibraryHost(win *mainWindow, st *store.Store, ctrl *app.Controller, audHost *audioHost) *libraryHost {
 	return &libraryHost{
 		win:     win,
 		st:      st,
@@ -804,7 +804,7 @@ func (h *libraryHost) exportBackup() {
 	go func() {
 		defaultName := fmt.Sprintf("MusicForEV-backup-%s.json", time.Now().Format("20060102"))
 		target, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-			Parent:      h.win,
+			Parent:      h.win.Window,
 			Title:       "导出曲库备份",
 			DefaultPath: defaultName,
 			Filters:     []mygo.FileFilter{{Name: "备份文件", Extensions: []string{"json"}}},
@@ -837,7 +837,7 @@ func (h *libraryHost) importBackup(restore bool) {
 			path = h.st.BackupDir()
 		}
 		selected, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent: h.win,
+			Parent: h.win.Window,
 			Title:  title, DefaultPath: path,
 			Filters: []mygo.FileFilter{{Name: "备份文件", Extensions: []string{"json"}}},
 		})

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 	"musicforev/internal/theme"
@@ -13,7 +14,8 @@ import (
 
 // The engine owns the five-second undo window. Success messages have their
 // own UI clock and may expire without changing the persistent error banner.
-func (s *Shell) renderPlaybackFeedback(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+func (s *Shell) renderPlaybackFeedback(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+	c := mygoui.Current()
 	now := c.Now()
 	if snap.ToastID != s.toastID {
 		s.toastID = snap.ToastID
@@ -30,24 +32,27 @@ func (s *Shell) renderPlaybackFeedback(c *mygoui.Context, tok theme.Tokens, pal 
 	case undo:
 		text = "已清空播放队列"
 	case p.LoadError != "" && p.Current != nil && p.LoadErrorID != s.dismissedFailureID:
-		s.renderPlaybackFailure(c, tok, pal, mp, snap)
+		s.renderPlaybackFailure(tok, pal, mp, snap)
 		return
 	case text == "" || !now.Before(s.toastUntil):
 		return
 	default:
-		c.After(s.toastUntil.Sub(now))
+
+		mygoui.OnCleanup(c.After(s.toastUntil.Sub(now), s.Refresh))
 	}
-	w, _ := c.Size()
+
+	w, _ := windowSize()
 	limit := min(w/2, m.FontBody*32)
-	mygoui.Row(c.Key("playback-feedback")).Absolute().ZIndex(24).Left(m.SpaceLG).Bottom(m.PlayerBarHeight+m.SpaceMD).MaxWidth(limit).IgnoreInput(!undo).AlignItems(mygoui.Center).Gap(m.SpaceSM).Padding(m.SpaceSM, m.SpaceMD).Radius(m.RadiusMD).Border(1, toColor(pal.border)).Background(toColor(pal.drawerBg)).Children(func() {
-		mygoui.Text(c.Key("feedback-text"), text).MinWidth(0).Shrink(1).SingleLine().Ellipsis("…").FontSize(m.FontSM).TextColor(toColor(pal.textPrimary))
+
+	mygoui.Row().Key("playback-feedback").Style(style.Position(style.Absolute), style.ZIndex(24), style.Left(m.SpaceLG), style.Bottom(m.PlayerBarHeight+m.SpaceMD), style.MaxWidth(limit), style.Align(style.Center), style.Gap(m.SpaceSM), style.Padding(m.SpaceSM, m.SpaceMD), style.Radius(m.RadiusMD), style.BorderWidth(1), style.BorderColor(toColor(pal.border)), style.Background(toColor(pal.drawerBg))).IgnoreInput(!undo).Children(func() {
+		mygoui.Text(text).Key("feedback-text").Style(style.MinWidth(0), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"), style.FontSize(m.FontSM), style.TextColor(toColor(pal.textPrimary)))
 		if undo {
-			s.renderChoiceChip(c, tok, pal, mp, "", "undo-queue", "撤销", true, func() { s.dispatch(domain.Action{Kind: domain.ActionUndoClearQueue, Int64Value: int64(p.UndoClearID)}) })
+			s.renderChoiceChip(tok, pal, mp, "", "undo-queue", "撤销", true, func() { s.dispatch(domain.Action{Kind: domain.ActionUndoClearQueue, Int64Value: int64(p.UndoClearID)}) })
 		}
 	})
 }
 
-func (s *Shell) renderQueueTools(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, p domain.PlaybackSnapshot) {
+func (s *Shell) renderQueueTools(tok theme.Tokens, pal uiPalette, mp motionProfile, p domain.PlaybackSnapshot) {
 	m := tok.Metrics
 	toggle := func(tool string) {
 		if s.queueTool == tool {
@@ -56,19 +61,20 @@ func (s *Shell) renderQueueTools(c *mygoui.Context, tok theme.Tokens, pal uiPale
 			s.queueTool = tool
 		}
 	}
-	mygoui.Column(c.Key("queue-tools")).FillWidth().Shrink(0).Padding(m.SpaceXS, m.SpaceSM).Gap(m.SpaceXS).Children(func() {
-		mygoui.Row(c.Key("queue-toolbar")).FillWidth().Wrap().AlignItems(mygoui.Center).Children(func() {
+
+	mygoui.Column().Key("queue-tools").Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(m.SpaceXS, m.SpaceSM), style.Gap(m.SpaceXS)).Children(func() {
+		mygoui.Row().Key("queue-toolbar").Style(style.Width(style.Fill), style.Wrap(true), style.Align(style.Center)).Children(func() {
 			if len(p.Queue) > 0 {
-				s.renderGhostButton(c, tok, pal, mp, "queue-locate", "定位", "定位当前曲目", func() { s.queueList.ScrollTo(p.QueueIndex, mygoui.Center) })
-				s.renderGhostButton(c, tok, pal, mp, "queue-unique", "去重", "队列去重", func() { s.dispatch(domain.Action{Kind: domain.ActionDedupeQueue}) })
+				s.renderGhostButton(tok, pal, mp, "queue-locate", "定位", "定位当前曲目", func() { s.queueList.ScrollTo(p.QueueIndex, style.Center) })
+				s.renderGhostButton(tok, pal, mp, "queue-unique", "去重", "队列去重", func() { s.dispatch(domain.Action{Kind: domain.ActionDedupeQueue}) })
 				order := "排序"
 				if s.queueTool == "sort" {
 					order = "完成"
 				}
-				s.renderGhostButton(c, tok, pal, mp, "queue-sort", order, "调整队列顺序", func() { toggle("sort") })
-				s.renderGhostButton(c, tok, pal, mp, "queue-save", "存歌单", "保存队列为歌单", func() { toggle("save") })
+				s.renderGhostButton(tok, pal, mp, "queue-sort", order, "调整队列顺序", func() { toggle("sort") })
+				s.renderGhostButton(tok, pal, mp, "queue-save", "存歌单", "保存队列为歌单", func() { toggle("save") })
 			}
-			s.renderGhostButton(c, tok, pal, mp, "queue-sleep", "定时", "睡眠定时器", func() { toggle("sleep") })
+			s.renderGhostButton(tok, pal, mp, "queue-sleep", "定时", "睡眠定时器", func() { toggle("sleep") })
 		})
 		if p.SleepMode != domain.SleepOff {
 			caption := "本曲结束后停止"
@@ -81,14 +87,15 @@ func (s *Shell) renderQueueTools(c *mygoui.Context, tok theme.Tokens, pal uiPale
 			case domain.SleepQueue:
 				caption = "队列播完后停止"
 			}
-			mygoui.Row(c.Key("sleep-status")).FillWidth().AlignItems(mygoui.Center).Children(func() {
-				mygoui.Text(c, caption).Grow(1).FontSize(m.FontSM).TextColor(toColor(pal.accent))
-				s.renderGhostButton(c, tok, pal, mp, "sleep-cancel", "取消定时", "取消定时", func() { s.dispatch(domain.Action{Kind: domain.ActionSetSleepTimer}) })
+			mygoui.Row().Key("sleep-status").Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+				mygoui.Text(caption).Style(style.Grow(1), style.FontSize(m.FontSM), style.TextColor(toColor(pal.accent)))
+				s.renderGhostButton(tok, pal, mp, "sleep-cancel", "取消定时", "取消定时", func() { s.dispatch(domain.Action{Kind: domain.ActionSetSleepTimer}) })
 			})
 		}
 		if s.queueTool == "sleep" {
-			s.renderSleepTools(c, tok, pal, mp, p)
+			s.renderSleepTools(tok, pal, mp, p)
 		}
+
 		if s.queueTool == "save" && len(p.Queue) > 0 {
 			save := func() {
 				name := strings.TrimSpace(s.queuePlaylistName)
@@ -98,32 +105,36 @@ func (s *Shell) renderQueueTools(c *mygoui.Context, tok theme.Tokens, pal uiPale
 					s.queueTool = ""
 				}
 			}
-			mygoui.Row(c.Key("queue-save-form")).FillWidth().Gap(m.SpaceXS).AlignItems(mygoui.Center).Children(func() {
-				mygoui.TextInput(c.Key("queue-name"), &s.queuePlaylistName).MinWidth(0).Grow(1).Placeholder("歌单名称").Label("队列歌单名称").OnSubmit(save)
+
+			mygoui.Row().Key("queue-save-form").Style(style.Width(style.Fill), style.Gap(m.SpaceXS), style.Align(style.Center)).Children(func() {
+				s.draftInput(&s.queuePlaylistName, mygoui.TextInput).Placeholder("歌单名称").OnSubmit(save).Key("queue-name").Style(style.MinWidth(0), style.Grow(1)).Label("队列歌单名称")
 				var submit func()
 				if strings.TrimSpace(s.queuePlaylistName) != "" {
 					submit = save
 				}
-				s.renderChoiceChip(c, tok, pal, mp, "", "queue-create", "保存歌单", true, submit)
+				s.renderChoiceChip(tok, pal, mp, "", "queue-create", "保存歌单", true, submit)
 			})
 		}
 	})
 }
 
-func (s *Shell) renderSleepTools(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, p domain.PlaybackSnapshot) {
+func (s *Shell) renderSleepTools(tok theme.Tokens, pal uiPalette, mp motionProfile, p domain.PlaybackSnapshot) {
 	m := tok.Metrics
 	start := func(mode domain.SleepMode, n int) {
 		s.queueTool = ""
 		s.dispatch(domain.Action{Kind: domain.ActionSetSleepTimer, StringValue: string(mode), Index: n, BoolValue: mode == domain.SleepMinutes && s.sleepFade})
 	}
-	mygoui.Column(c.Key("sleep-editor")).FillWidth().Gap(m.SpaceXS).Padding(m.SpaceXS).Children(func() {
-		mygoui.Text(c, "睡眠定时器 · 分钟").FontSize(m.FontSM).FontWeight(600).TextColor(toColor(pal.textPrimary))
-		mygoui.Row(c.Key("sleep-presets")).FillWidth().Wrap().Gap(m.SpaceXS).Children(func() {
+
+	mygoui.Column().Key("sleep-editor").Style(style.Width(style.Fill), style.Gap(m.SpaceXS), style.Padding(m.SpaceXS)).Children(func() {
+		mygoui.Text("睡眠定时器 · 分钟").Style(style.FontSize(m.FontSM), style.FontWeight(600), style.TextColor(toColor(pal.textPrimary)))
+
+		mygoui.Row().Key("sleep-presets").Style(style.Width(style.Fill), style.Wrap(true), style.Gap(m.SpaceXS)).Children(func() {
 			for _, n := range []int{15, 30, 45, 60, 90} {
-				s.renderChoiceChip(c, tok, pal, mp, "", fmt.Sprintf("sleep-%d", n), strconv.Itoa(n), false, func() { start(domain.SleepMinutes, n) })
+				s.renderChoiceChip(tok, pal, mp, "", fmt.Sprintf("sleep-%d", n), strconv.Itoa(n), false, func() { start(domain.SleepMinutes, n) })
 			}
 		})
-		mygoui.Row(c.Key("sleep-custom")).FillWidth().AlignItems(mygoui.Center).Gap(m.SpaceXS).Children(func() {
+
+		mygoui.Row().Key("sleep-custom").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(m.SpaceXS)).Children(func() {
 			n, err := strconv.Atoi(strings.TrimSpace(s.sleepInput))
 			valid := err == nil && n > 0 && n <= 1440
 			submit := func() {
@@ -131,18 +142,19 @@ func (s *Shell) renderSleepTools(c *mygoui.Context, tok theme.Tokens, pal uiPale
 					start(domain.SleepMinutes, n)
 				}
 			}
-			mygoui.TextInput(c.Key("sleep-minutes"), &s.sleepInput).Grow(1).MinWidth(0).Placeholder("自定义 1–1440 分钟").Label("自定义分钟数").OnSubmit(submit)
+
+			s.draftInput(&s.sleepInput, mygoui.TextInput).Placeholder("自定义 1–1440 分钟").OnSubmit(submit).Key("sleep-minutes").Style(style.Grow(1), style.MinWidth(0)).Label("自定义分钟数")
 			var apply func()
 			if valid {
 				apply = submit
 			}
-			s.renderChoiceChip(c, tok, pal, mp, "", "sleep-start", "开始定时", true, apply)
+			s.renderChoiceChip(tok, pal, mp, "", "sleep-start", "开始定时", true, apply)
 		})
-		s.renderChoiceChip(c, tok, pal, mp, "", "sleep-fade", "最后 30 秒渐弱", s.sleepFade, func() { s.sleepFade = !s.sleepFade })
+		s.renderChoiceChip(tok, pal, mp, "", "sleep-fade", "最后 30 秒渐弱", s.sleepFade, func() { s.sleepFade = !s.sleepFade })
 		if len(p.Queue) > 0 {
-			mygoui.Row(c.Key("sleep-ends")).FillWidth().Gap(m.SpaceXS).Wrap().Children(func() {
-				s.renderChoiceChip(c, tok, pal, mp, "", "sleep-track", "本曲结束", p.SleepMode == domain.SleepTrack, func() { start(domain.SleepTrack, 0) })
-				s.renderChoiceChip(c, tok, pal, mp, "", "sleep-queue", "队列结束", p.SleepMode == domain.SleepQueue, func() { start(domain.SleepQueue, 0) })
+			mygoui.Row().Key("sleep-ends").Style(style.Width(style.Fill), style.Gap(m.SpaceXS), style.Wrap(true)).Children(func() {
+				s.renderChoiceChip(tok, pal, mp, "", "sleep-track", "本曲结束", p.SleepMode == domain.SleepTrack, func() { start(domain.SleepTrack, 0) })
+				s.renderChoiceChip(tok, pal, mp, "", "sleep-queue", "队列结束", p.SleepMode == domain.SleepQueue, func() { start(domain.SleepQueue, 0) })
 			})
 		}
 	})

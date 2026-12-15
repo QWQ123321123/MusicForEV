@@ -13,13 +13,14 @@ func TestMiniPlayerControlsAndReappearance(t *testing.T) {
 	snap.Settings.ReducedMotion = true
 	var last domain.Action
 	closed := 0
-	visible := true
+	visible := mygoui.NewSignal(true)
 	shell := NewShell(func() domain.Snapshot { return snap }, func(a domain.Action) { last = a }, nil)
-	tt := mygoui.NewTester(func(c *mygoui.Context) {
-		if visible {
-			shell.MiniPlayerView(c, func() { closed++ })
-		}
+	tt := mygoui.NewTester(func() {
+		mygoui.Show(visible, func() {
+			shell.MiniPlayerView(func() { closed++ })
+		})
 	}, MiniPlayerWidth, MiniPlayerHeight)
+	defer checkViewBindings(t, tt)
 	if !tt.HasText("未在播放") {
 		t.Fatal(tt.Texts())
 	}
@@ -28,6 +29,7 @@ func TestMiniPlayerControlsAndReappearance(t *testing.T) {
 		t.Fatal("empty queue must disable controls")
 	}
 	snap.Playback = domain.PlaybackSnapshot{Current: &domain.Track{Key: "local:a", Title: strings.Repeat("长歌名", 40), Artist: strings.Repeat("乐队", 50)}, Status: domain.PlaybackPlaying, CanSkip: true, PositionMS: 61000, DurationMS: 210000}
+	shell.Refresh()
 	tt.Frame()
 	if !tt.HasText("1:01 / 3:30") {
 		t.Fatal(tt.Texts())
@@ -49,7 +51,7 @@ func TestMiniPlayerControlsAndReappearance(t *testing.T) {
 	if err := tt.Click("关闭切歌小窗"); err != nil || closed != 1 {
 		t.Fatalf("dismiss: %v %d", err, closed)
 	}
-	visible = false
+	visible.Set(false)
 	tt.Frame()
 	tt.Frame()
 	tt.Key(0, mygoui.KeyEscape)
@@ -59,7 +61,7 @@ func TestMiniPlayerControlsAndReappearance(t *testing.T) {
 	snap.Playback.Status = domain.PlaybackPaused
 	snap.Playback.Current = &domain.Track{Key: "local:b", Title: "第二首", Artist: "另一位歌手"}
 	snap.Settings.ThemeMode = domain.ThemeModeDark
-	visible = true
+	visible.Set(true)
 	tt.Frame()
 	tt.Frame()
 	if !tt.HasText("第二首") || !tt.HasText("另一位歌手") {
@@ -73,6 +75,7 @@ func TestMiniPlayerControlsAndReappearance(t *testing.T) {
 		t.Fatalf("escape after reappearance: %d", closed)
 	}
 	snap.Playback.CanSkip = false
+	shell.Refresh()
 	tt.Frame()
 	last = domain.Action{}
 	_ = tt.Click("小窗下一首")
@@ -80,6 +83,7 @@ func TestMiniPlayerControlsAndReappearance(t *testing.T) {
 		t.Fatal("end of queue still dispatched next")
 	}
 	snap.Playback.LoadError = "unavailable"
+	shell.Refresh()
 	tt.Frame()
 	if !tt.HasText("播放失败") {
 		t.Fatal(tt.Texts())
@@ -93,10 +97,10 @@ func TestMiniPlayerSettingsAndPalette(t *testing.T) {
 			snap.Settings.MiniPlayerMode = domain.MiniPlayerMode(a.StringValue)
 		}
 	}, nil)
-	tt := mygoui.NewTester(func(c *mygoui.Context) {
+	tt := mygoui.NewTester(func() {
 		tok := resolveTokens(nil, snap.Settings, false)
-		applyUITheme(c, tok)
-		s.renderPlaybackSettingsCard(c, tok, resolvePalette(tok, false, false), newMotionProfile(true), snap)
+		applyUITheme(tok)
+		s.renderPlaybackSettingsCard(tok, resolvePalette(tok, false, false), newMotionProfile(true), snap)
 	}, 680, 800)
 	for _, tc := range []struct {
 		label string

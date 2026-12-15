@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	mygoui "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 	"musicforev/internal/domain"
@@ -124,7 +125,7 @@ type fluidState struct {
 	lastColors   [4][3]float32
 }
 
-func (f *fluidState) step(target [4]theme.Color, targetEnergy float32, playing, reduced bool) bool {
+func (f *fluidState) step(now time.Time, target [4]theme.Color, targetEnergy float32, playing, reduced bool) bool {
 	if targetEnergy < 0 {
 		targetEnergy = 0
 	} else if targetEnergy > 1 {
@@ -142,10 +143,9 @@ func (f *fluidState) step(target [4]theme.Color, targetEnergy float32, playing, 
 		f.energy = targetEnergy
 		f.initialized = true
 		f.lastFrame = time.Time{}
-		return false
+		return playing && !reduced
 	}
 
-	now := time.Now()
 	dt := float32(0)
 	if !f.lastFrame.IsZero() {
 		sec := now.Sub(f.lastFrame).Seconds()
@@ -222,10 +222,10 @@ func (f *fluidState) pause() {
 	f.lastFrame = time.Time{}
 }
 
-func (s *Shell) renderFluidBackdrop(c *mygoui.Context, key string, tok theme.Tokens, mp motionProfile, snap domain.Snapshot, zIndex int, alpha float32) {
+func (s *Shell) renderFluidBackdrop(key string, tok theme.Tokens, mp motionProfile, snap domain.Snapshot, zIndex int, alpha float32) {
 	targetColors := theme.ResolveAmbientColors(tok, snap.Ambient, snap.Settings.DynamicCoverColors)
 	isPlaying := snap.Playback.Status == domain.PlaybackPlaying
-	animating := s.fluid.step(targetColors, snap.Playback.Energy, isPlaying, mp.reduced)
+	hidden := mygoui.Current().WindowHidden().Peek()
 
 	prog := getFluidShader()
 	if s.fluidVals == nil {
@@ -235,49 +235,46 @@ func (s *Shell) renderFluidBackdrop(c *mygoui.Context, key string, tok theme.Tok
 	if tok.IsDark() {
 		grain = 0.005
 	}
-	c0 := s.fluid.colors[0]
-	c1 := s.fluid.colors[1]
-	c2 := s.fluid.colors[2]
-	c3 := s.fluid.colors[3]
-	tVal := s.fluid.timeSec
-	eVal := s.fluid.energy
 	vals := s.fluidVals
 
 	const (
 		canvasW = 96
 		canvasH = 60
 	)
+
 	if s.fluid.canvas == nil {
 		s.fluid.canvas = mygoui.NewCanvas(canvasW, canvasH)
 	}
 	cv := s.fluid.canvas
-	needRedraw := !s.fluid.renderedOnce ||
-		s.fluid.lastTime != tVal ||
-		s.fluid.lastEnergy != eVal ||
-		s.fluid.lastAlpha != alpha ||
-		s.fluid.lastGrain != grain ||
-		s.fluid.lastColors != s.fluid.colors
-	if needRedraw {
-		s.fluid.renderedOnce = true
-		s.fluid.lastTime = tVal
-		s.fluid.lastEnergy = eVal
-		s.fluid.lastAlpha = alpha
-		s.fluid.lastGrain = grain
-		s.fluid.lastColors = s.fluid.colors
-	}
-
-	mygoui.Box(c.Key(key)).
-		Absolute().
-		Top(0).
-		Right(0).
-		Bottom(0).
-		Left(0).
-		ZIndex(zIndex).
+	mygoui.Box().Key(key).
+		Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0), style.ZIndex(zIndex)).
 		IgnoreInput(true).
 		Draw(func(p *mygoui.Painter, r mygoui.Rect) {
 			if r.W <= 0 || r.H <= 0 {
 				return
 			}
+			animating := s.fluid.step(p.Now(), targetColors, s.playback.Energy, isPlaying, mp.reduced || hidden)
+			c0 := s.fluid.colors[0]
+			c1 := s.fluid.colors[1]
+			c2 := s.fluid.colors[2]
+			c3 := s.fluid.colors[3]
+			tVal := s.fluid.timeSec
+			eVal := s.fluid.energy
+			needRedraw := !s.fluid.renderedOnce ||
+				s.fluid.lastTime != tVal ||
+				s.fluid.lastEnergy != eVal ||
+				s.fluid.lastAlpha != alpha ||
+				s.fluid.lastGrain != grain ||
+				s.fluid.lastColors != s.fluid.colors
+			if needRedraw {
+				s.fluid.renderedOnce = true
+				s.fluid.lastTime = tVal
+				s.fluid.lastEnergy = eVal
+				s.fluid.lastAlpha = alpha
+				s.fluid.lastGrain = grain
+				s.fluid.lastColors = s.fluid.colors
+			}
+
 			if needRedraw {
 				cv.Draw(p, func(cp *mygoui.Painter) {
 					vals.

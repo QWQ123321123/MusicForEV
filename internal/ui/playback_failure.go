@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 	"musicforev/internal/theme"
@@ -36,26 +37,26 @@ func playbackFailureReason(raw string) string {
 	}
 }
 
-func (s *Shell) renderPlaybackFailure(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+func (s *Shell) renderPlaybackFailure(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	p, m := snap.Playback, tok.Metrics
 	heading := "播放失败"
 	if name := collectionSourceName(snap, p.Current.SourceID); name != "" {
 		heading += " · " + name
 	}
-	w, _ := c.Size()
-	mygoui.Column(c.Key("playback-failure")).Absolute().ZIndex(24).Left(m.SpaceLG).Bottom(m.PlayerBarHeight+m.SpaceMD).
-		Width(min(w-2*m.SpaceLG, m.FontBody*34)).Gap(m.SpaceXS).Padding(m.SpaceSM, m.SpaceMD).
-		Radius(m.RadiusMD).Border(1, toColor(pal.border)).Background(toColor(pal.drawerBg)).Children(func() {
-		mygoui.Row(c.Key("failure-header")).FillWidth().AlignItems(mygoui.Center).Gap(m.SpaceXS).Children(func() {
-			mygoui.Text(c.Key("failure-title"), heading).Grow(1).MinWidth(0).SingleLine().FontSize(m.FontBody).FontWeight(600).TextColor(toColor(pal.textPrimary)).Tooltip(heading)
-			s.renderChoiceChip(c, tok, pal, mp, "", "retry-playback", "重试", true, func() { s.dispatch(domain.Action{Kind: domain.ActionTogglePlayPause}) })
-			s.renderGhostButton(c, tok, pal, mp, "relink-playback", "换源", "为当前曲目换源", func() { s.dispatch(domain.Action{Kind: domain.ActionOpenRelink, Track: p.Current}) })
+
+	w, _ := windowSize()
+
+	mygoui.Column().Key("playback-failure").Style(style.Position(style.Absolute), style.ZIndex(24), style.Left(m.SpaceLG), style.Bottom(m.PlayerBarHeight+m.SpaceMD), style.Width(min(w-2*m.SpaceLG, m.FontBody*34)), style.Gap(m.SpaceXS), style.Padding(m.SpaceSM, m.SpaceMD), style.Radius(m.RadiusMD), style.BorderWidth(1), style.BorderColor(toColor(pal.border)), style.Background(toColor(pal.drawerBg))).Children(func() {
+		mygoui.Row().Key("failure-header").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(m.SpaceXS)).Children(func() {
+			mygoui.Text(heading).Key("failure-title").Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.FontSize(m.FontBody), style.FontWeight(600), style.TextColor(toColor(pal.textPrimary))).Tooltip(heading)
+			s.renderChoiceChip(tok, pal, mp, "", "retry-playback", "重试", true, func() { s.dispatch(domain.Action{Kind: domain.ActionTogglePlayPause}) })
+			s.renderGhostButton(tok, pal, mp, "relink-playback", "换源", "为当前曲目换源", func() { s.dispatch(domain.Action{Kind: domain.ActionOpenRelink, Track: p.Current}) })
 			if p.CanSkip {
-				s.renderGhostButton(c, tok, pal, mp, "skip-failure", "跳过", "跳过播放失败的歌曲", func() { s.dispatch(domain.Action{Kind: domain.ActionNextTrack}) })
+				s.renderGhostButton(tok, pal, mp, "skip-failure", "跳过", "跳过播放失败的歌曲", func() { s.dispatch(domain.Action{Kind: domain.ActionNextTrack}) })
 			}
-			s.renderGhostButton(c, tok, pal, mp, "dismiss-failure", "×", "关闭播放错误", func() { s.dismissedFailureID = p.LoadErrorID })
+			s.renderGhostButton(tok, pal, mp, "dismiss-failure", "×", "关闭播放错误", func() { s.dismissedFailureID = p.LoadErrorID })
 		})
-		mygoui.Text(c.Key("failure-reason"), playbackFailureReason(p.LoadError)).FillWidth().MaxLines(3).
-			FontSize(m.FontSM).TextColor(toColor(pal.textPrimary)).Tooltip(p.LoadError)
+
+		mygoui.Text(playbackFailureReason(p.LoadError)).Key("failure-reason").Style(style.Width(style.Fill), style.MaxLines(3), style.FontSize(m.FontSM), style.TextColor(toColor(pal.textPrimary))).Tooltip(p.LoadError)
 	})
 }

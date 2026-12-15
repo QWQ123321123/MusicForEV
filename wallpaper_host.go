@@ -30,7 +30,7 @@ type retiredVideo struct {
 // wallpaperHost owns decoded wallpaper bitmaps and VideoPlayers exclusively on the UI main thread
 // while keeping file dialogs, disk reads, and thumbnail reads off the main thread.
 type wallpaperHost struct {
-	win   *mygo.Window
+	win   *mainWindow
 	st    *store.Store
 	ctrl  *app.Controller
 	paths store.Paths
@@ -55,7 +55,7 @@ type wallpaperHost struct {
 	cancelActiveCtx context.CancelFunc
 }
 
-func newWallpaperHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths store.Paths) *wallpaperHost {
+func newWallpaperHost(win *mainWindow, st *store.Store, ctrl *app.Controller, paths store.Paths) *wallpaperHost {
 	return &wallpaperHost{
 		win:           win,
 		st:            st,
@@ -315,7 +315,7 @@ func (h *wallpaperHost) Pick(slot domain.WallpaperSlot) {
 	all, images, animated, videos := store.WallpaperDialogExtensions()
 	go func() {
 		selected, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent: h.win,
+			Parent: h.win.Window,
 			Title:  "选择自定义壁纸",
 			Filters: []mygo.FileFilter{
 				{Name: "所有支持的壁纸", Extensions: all},

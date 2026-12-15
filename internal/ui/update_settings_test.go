@@ -3,11 +3,10 @@ package ui
 import (
 	"testing"
 
-	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 )
 
-func newSettingsTestShell(t *testing.T, update domain.UpdateState, onExtra func(domain.Action)) (*domain.Snapshot, *Shell, *mygoui.Tester) {
+func newSettingsTestShell(t *testing.T, update domain.UpdateState, onExtra func(domain.Action)) (*domain.Snapshot, *Shell, *snapshotTester) {
 	t.Helper()
 	if err := ensureDisplayFonts(); err != nil {
 		t.Fatalf("register embedded display font failed: %v", err)
@@ -17,7 +16,7 @@ func newSettingsTestShell(t *testing.T, update domain.UpdateState, onExtra func(
 		Settings: domain.DefaultSettings(),
 		Update:   update,
 	}, nil, onExtra)
-	tt.SetSize(1120, 1200)
+	tt.Resize(1120, 1200)
 	settleTransitions(tt)
 	selectSettingsTab(t, tt, "关于与更新")
 	return state, shell, tt
@@ -186,7 +185,7 @@ func TestUpdateReminderDismissAndOpen(t *testing.T) {
 		Section: domain.NavHome, Settings: domain.DefaultSettings(), StatusNotice: "曲库已刷新",
 		Playback: domain.PlaybackSnapshot{Status: domain.PlaybackPlaying},
 	})
-	tt.SetSize(860, 560)
+	tt.Resize(860, 560)
 	assertReminder := func(want bool) {
 		t.Helper()
 		tt.Frame()

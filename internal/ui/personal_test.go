@@ -18,14 +18,14 @@ func TestPersonalSoundControls(t *testing.T) {
 	if err := tt.Click("低音增强"); err != nil || !st.Settings.Sound.Enabled || st.Settings.Sound.Preamp != -5 {
 		t.Fatal(err, st.Settings.Sound, tt.Texts())
 	}
-	tt.Scroll(550, 350, 0, 500)
+	tt.Scroll(mygoui.Point{X: 550, Y: 350}, 0, 500)
 	tt.Frame()
 	settleTransitions(tt)
 	if r, ok := tt.Find("调节左右平衡"); !ok || r.Y+r.H > 478 || r.Y < 135 {
 		t.Fatalf("balance unreachable in small window: %+v", r)
 	}
-	tt.Scroll(550, 350, 0, -500)
-	tt.SetSize(1120, 900)
+	tt.Scroll(mygoui.Point{X: 550, Y: 350}, 0, -500)
+	tt.Resize(1120, 900)
 	tt.Frame()
 	settleTransitions(tt)
 	if err := tt.Click("调节1 kHz"); err != nil {
@@ -85,6 +85,7 @@ func TestPersonalLibraryOrganizer(t *testing.T) {
 	st.LibraryFilter.IncludeUnavailable = true
 	st.LibraryTracks = slices.Clone(st.Playback.Queue)
 	st.LibraryTracks[0].Available = false
+	tt.refresh()
 	tt.Frame()
 	click("整理歌单名称")
 	tt.Type("可播放")
@@ -93,6 +94,7 @@ func TestPersonalLibraryOrganizer(t *testing.T) {
 		t.Fatal(last)
 	}
 	st.LibraryTracks[1].Available = false
+	tt.refresh()
 	tt.Frame()
 	if tt.HasText("仅保存可用歌曲") || tt.HasText("全部播放") {
 		t.Fatal("all entries missing", tt.Texts())

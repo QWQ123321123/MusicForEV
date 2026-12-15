@@ -247,7 +247,7 @@ func main() {
 		}
 		shell := ui.NewShell(ctrl.ViewSnapshot, ctrl.Dispatch, mediaProvider)
 
-		win := mygo.NewWindow(mygo.WindowOptions{
+		win := &mainWindow{shell: shell, Window: mygo.NewWindow(mygo.WindowOptions{
 			Title:         domain.AppName,
 			Width:         1160,
 			Height:        760,
@@ -257,7 +257,7 @@ func main() {
 			TitleBarStyle: mygo.TitleBarHidden,
 			Vibrancy:      mygo.VibrancyMica,
 			Content:       mygoui.View(shell.View),
-		})
+		})}
 		wpHost = newWallpaperHost(win, st, ctrl, paths)
 		audHost = newAudioHost(win, st, ctrl, paths, settings, cacheMgr)
 		plgHost = newPluginHost(win, st, ctrl, audHost, cacheMgr, paths, settings)
@@ -303,7 +303,7 @@ func main() {
 		audHost.onPlaybackContext = libHost.SetPlaybackContext
 		audHost.onLibraryScanned = func() { libHost.batchGate.cancelCurrent(); ctrl.SetCoverProgress(""); libHost.RefreshAll() }
 		audHost.onOverlayPlayback = func(pb domain.PlaybackSnapshot) {
-			ovHost.Invalidate()
+			ovHost.Playback(pb)
 			miniHost.Playback(pb)
 		}
 		audHost.onPlaybackCoverReady = miniHost.Invalidate
@@ -619,3 +619,13 @@ var (
 	_ ui.WallpaperMediaProvider = lazyMediaProvider{}
 	_ ui.ThemeResolver          = lazyMediaProvider{}
 )
+
+// mainWindow publishes completed host mutations to the mounted native view.
+// Invalidate alone schedules paint; it doesn't re-read controller snapshots.
+type mainWindow struct {
+	*mygo.Window
+	shell *ui.Shell
+}
+
+func (w *mainWindow) Update(fn func()) { w.Window.Update(func() { fn(); w.shell.Refresh() }) }
+func (w *mainWindow) Invalidate()      { w.Window.Update(w.shell.Refresh) }

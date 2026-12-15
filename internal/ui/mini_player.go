@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"github.com/egoist/mygo/style"
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 )
@@ -12,13 +13,15 @@ const (
 
 // MiniPlayerView uses a separate Shell so controls never share handles with
 // the main window. No artwork requests or timers originate from the view.
-func (s *Shell) MiniPlayerView(c *mygoui.Context, dismiss func()) {
+func (s *Shell) MiniPlayerView(dismiss func()) { s.mount(func() { s.renderMini(dismiss) }) }
+func (s *Shell) renderMini(dismiss func()) {
+	c := mygoui.Current()
 	snap := s.snapshot()
 	tok := resolveTokens(s.themeResolver(), snap.Settings, snap.SystemDark)
-	applyUITheme(c, tok)
+	applyUITheme(tok)
 	pal := resolvePalette(tok, false, false)
 	m := tok.Metrics
-	mp := newMotionProfile(snap.Settings.ReducedMotion || c.Preferences().ReduceMotion)
+	mp := newMotionProfile(snap.Settings.ReducedMotion || mygoui.Untrack(func() bool { return c.Preferences().ReduceMotion }))
 	pb := snap.Playback
 	title, artist, cover := domain.AppName, "未在播放", ""
 	if tr := pb.Current; tr != nil {
@@ -40,26 +43,30 @@ func (s *Shell) MiniPlayerView(c *mygoui.Context, dismiss func()) {
 			clock += " / " + formatCompactDurationMS(pb.DurationMS)
 		}
 	}
-	c.Root().Background(mygoui.Transparent)
-	c.OnWindowShortcut(0, mygoui.KeyEscape, dismiss)
+	c.Root().Style(style.Background(style.Transparent))
+
+	mygoui.Shortcut(0, mygoui.KeyEscape, dismiss)
 	gap := min(m.SpaceSM, 12)
-	mygoui.Row(c.Key("mini-player")).Fill().Clip().Radius(m.RadiusLG).
-		Background(toColor(pal.cardBg)).Border(1, toColor(pal.borderStrong)).
-		Padding(gap).Gap(gap).AlignItems(mygoui.Center).Children(func() {
-		mygoui.Box(c.Key("mini-drag-cover")).Shrink(0).DragWindow().Children(func() {
-			s.renderCoverThumb(c, "mini-cover", tok, pal, cover, 80)
+
+	mygoui.Row().Key("mini-player").Style(style.Width(style.Fill), style.Height(style.Fill), style.Overflow(style.Clip), style.Radius(m.RadiusLG), style.Background(toColor(pal.cardBg)), style.BorderWidth(1), style.BorderColor(toColor(pal.borderStrong)), style.Padding(gap), style.Gap(gap), style.Align(style.Center)).Children(func() {
+		mygoui.Box().Key("mini-drag-cover").Style(style.NoShrink(true)).DragWindow().Children(func() {
+			s.renderCoverThumb("mini-cover", tok, pal, cover, 80)
 		})
-		mygoui.Column(c.Key("mini-content")).Grow(1).MinWidth(0).Gap(min(m.SpaceXS, 6)).Children(func() {
-			mygoui.Row(c.Key("mini-caption")).FillWidth().AlignItems(mygoui.Start).Gap(m.SpaceXS).Children(func() {
-				mygoui.Column(c.Key("mini-drag-title")).Grow(1).MinWidth(0).ClipX().DragWindow().Children(func() {
-					mygoui.Text(c.Key("mini-title"), title).FillWidth().SingleLine().FontSize(min(m.FontBody, 16)).FontWeight(600).TextColor(toColor(pal.textPrimary))
-					mygoui.Text(c.Key("mini-artist"), artist).FillWidth().SingleLine().FontSize(min(m.FontSM, 13)).TextColor(toColor(pal.textSecondary))
+
+		mygoui.Column().Key("mini-content").Style(style.Grow(1), style.MinWidth(0), style.Gap(min(m.SpaceXS, 6))).Children(func() {
+			mygoui.Row().Key("mini-caption").Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(m.SpaceXS)).Children(func() {
+				mygoui.Column().Key("mini-drag-title").Style(style.Grow(1), style.MinWidth(0), style.Overflow(style.ClipX)).DragWindow().Children(func() {
+					mygoui.Text(title).Key("mini-title").Style(style.Width(style.Fill), style.SingleLine(true), style.FontSize(min(m.FontBody, 16)), style.FontWeight(600), style.TextColor(toColor(pal.textPrimary)))
+
+					mygoui.Text(artist).Key("mini-artist").Style(style.Width(style.Fill), style.SingleLine(true), style.FontSize(min(m.FontSM, 13)), style.TextColor(toColor(pal.textSecondary)))
 				})
-				s.renderSVGIconButton(c, tok, pal, mp, "mini-close", iconClose, "关闭切歌小窗", 26, 14, false, dismiss)
+				s.renderSVGIconButton(tok, pal, mp, "mini-close", iconClose, "关闭切歌小窗", 26, 14, false, dismiss)
 			})
-			mygoui.Row(c.Key("mini-actions")).FillWidth().AlignItems(mygoui.Center).Gap(m.SpaceXS).Children(func() {
-				s.renderTransportControls(c, tok, pal, mp, "mini", "小窗", pb, 34)
-				mygoui.Text(c.Key("mini-clock"), clock).Grow(1).MinWidth(0).TextAlign(mygoui.End).SingleLine().FontSize(min(m.FontXS, 12)).TextColor(toColor(pal.textMuted))
+
+			mygoui.Row().Key("mini-actions").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(m.SpaceXS)).Children(func() {
+				s.renderTransportControls(tok, pal, mp, "mini", "小窗", pb, 34)
+
+				mygoui.Text(clock).Key("mini-clock").Style(style.Grow(1), style.MinWidth(0), style.TextAlign(style.End), style.SingleLine(true), style.FontSize(min(m.FontXS, 12)), style.TextColor(toColor(pal.textMuted)))
 			})
 		})
 	})

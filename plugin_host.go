@@ -73,7 +73,7 @@ func (g *genGate) isCurrent(gen uint64) bool {
 // pluginHost bridges UI commands to the sandboxed plugin.Manager, lyrics.Coordinator,
 // native import file pickers, and cancellable background catalog/auth jobs.
 type pluginHost struct {
-	win        *mygo.Window
+	win        *mainWindow
 	st         *store.Store
 	ctrl       *app.Controller
 	audHost    *audioHost
@@ -94,7 +94,7 @@ type pluginHost struct {
 	closed           bool
 }
 
-func newPluginHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, audHost *audioHost, cacheMgr *cache.Manager, paths store.Paths, settings domain.AppSettings) *pluginHost {
+func newPluginHost(win *mainWindow, st *store.Store, ctrl *app.Controller, audHost *audioHost, cacheMgr *cache.Manager, paths store.Paths, settings domain.AppSettings) *pluginHost {
 	h := &pluginHost{
 		win:         win,
 		st:          st,
@@ -348,7 +348,7 @@ func (h *pluginHost) previewImportPath(path string) {
 
 func (h *pluginHost) pickImport(directory bool) {
 	opts := mygo.OpenDialogOptions{
-		Parent:    h.win,
+		Parent:    h.win.Window,
 		Title:     "选择插件 ZIP 压缩包",
 		Directory: directory,
 	}
@@ -451,7 +451,7 @@ func (h *pluginHost) runWebSignIn(ctx context.Context, req domain.PluginWebSignI
 		URL:    req.URL,
 		Width:  540,
 		Height: 700,
-		Parent: h.win,
+		Parent: h.win.Window,
 		Page: mygo.PageOptions{
 			Session:   sess,
 			UserAgent: req.UserAgent,

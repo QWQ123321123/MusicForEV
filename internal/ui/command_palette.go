@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 	"musicforev/internal/theme"
@@ -269,7 +270,7 @@ func matchesPaletteQuery(query, haystack string) bool {
 	return true
 }
 
-func (s *Shell) renderCommandPalette(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
+func (s *Shell) renderCommandPalette(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	items := s.buildCommandPaletteItems(snap)
 	if s.cmdSelected < 0 {
 		s.cmdSelected = 0
@@ -300,13 +301,14 @@ func (s *Shell) renderCommandPalette(c *mygoui.Context, tok theme.Tokens, pal ui
 	}
 
 	// Keyboard navigation inside the palette modal.
-	c.OnWindowShortcut(0, mygoui.KeyDown, func() {
+
+	mygoui.Shortcut(0, mygoui.KeyDown, func() {
 		if len(items) > 0 {
 			s.cmdSelected = (s.cmdSelected + 1) % len(items)
 			s.cmdScrollPending = true
 		}
 	})
-	c.OnWindowShortcut(0, mygoui.KeyUp, func() {
+	mygoui.Shortcut(0, mygoui.KeyUp, func() {
 		if len(items) > 0 {
 			s.cmdSelected = (s.cmdSelected - 1 + len(items)) % len(items)
 			s.cmdScrollPending = true
@@ -318,118 +320,91 @@ func (s *Shell) renderCommandPalette(c *mygoui.Context, tok theme.Tokens, pal ui
 		scrimBg = theme.Color{R: 0, G: 0, B: 0, A: 0.54}
 	}
 
-	mygoui.Box(c.Key("command-palette-scrim")).
-		Absolute().
-		Top(0).
-		Right(0).
-		Bottom(0).
-		Left(0).
-		ZIndex(24).
-		Background(toColor(scrimBg)).
-		Padding(76, 24, 48, 24).
-		AlignItems(mygoui.Start).
-		Justify(mygoui.Center).
+	mygoui.Box().Key("command-palette-scrim").
+		Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0), style.ZIndex(24), style.Background(toColor(scrimBg)), style.Padding(76, 24, 48, 24), style.Align(style.Start), style.Justify(style.Center)).
 		OnClick(dismiss).
 		Children(func() {
-			card := mygoui.Column(c.Key("command-palette-card")).
-				Width(560).
-				MaxHeight(470).
-				Background(toColor(tok.Colors.OverlayCardBg.WithAlpha(0.97))).
-				Border(1, toColor(pal.borderStrong)).
-				Radius(tok.Metrics.RadiusLG).
-				Shadow(0, 20, 48, 0, toColor(theme.Color{R: 0, G: 0, B: 0, A: 0.28})).
-				Clip().
-				AlignItems(mygoui.Stretch).
+			card := mygoui.Column().Key("command-palette-card").
+				Style(style.Width(560), style.MaxHeight(470), style.Background(toColor(tok.Colors.OverlayCardBg.WithAlpha(0.97))), style.BorderWidth(1), style.BorderColor(toColor(pal.borderStrong)), style.Radius(tok.Metrics.RadiusLG), style.Shadow(style.BoxShadow{X: 0, Y: 20, Blur: 48, Spread: 0, Color: toColor(theme.Color{R: 0, G: 0, B: 0, A: 0.28})}), style.Overflow(style.Clip), style.Align(style.Stretch)).
 				OnClick(func() {
 					// Absorb clicks inside the modal so they do not dismiss the backdrop.
 				})
 
 			card.Children(func() {
 				// Top search bar.
-				mygoui.Row(c.Key("cmd-search-row")).
-					Shrink(0).
-					FillWidth().
-					Padding(14, 16, 12, 16).
-					Gap(10).
-					AlignItems(mygoui.Center).
+				mygoui.Row().Key("cmd-search-row").
+					Style(style.NoShrink(true), style.Width(style.Fill), style.Padding(14, 16, 12, 16), style.Gap(10), style.Align(style.Center)).
 					Children(func() {
-						mygoui.Icon(c, iconCommand).Width(16).Height(16).TextColor(toColor(pal.accent))
-						mygoui.SearchField(c.Key("cmd-search-input"), &s.cmdQuery).
-							Bind(&s.cmdInputHandle).
-							FocusBind(&s.cmdFocus, true).
-							Grow(1).
-							MinWidth(0).
+						mygoui.Icon(iconCommand).Style(style.Width(16), style.Height(16), style.TextColor(toColor(pal.accent)))
+
+						s.draftInput(&s.cmdQuery, mygoui.SearchField).
 							Placeholder("输入命令、主题、皮肤、页面或歌曲名…").
+							OnSubmit(executeSelected).Key("cmd-search-input").
+							AutoFocus().
+							Style(style.Grow(1), style.MinWidth(0)).
 							Label("命令面板搜索").
 							OnChange(func() {
 								s.cmdSelected = 0
 								s.cmdScrollPending = true
-							}).
-							OnSubmit(executeSelected)
-						s.renderGhostButton(c, tok, pal, mp, "cmd-close", "Esc", "关闭命令面板", dismiss)
+							})
+
+						s.renderGhostButton(tok, pal, mp, "cmd-close", "Esc", "关闭命令面板", dismiss)
 					})
 
-				mygoui.Box(c).Shrink(0).FillWidth().Height(1).Background(toColor(pal.divider))
+				mygoui.Box().Style(style.NoShrink(true), style.Width(style.Fill), style.Height(1), style.Background(toColor(pal.divider)))
 
 				if len(items) == 0 {
-					mygoui.Column(c.Key("cmd-empty")).Padding(36, 24, 36, 24).Center().Gap(6).Children(func() {
-						mygoui.Text(c, "没有匹配的命令或曲目").FontSize(tok.Metrics.FontBody).TextColor(toColor(pal.textSecondary))
-						mygoui.Text(c, "试试搜索「黑胶」「暖调」「悬浮歌词」「统计」或曲库歌名").FontSize(tok.Metrics.FontXS).TextColor(toColor(pal.textMuted))
+					mygoui.Column().Key("cmd-empty").Style(style.Padding(36, 24, 36, 24), style.Align(style.Center), style.Justify(style.Center), style.Gap(6)).Children(func() {
+						mygoui.Text("没有匹配的命令或曲目").Style(style.FontSize(tok.Metrics.FontBody), style.TextColor(toColor(pal.textSecondary)))
+
+						mygoui.Text("试试搜索「黑胶」「暖调」「悬浮歌词」「统计」或曲库歌名").Style(style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textMuted)))
 					})
 				} else {
-					mygoui.Scroll(c.Key("cmd-results-scroll")).Grow(1).MinHeight(0).FillWidth().Children(func() {
-						mygoui.Column(c.Key("cmd-results-list")).FillWidth().Padding(8, 10, 10, 10).Gap(3).AlignItems(mygoui.Stretch).Children(func() {
+					s.scrollView("cmd-results-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+						mygoui.Column().Key("cmd-results-list").Style(style.Width(style.Fill), style.Padding(8, 10, 10, 10), style.Gap(3), style.Align(style.Stretch)).Children(func() {
 							for i, it := range items {
 								idx := i
 								cmd := it
 								selected := idx == s.cmdSelected
-								row := mygoui.Row(c.Key(fmt.Sprintf("cmd-item-%s", cmd.id))).
-									FillWidth().
-									Padding(8, 12, 8, 12).
-									Gap(10).
-									Radius(tok.Metrics.RadiusSM).
-									AlignItems(mygoui.Center).
-									Cursor(mygoui.CursorPointer).
+
+								row := mygoui.Row().Key(fmt.Sprintf("cmd-item-%s", cmd.id)).
+									Style(style.Width(style.Fill), style.Padding(8, 12, 8, 12), style.Gap(10), style.Radius(tok.Metrics.RadiusSM), style.Align(style.Center), style.Cursor(style.CursorPointer)).
 									Role(mygoui.RoleButton).
 									Label(cmd.title).
 									Focusable()
+
 								if selected {
-									row.Background(toColor(pal.accentSoft))
+									row.Style(style.Background(toColor(pal.accentSoft)))
 									if s.cmdScrollPending {
-										row.ScrollIntoView(mygoui.ScrollIntoViewOptions{Block: mygoui.ScrollNearest})
+										row.ScrollIntoView(mygoui.ScrollIntoViewOptions{})
 										s.cmdScrollPending = false
 									}
-								} else if row.Hovered() {
-									row.Background(toColor(pal.surfaceHover))
+								} else {
+									row.Style(controlFeedback(pal))
 								}
 								row.OnClick(cmd.run)
 								row.Children(func() {
-									mygoui.Box(c).
-										Shrink(0).
-										Padding(2, 7, 2, 7).
-										Radius(tok.Metrics.RadiusPill).
-										Background(toColor(pal.controlBg)).
+									mygoui.Box().
+										Style(style.NoShrink(true), style.Padding(2, 7, 2, 7), style.Radius(tok.Metrics.RadiusPill), style.Background(toColor(pal.controlBg))).
 										Children(func() {
-											mygoui.Text(c, cmd.group).FontSize(10.5).TextColor(toColor(pal.textMuted)).NoWrap()
+											mygoui.Text(cmd.group).Style(style.FontSize(10.5), style.TextColor(toColor(pal.textMuted)), style.NoWrap(true))
 										})
-									mygoui.Column(c).Grow(1).Shrink(1).MinWidth(0).ClipX().Gap(2).Children(func() {
+									mygoui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Overflow(style.ClipX), style.Gap(2)).Children(func() {
 										titleCol := pal.textPrimary
 										if selected && !tok.IsDark() {
 											titleCol = pal.accent
 										}
-										mygoui.Text(c, cmd.title).FillWidth().SingleLine().FontSize(tok.Metrics.FontSM).FontWeight(500).TextColor(toColor(titleCol))
+
+										mygoui.Text(cmd.title).Style(style.Width(style.Fill), style.SingleLine(true), style.FontSize(tok.Metrics.FontSM), style.FontWeight(500), style.TextColor(toColor(titleCol)))
 										if cmd.subtitle != "" {
-											mygoui.Text(c, cmd.subtitle).FillWidth().SingleLine().FontSize(11.5).TextColor(toColor(pal.textMuted))
+											mygoui.Text(cmd.subtitle).Style(style.Width(style.Fill), style.SingleLine(true), style.FontSize(11.5), style.TextColor(toColor(pal.textMuted)))
 										}
 									})
 									if cmd.shortcut != "" {
-										mygoui.Box(c).
-											Shrink(0).
-											Padding(2, 7, 2, 7).
-											Radius(5).
-											Border(1, toColor(pal.border)).
+										mygoui.Box().
+											Style(style.NoShrink(true), style.Padding(2, 7, 2, 7), style.Radius(5), style.BorderWidth(1), style.BorderColor(toColor(pal.border))).
 											Children(func() {
-												mygoui.Text(c, cmd.shortcut).FontSize(10.5).TextColor(toColor(pal.textMuted)).NoWrap()
+												mygoui.Text(cmd.shortcut).Style(style.FontSize(10.5), style.TextColor(toColor(pal.textMuted)), style.NoWrap(true))
 											})
 									}
 								})
@@ -438,11 +413,12 @@ func (s *Shell) renderCommandPalette(c *mygoui.Context, tok theme.Tokens, pal ui
 					})
 				}
 
-				mygoui.Box(c).Shrink(0).FillWidth().Height(1).Background(toColor(pal.divider))
-				mygoui.Row(c.Key("cmd-footer")).Shrink(0).FillWidth().Padding(8, 16, 8, 16).Gap(14).AlignItems(mygoui.Center).Children(func() {
-					mygoui.Text(c, "↑↓ 选择 · Enter 执行 · Esc 关闭").FontSize(11).TextColor(toColor(pal.textMuted))
-					mygoui.Spacer(c)
-					mygoui.Textf(c, "%d 项", len(items)).FontSize(11).TextColor(toColor(pal.textMuted))
+				mygoui.Box().Style(style.NoShrink(true), style.Width(style.Fill), style.Height(1), style.Background(toColor(pal.divider)))
+				mygoui.Row().Key("cmd-footer").Style(style.NoShrink(true), style.Width(style.Fill), style.Padding(8, 16, 8, 16), style.Gap(14), style.Align(style.Center)).Children(func() {
+					mygoui.Text("↑↓ 选择 · Enter 执行 · Esc 关闭").Style(style.FontSize(11), style.TextColor(toColor(pal.textMuted)))
+					mygoui.Spacer()
+
+					mygoui.Textf("%d 项", len(items)).Style(style.FontSize(11), style.TextColor(toColor(pal.textMuted)))
 				})
 			})
 		})

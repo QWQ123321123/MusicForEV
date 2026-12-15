@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
 	"musicforev/internal/theme"
@@ -24,7 +25,7 @@ func (s *Shell) syncLibraryWindow(snap domain.Snapshot) {
 		s.libraryRestored = true
 		if key := snap.Settings.LibraryAnchor; key != "" {
 			if i := slices.IndexFunc(tracks, func(tr domain.Track) bool { return tr.Key == key }); i > 0 {
-				s.libraryList.ScrollTo(i, mygoui.Start)
+				s.libraryList.ScrollTo(i, style.Start)
 				return
 			}
 		}
@@ -47,7 +48,49 @@ func (s *Shell) syncLibraryWindow(snap domain.Snapshot) {
 
 // A frame has a single artwork budget shared by the active page and sidebar.
 // The working slices are reusable; sent remains immutable for the async host.
+type artworkCandidate struct {
+	visible mygoui.Reader[bool]
+	add     func()
+}
+
+func (a *collectionArtwork) observe(el mygoui.Element, margin float32, add func()) {
+	a.candidates = append(a.candidates, artworkCandidate{el.InView(mygoui.InViewOptions{Margin: style.Pad(margin)}), add})
+}
+func (s *Shell) observeArtwork(snap domain.Snapshot) {
+	a := &s.collectionArt
+	base := len(a.rows)
+	var ready mygoui.Reader[bool]
+	if a.library {
+		ready = s.libraryList.InView(mygoui.InViewOptions{})
+	}
+	update := func() {
+		if ready != nil && !ready.Get() && s.libraryRestored {
+			return
+		}
+		a.rows = a.rows[:base]
+		a.sidebar = a.sidebar[:0]
+		if a.library {
+			s.libraryScroll.Y()
+			s.syncLibraryWindow(snap)
+		}
+		for _, candidate := range a.candidates {
+			if candidate.visible.Get() {
+				candidate.add()
+			}
+		}
+		s.syncCollectionArtwork(snap)
+	}
+	if !a.library && len(a.candidates) == 0 {
+		update()
+		return
+	}
+	mygoui.Effect(update)
+
+}
+
 type collectionArtwork struct {
+	library             bool
+	candidates          []artworkCandidate
 	rows, sidebar, sent []domain.Track
 	anchor, sentAnchor  domain.TrackKey
 	section             domain.NavSection
@@ -57,6 +100,9 @@ type collectionArtwork struct {
 }
 
 func (a *collectionArtwork) begin() {
+	clear(a.candidates)
+	a.candidates = a.candidates[:0]
+	a.library = false
 	a.rows = a.rows[:0]
 	a.sidebar = a.sidebar[:0]
 	a.anchor = ""
@@ -124,13 +170,15 @@ func sameArtwork(x, y []domain.Track) bool {
 	return true
 }
 
-func trackHint(c *mygoui.Context, t theme.Tokens, el mygoui.Element, title, artist, album string) {
+func trackHint(t theme.Tokens, el mygoui.Element, title, artist, album string) {
 	m := t.Metrics
-	mygoui.TooltipBase(c, el, func(tip mygoui.Element) {
-		tip.MaxWidth(m.ContentMaxWidth/3).Padding(m.SpaceSM, m.SpaceMD).Radius(m.RadiusSM).Background(toColor(t.Colors.Surface.WithAlpha(1))).Border(1, toColor(t.Colors.BorderSubtle)).Children(func() {
-			mygoui.Column(c.Key("track-hint")).Gap(m.SpaceXS).Children(func() {
-				mygoui.Text(c, title).FontSize(m.FontBody).FontWeight(600).TextColor(toColor(t.Colors.TextPrimary))
-				mygoui.Text(c, strings.Trim(strings.Join([]string{artist, album}, " · "), " ·")).FontSize(m.FontSM).TextColor(toColor(t.Colors.TextSecondary))
+
+	mygoui.TooltipBase(el, title, func(tip mygoui.Element) {
+		tip.Style(style.MaxWidth(m.ContentMaxWidth/3), style.Padding(m.SpaceSM, m.SpaceMD), style.Radius(m.RadiusSM), style.Background(toColor(t.Colors.Surface.WithAlpha(1))), style.BorderWidth(1), style.BorderColor(toColor(t.Colors.BorderSubtle))).Children(func() {
+			mygoui.Column().Key("track-hint").Style(style.Gap(m.SpaceXS)).Children(func() {
+				mygoui.Text(title).Style(style.FontSize(m.FontBody), style.FontWeight(600), style.TextColor(toColor(t.Colors.TextPrimary)))
+
+				mygoui.Text(strings.Trim(strings.Join([]string{artist, album}, " · "), " ·")).Style(style.FontSize(m.FontSM), style.TextColor(toColor(t.Colors.TextSecondary)))
 			})
 		})
 	})

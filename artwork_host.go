@@ -249,7 +249,7 @@ func (h *libraryHost) editArtwork(tr domain.Track, kind domain.ActionKind) {
 			var raw []byte
 			var err error
 			if kind == domain.ActionReplaceCover {
-				files, e := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: h.win, Title: "更换并锁定封面", Filters: []mygo.FileFilter{{Name: "封面图片", Extensions: []string{"jpg", "jpeg", "png"}}}})
+				files, e := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: h.win.Window, Title: "更换并锁定封面", Filters: []mygo.FileFilter{{Name: "封面图片", Extensions: []string{"jpg", "jpeg", "png"}}}})
 				if e != nil {
 					fail(e)
 					return

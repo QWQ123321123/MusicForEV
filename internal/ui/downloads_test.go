@@ -27,7 +27,7 @@ func TestSettingsExposesQualityAndDownloadControls(t *testing.T) {
 		Downloads:     []domain.DownloadRecord{rec},
 		DownloadByKey: map[domain.TrackKey]domain.DownloadRecord{rec.TrackKey: rec},
 	}, nil, func(a domain.Action) { actions = append(actions, a) })
-	tt.SetSize(1180, 1250)
+	tt.Resize(1180, 1250)
 	tt.Frame()
 	selectSettingsTab(t, tt, "下载与缓存")
 
@@ -288,7 +288,7 @@ func TestCollectionPageIsGlobalAndDownloads(t *testing.T) {
 		Settings: domain.DefaultSettings(),
 		Discover: domain.DiscoverState{Collection: page},
 	}, nil, func(a domain.Action) { actions = append(actions, a) })
-	tt.SetSize(1180, 1600)
+	tt.Resize(1180, 1600)
 	tt.Frame()
 
 	for _, want := range []string{"专辑 · plug", "Quiet", "Night Rain", "Morning Sun", "← 返回", "下载全部"} {
@@ -348,7 +348,7 @@ func TestCollectionPendingShowsRetry(t *testing.T) {
 			CollectionError: "网络请求失败",
 		},
 	}, nil, func(a domain.Action) { actions = append(actions, a) })
-	tt.SetSize(1180, 1200)
+	tt.Resize(1180, 1200)
 	tt.Frame()
 
 	for _, want := range []string{"艺人 · plug", "Aoi", "网络请求失败", "重试加载"} {

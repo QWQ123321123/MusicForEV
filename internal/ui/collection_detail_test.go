@@ -29,18 +29,18 @@ func TestCollectionVirtualScrollRetryAppend(t *testing.T) {
 			played = a
 		}
 	})
-	tt.SetSize(1180, 800)
+	tt.Resize(1180, 800)
 	tt.Frame()
-	if len(requests) != 0 || !tt.HasText("已加载 100 / 101 首") || tt.HasText("Song 100") || !tt.HasText("Song 001") || s.collection.scroll.MaxY < 4500 {
-		t.Fatalf("initial rows: requests=%d max=%v %v", len(requests), s.collection.scroll.MaxY, tt.Texts())
+	if len(requests) != 0 || !tt.HasText("已加载 100 / 101 首") || tt.HasText("Song 100") || !tt.HasText("Song 001") || s.collection.scroll.MaxY() < 4500 {
+		t.Fatalf("initial rows: requests=%d max=%v %v", len(requests), s.collection.scroll.MaxY(), tt.Texts())
 	}
-	s.collection.scroll.Y = s.collection.scroll.MaxY - 160
+	s.collection.scroll.ScrollTo(0, s.collection.scroll.MaxY()-160)
 	tt.Frame()
 	tt.Frame()
 	if len(requests) != 1 {
 		t.Fatalf("expected one prefetch before reaching the bottom, got %d", len(requests))
 	}
-	s.collection.scroll.Y = s.collection.scroll.MaxY
+	s.collection.scroll.ScrollTo(0, s.collection.scroll.MaxY())
 	tt.Frame()
 	tt.Frame()
 	if !tt.HasText("Song 100") || tt.HasText("Song 001") || len(requests) != 1 || requests[0].PageNumber != 2 || requests[0].Collection.ID != "s" {
@@ -89,7 +89,7 @@ func TestCollectionFilterTabsAndReopen(t *testing.T) {
 			t.Error("filter/tab triggered automatic paging")
 		}
 	})
-	tt.SetSize(1060, 850)
+	tt.Resize(1060, 850)
 	tt.Frame()
 	click := func(label string) {
 		t.Helper()
@@ -136,7 +136,7 @@ func TestCollectionFilterTabsAndReopen(t *testing.T) {
 	state.Discover.Collection = p
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("Song 001") || s.collection.query != "" || s.collection.scroll.Y != 0 {
+	if !tt.HasText("Song 001") || s.collection.query != "" || s.collection.scroll.Y() != 0 {
 		t.Fatal("stale filter after reopen")
 	}
 }
@@ -171,15 +171,15 @@ func TestCollectionKeyboardSearchAndBack(t *testing.T) {
 			closed++
 		}
 	})
-	tt.SetSize(960, 680)
+	tt.Resize(960, 680)
 	tt.Frame()
-	s.collection.scroll.Y = 3250
+	s.collection.scroll.ScrollTo(0, 3250)
 	tt.Frame()
 	tt.Key(mygoui.Ctrl, mygoui.KeyF)
 	tt.Type("Song 070")
 	tt.Frame()
-	if s.collection.query != "Song 070" || s.collection.scroll.Y != 0 || !tt.HasText("Song 070") {
-		t.Fatalf("search did not focus from deep scroll: query=%q y=%v %v", s.collection.query, s.collection.scroll.Y, tt.Texts())
+	if s.collection.query != "Song 070" || s.collection.scroll.Y() != 0 || !tt.HasText("Song 070") {
+		t.Fatalf("search did not focus from deep scroll: query=%q y=%v %v", s.collection.query, s.collection.scroll.Y(), tt.Texts())
 	}
 	tt.Key(mygoui.Ctrl, mygoui.KeyF)
 	tt.Type("Song 017")
@@ -218,7 +218,7 @@ func TestCollectionReturnRestoresPositionOnce(t *testing.T) {
 			opened = a
 		}
 	})
-	tt.SetSize(1050, 800)
+	tt.Resize(1050, 800)
 	tt.Frame()
 	if err := tt.Click("艺人专辑"); err != nil {
 		t.Fatal(err)
@@ -243,8 +243,9 @@ func TestCollectionReturnRestoresPositionOnce(t *testing.T) {
 	tt.Key(mygoui.Ctrl, mygoui.KeyF)
 	tt.Type("song 0")
 	s.collection.order = sortSong
+	s.Refresh()
 	tt.Frame()
-	s.collection.scroll.Y = 2800
+	s.collection.scroll.ScrollTo(0, 2800)
 	tt.Frame()
 	s.openCollection(p.Albums[0])
 	state.Discover = domain.DiscoverState{Collection: &domain.CollectionPage{Collection: *opened.Collection, Page: 1}}
@@ -254,8 +255,8 @@ func TestCollectionReturnRestoresPositionOnce(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	v := &s.collection
-	if v.scroll.Y != 2800 || v.order != sortSong || v.query != "song 0" || tt.HasText("Song 001") || !tt.HasText("Song 050") {
-		t.Fatalf("wrong position after back: %+v y=%v %v", opened.ReturnTo, v.scroll.Y, tt.Texts())
+	if v.scroll.Y() != 2800 || v.order != sortSong || v.query != "song 0" || tt.HasText("Song 001") || !tt.HasText("Song 050") {
+		t.Fatalf("wrong position after back: %+v y=%v %v", opened.ReturnTo, v.scroll.Y(), tt.Texts())
 	}
 	tt.Key(mygoui.Ctrl, mygoui.KeyF)
 	tt.Type("Song 004")
@@ -263,7 +264,7 @@ func TestCollectionReturnRestoresPositionOnce(t *testing.T) {
 	next.Page++
 	state.Discover.Collection = next
 	tt.Frame()
-	if v.query != "Song 004" || v.scroll.Y != 0 || !tt.HasText("Song 004") {
+	if v.query != "Song 004" || v.scroll.Y() != 0 || !tt.HasText("Song 004") {
 		t.Fatal("append reapplied old position")
 	}
 }
@@ -276,9 +277,9 @@ func TestCollectionBackNearEndDoesNotRestartLoad(t *testing.T) {
 			requests++
 		}
 	})
-	tt.SetSize(960, 680)
+	tt.Resize(960, 680)
 	tt.Frame()
-	bottom := s.collection.scroll.MaxY
+	bottom := s.collection.scroll.MaxY()
 	state.Discover = domain.DiscoverState{CollectionReq: &p.Albums[0], CollectionBusy: true}
 	tt.Frame()
 	state.Discover = domain.DiscoverState{Collection: p, CollectionResume: domain.CollectionPosition{Tab: collectionAll, Order: sortOriginal, OffsetY: bottom}}
@@ -287,9 +288,9 @@ func TestCollectionBackNearEndDoesNotRestartLoad(t *testing.T) {
 	if requests != 0 || !tt.HasText("Song 100") {
 		t.Fatalf("back restarted load: %d %v", requests, tt.Texts())
 	}
-	s.collection.scroll.Y = 0
+	s.collection.scroll.ScrollTo(0, 0)
 	tt.Frame()
-	s.collection.scroll.Y = bottom
+	s.collection.scroll.ScrollTo(0, bottom)
 	tt.Frame()
 	tt.Frame()
 	if requests != 1 {

@@ -11,7 +11,7 @@ func TestResponsivePlayerAndSettings(t *testing.T) {
 	tr := domain.Track{Key: "local:1", Title: "记忆里那片藏在远方的星空 (Acoustic Live Version)", Artist: "长长的歌手名字 / Midnight Orchestra", Available: true}
 	state, _, tt := newTestShell(domain.Snapshot{Section: domain.NavHome, Settings: domain.DefaultSettings(), Playback: domain.PlaybackSnapshot{Current: &tr, Status: domain.PlaybackPaused, Volume: .8}})
 	resize := func(w int) {
-		tt.SetSize(w, 560)
+		tt.Resize(float32(w), 560)
 		tt.Frame()
 		settleTransitions(tt)
 	}
@@ -76,7 +76,7 @@ func TestResponsiveLibraryDensityAndActions(t *testing.T) {
 		{Key: "local:1", Title: "第一首", Artist: "乐队", Available: true},
 		{Key: "local:2", Title: "第二首", Artist: "乐队", Available: true},
 	}})
-	tt.SetSize(860, 560)
+	tt.Resize(860, 560)
 	tt.Frame()
 	rowGap := func() float32 {
 		t.Helper()
@@ -98,9 +98,9 @@ func TestResponsiveLibraryDensityAndActions(t *testing.T) {
 	for _, hover := range []bool{true, false, true} {
 		if hover {
 			r, _ := tt.Find("第一首")
-			tt.Move(r.X+r.W/2, r.Y+r.H/2)
+			tt.MoveTo(mygoui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		} else {
-			tt.Move(20, 20)
+			tt.MoveTo(mygoui.Point{X: 20, Y: 20})
 		}
 		tt.Frame()
 		if _, visible := tt.Find("更多操作 第一首"); visible != hover {
@@ -110,7 +110,7 @@ func TestResponsiveLibraryDensityAndActions(t *testing.T) {
 	if err := tt.Click("第一首"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Move(20, 20)
+	tt.MoveTo(mygoui.Point{X: 20, Y: 20})
 	tt.Frame()
 	if _, ok := tt.Find("更多操作 第一首"); !ok {
 		t.Fatal("focused selection lost its actions")
@@ -132,7 +132,7 @@ func TestEmptyLibrarySourceActions(t *testing.T) {
 				added++
 			}
 		})
-		tt.SetSize(860, 560)
+		tt.Resize(860, 560)
 		tt.Frame()
 		if err := tt.Click("添加本地音乐文件夹"); err != nil {
 			t.Fatal(err)
