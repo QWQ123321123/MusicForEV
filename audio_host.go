@@ -26,7 +26,6 @@ import (
 	"musicforev/internal/player"
 	"musicforev/internal/source"
 	"musicforev/internal/store"
-	"musicforev/internal/theme"
 )
 
 const (
@@ -36,9 +35,9 @@ const (
 	// always-visible sidebar may reserve; the rest stays available for the
 	// next page and for playback artwork.
 	maxPinnedCovers = 136
-	// Larger artwork is scaled down once on decode: 384 px still fills the Now
-	// Playing art and vinyl platter at common window sizes while keeping dozens
-	// of list and playlist covers resident without exhausting GPU memory.
+	// Keep the 160-entry cache at 22.5 MiB of base RGBA pixels. Only the
+	// playing track gets a second, larger bitmap for Now Playing and vinyl.
+	coverThumbMaxSide      = 192
 	coverDecodeMaxSide     = 384
 	nowPlayingDriftMS      = 1500
 	nowPlayingSupportedCmd = mygo.MediaPlay | mygo.MediaPause | mygo.MediaStop | mygo.MediaNext | mygo.MediaPrevious | mygo.MediaSeek
@@ -72,6 +71,7 @@ func (o *qualityOpener) OpenStream(ctx context.Context, track domain.Track) (*so
 
 type cachedCover struct {
 	bmp      *mygoui.Bitmap
+	full     *mygoui.Bitmap // playback pin only
 	shown    bool
 	rawBytes []byte
 	ambient  domain.AmbientPalette
@@ -151,6 +151,8 @@ type audioHost struct {
 	coverOrder           []string
 	pinnedCovers         map[string]bool
 	playbackPin          string
+	mediaArtGen          uint64
+	mediaArtCancel       context.CancelFunc
 	coverInFlight        map[string]bool
 	coverResolveInFlight map[domain.TrackKey]bool
 	coverResolveMisses   map[domain.TrackKey]time.Time
@@ -168,7 +170,8 @@ type audioHost struct {
 	onPlaybackSnapshot   func(domain.PlaybackSnapshot)
 	onPlaybackContext    func(string)
 	onLibraryScanned     func()
-	onOverlayInvalidate  func()
+	onOverlayPlayback    func(domain.PlaybackSnapshot)
+	onPlaybackCoverReady func()
 	offNowPlaying        func()
 	closed               bool
 }
@@ -179,7 +182,7 @@ func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths
 	reg.Register(local)
 
 	coverJobs, stopJobs := context.WithCancel(context.Background())
-	h := &audioHost{coverJobs: coverJobs, stopCoverJobs: stopJobs, decodeSem: make(chan struct{}, 3),
+	h := &audioHost{coverJobs: coverJobs, stopCoverJobs: stopJobs, decodeSem: make(chan struct{}, 2),
 		win:                  win,
 		st:                   st,
 		ctrl:                 ctrl,
@@ -214,7 +217,7 @@ func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths
 				if h.closed {
 					return
 				}
-				h.ctrl.SetPlayback(pb)
+				h.ctrl.SetPlaybackView(pb)
 				if pb.Current != nil {
 					if pb.Current.CoverRef != "" {
 						h.prefetchTrackCoverRef(pb.Current.SourceID, pb.Current.CoverRef)
@@ -240,8 +243,8 @@ func newAudioHost(win *mygo.Window, st *store.Store, ctrl *app.Controller, paths
 						h.onTrackChanged(cp)
 					}
 				}
-				if h.onOverlayInvalidate != nil {
-					h.onOverlayInvalidate()
+				if h.onOverlayPlayback != nil {
+					h.onOverlayPlayback(pb)
 				}
 			})
 		},
@@ -455,6 +458,9 @@ func (h *audioHost) Cover(ref string) mygoui.ImageSource {
 	}
 	h.touchCover(ref)
 	entry.shown = true
+	if entry.full != nil {
+		return entry.full
+	}
 	return entry.bmp
 }
 
@@ -927,6 +933,7 @@ func (h *audioHost) Close() {
 		return
 	}
 	h.closed = true
+	h.setPlaybackPin("")
 	h.resetViewport()
 	if h.stopCoverJobs != nil {
 		h.stopCoverJobs()
@@ -1119,53 +1126,45 @@ func (h *audioHost) PrefetchRemoteCovers(pluginID string, rawURLs []string) {
 			}
 			rawBytes, fromDisk := load()
 			var bmp *mygoui.Bitmap
-			var ambient domain.AmbientPalette
 			decode := func() bool {
-				if !validCoverSize(rawBytes) {
+				if !validCoverSize(rawBytes) || !h.acquireCoverSlot(h.coverJobs) {
 					return false
 				}
-				b, err := mygoui.DecodeBitmapScaled(rawBytes, coverDecodeMaxSide)
-				if err != nil || b == nil {
-					return false
-				}
-				bmp = b
-				if pal, palErr := theme.ExtractAmbientPaletteFromBytes(rawBytes); palErr == nil {
-					ambient = pal
-				}
-				return true
+				defer func() { <-h.decodeSem }()
+				bmp, _ = decodeCoverThumbnail(rawBytes)
+				return bmp != nil
 			}
 			if !decode() {
+				if h.coverJobs.Err() != nil {
+					return
+				}
 				// A blank row used to stay blank for the rest of the session after
 				// one transient CDN failure or a damaged cache file, so retry once
 				// and repair the disk entry before giving up.
 				if fromDisk {
 					_ = os.Remove(cachePath)
 				}
-				time.Sleep(350 * time.Millisecond)
+				rawBytes = nil
+				select {
+				case <-h.coverJobs.Done():
+					return
+				case <-time.After(350 * time.Millisecond):
+				}
 				rawBytes, fromDisk = load()
 				decode()
 			}
-			if bmp != nil {
-				if !fromDisk && coversDir != "" {
-					tmpPath := cachePath + ".tmp"
-					if werr := os.WriteFile(tmpPath, rawBytes, 0o644); werr == nil {
-						_ = os.Rename(tmpPath, cachePath)
-					}
+			if bmp != nil && !fromDisk && coversDir != "" {
+				tmpPath := cachePath + ".tmp"
+				if err := os.WriteFile(tmpPath, rawBytes, 0o644); err == nil {
+					fromDisk = os.Rename(tmpPath, cachePath) == nil
 				}
 			}
-			h.win.Update(func() {
-				delete(h.coverInFlight, key)
-				defer h.pumpViewport()
-				if h.closed || bmp == nil {
-					return
-				}
-				h.storeCover(key, &cachedCover{bmp: bmp, rawBytes: rawBytes, ambient: ambient})
-				pb := h.ctrl.ViewSnapshot().Playback
-				if pb.Current != nil && pb.Current.CoverRef == key {
-					h.ctrl.SetAmbientPalette(ambient)
-					h.syncNowPlaying(pb)
-				}
-			})
+			// Avoid retaining original files in the window's pending update queue.
+			// If the cache write failed, the media session still needs these bytes.
+			if fromDisk || bmp == nil {
+				rawBytes = nil
+			}
+			h.finishCover(key, bmp, rawBytes)
 		}()
 	}
 }
@@ -1179,44 +1178,49 @@ func (h *audioHost) prefetchCoverRefs(refs []string) {
 		key := ref
 		h.coverInFlight[key] = true
 		go func() {
-			select {
-			case h.decodeSem <- struct{}{}:
-				defer func() { <-h.decodeSem }()
-			case <-h.coverJobs.Done():
+			if !h.acquireCoverSlot(h.coverJobs) {
 				return
 			}
+			defer func() { <-h.decodeSem }()
 			raw, err := readArtwork(paths, key)
 			var bmp *mygoui.Bitmap
-			var ambient domain.AmbientPalette
 			if err == nil {
-				bmp, err = mygoui.DecodeBitmapScaled(raw, coverDecodeMaxSide)
-				if err == nil {
-					if pal, palErr := theme.ExtractAmbientPaletteFromBytes(raw); palErr == nil {
-						ambient = pal
-					}
-				}
+				bmp, _ = decodeCoverThumbnail(raw)
 			}
-			h.win.Update(func() {
-				delete(h.coverInFlight, key)
-				defer h.pumpViewport()
-				if h.closed || err != nil || bmp == nil {
-					return
-				}
-				h.storeCover(key, &cachedCover{bmp: bmp, rawBytes: raw, ambient: ambient})
-				pb := h.ctrl.ViewSnapshot().Playback
-				if pb.Current != nil && pb.Current.CoverRef == key {
-					h.ctrl.SetAmbientPalette(ambient)
-					h.syncNowPlaying(pb)
-				}
-			})
+			h.finishCover(key, bmp, nil)
 		}()
 	}
 }
 
+// finishCover runs after a thumbnail load. Check the pin at delivery time:
+// playback may have selected this cover while the page was prefetching it.
+func (h *audioHost) finishCover(key string, bmp *mygoui.Bitmap, fallback []byte) {
+	h.win.Update(func() {
+		delete(h.coverInFlight, key)
+		defer h.pumpViewport()
+		if h.closed || bmp == nil {
+			return
+		}
+		h.storeCover(key, &cachedCover{bmp: bmp})
+		if key != h.playbackPin {
+			return
+		}
+		pb := h.ctrl.OverlaySnapshot().Playback
+		if pb.Current == nil || pb.Current.CoverRef != key {
+			return
+		}
+		h.loadMediaArt(*pb.Current, fallback)
+		if h.onPlaybackCoverReady != nil {
+			h.onPlaybackCoverReady()
+		}
+	})
+}
+
 func (h *audioHost) storeCover(ref string, entry *cachedCover) {
-	// Scaled bitmaps own their pixels. Only the system media session needs the original.
+	// Only the playing track may retain a large bitmap or encoded artwork.
 	if ref != h.playbackPin {
 		entry.rawBytes = nil
+		entry.full = nil
 	}
 	if _, exists := h.covers[ref]; exists {
 		h.covers[ref] = entry
@@ -1337,13 +1341,8 @@ func toNowPlayingState(status domain.PlaybackStatus) mygo.PlaybackState {
 }
 
 func (h *audioHost) syncNowPlaying(pb domain.PlaybackSnapshot) {
-	if h.playbackPin != "" && (pb.Current == nil || pb.Current.CoverRef != h.playbackPin) {
-		if old := h.covers[h.playbackPin]; old != nil {
-			old.rawBytes = nil
-		}
-	}
 	if pb.Current == nil {
-		h.playbackPin = ""
+		h.setPlaybackPin("")
 		if h.lastNP.hasTrack {
 			mygo.NowPlaying.Clear()
 			h.lastNP = nowPlayingState{}
@@ -1351,11 +1350,10 @@ func (h *audioHost) syncNowPlaying(pb domain.PlaybackSnapshot) {
 		return
 	}
 	cur := *pb.Current
-	if h.playbackPin != cur.CoverRef {
-		h.playbackPin = cur.CoverRef
+	if h.setPlaybackPin(cur.CoverRef) {
 		h.syncAmbientForTrack(&cur)
-		if entry := h.covers[cur.CoverRef]; entry != nil && len(entry.rawBytes) == 0 {
-			h.loadMediaArt(cur)
+		if h.covers[cur.CoverRef] != nil {
+			h.loadMediaArt(cur, nil)
 		}
 	}
 	state := toNowPlayingState(pb.Status)

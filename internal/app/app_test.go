@@ -338,3 +338,83 @@ func TestControllerSectionShownHookFiresWhenPageBecomesVisible(t *testing.T) {
 		t.Fatalf("navigation closing the overlay should re-warm, got %v", shown)
 	}
 }
+
+func TestDiscoverSnapshotSharesOnlyReadOnlyPages(t *testing.T) {
+	ctrl := New(Options{Settings: domain.DefaultSettings()})
+	defer ctrl.Close()
+	page := &domain.CollectionPage{Tracks: []domain.Track{{Title: "A"}}, HotTracks: []domain.Track{{Title: "B"}}, Albums: []domain.CatalogCollection{{Title: "C"}}}
+	ctrl.SetDiscover(domain.DiscoverState{Collection: page})
+	page.Tracks[0].Title = "mutated"
+	view := ctrl.ViewSnapshot().Discover
+	detached := ctrl.Snapshot().Discover.Collection
+	detached.Albums[0].Title = "x"
+	detached.HotTracks[0].Title = "y"
+	view.CollectionBusy = true
+	ctrl.SetDiscover(view)
+	got := ctrl.ViewSnapshot().Discover.Collection
+	if got != view.Collection || got.Tracks[0].Title != "A" || got.Albums[0].Title != "C" || got.HotTracks[0].Title != "B" {
+		t.Fatal(got)
+	}
+}
+
+func TestCollectionBackRestoresPageWithoutRollingBackBrowse(t *testing.T) {
+	ctrl := New(Options{Settings: domain.DefaultSettings()})
+	defer ctrl.Close()
+	var canceled, shown int
+	ctrl.SetHooks(Hooks{OnPluginAction: func(a domain.Action) {
+		if a.Kind == domain.ActionCloseCollection {
+			canceled++
+		}
+	}, OnSectionShown: func(domain.NavSection) { shown++ }})
+	artist := domain.CatalogCollection{ID: "artist", SourceID: "src", Kind: domain.CatalogArtist}
+	album := domain.CatalogCollection{ID: "album", SourceID: "src", Kind: domain.CatalogAlbum}
+	ctrl.SetDiscover(domain.DiscoverState{Collection: &domain.CollectionPage{Collection: artist, Page: 4, HasMore: true, Tracks: []domain.Track{{Title: "original"}}}, CollectionError: "timeout"})
+	parent := ctrl.ViewSnapshot().Discover.Collection
+	pos := domain.CollectionPosition{Tab: "tracks", Query: "Song", Order: "title", OffsetY: 650}
+	ctrl.BeginCollection(album, pos)
+	failed := ctrl.ViewSnapshot().Discover
+	failed.CollectionBusy, failed.CollectionError = false, "offline"
+	ctrl.SetDiscover(failed)
+	ctrl.BeginCollection(album, domain.CollectionPosition{}) // Retry is not another history entry.
+	d := ctrl.ViewSnapshot().Discover
+	d.Page.Title = "refreshed in background"
+	d.Collection, d.CollectionBusy, d.CollectionReq = &domain.CollectionPage{Collection: album, Page: 1}, true, nil
+	ctrl.SetDiscover(d)
+	child := ctrl.ViewSnapshot().Discover.Collection
+	ctrl.BeginCollection(artist, domain.CollectionPosition{OffsetY: 42})
+	back := func() domain.DiscoverState {
+		ctrl.Dispatch(domain.Action{Kind: domain.ActionCloseCollection})
+		return ctrl.ViewSnapshot().Discover
+	}
+	if got := back(); got.Collection != child || got.CollectionBusy || got.CollectionReq != nil || got.CollectionResume.OffsetY != 42 {
+		t.Fatalf("did not cancel pending child or left canceled pagination busy: %+v", got)
+	}
+	if got := back(); got.Collection != parent || got.CollectionResume != pos || got.CollectionError != "timeout" || got.Page.Title != "refreshed in background" || shown != 0 || canceled != 2 {
+		t.Fatalf("incorrect parent: %+v, shown=%d canceled=%d", got, shown, canceled)
+	}
+	if got := back(); got.Collection != nil || got.CollectionResume != (domain.CollectionPosition{}) || shown != 1 {
+		t.Fatalf("did not return to underlying section: %+v", got)
+	}
+}
+
+func TestCollectionHistoryBoundedAndCleared(t *testing.T) {
+	ctrl := New(Options{Settings: domain.DefaultSettings()})
+	defer ctrl.Close()
+	for i := 0; i < collectionHistoryLimit+3; i++ {
+		ctrl.SetDiscover(domain.DiscoverState{Collection: &domain.CollectionPage{Page: i + 1}})
+		ctrl.BeginCollection(domain.CatalogCollection{ID: "child"}, domain.CollectionPosition{})
+	}
+	if len(ctrl.collectionHistory) != collectionHistoryLimit || ctrl.collectionHistory[0].page.Page != 4 {
+		t.Fatal("expected only recent pages to be retained")
+	}
+	ctrl.Dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavSearch})
+	if len(ctrl.collectionHistory) != 0 || ctrl.ViewSnapshot().Discover.CollectionReq != nil {
+		t.Fatal("navigation retained history")
+	}
+	ctrl.SetDiscover(domain.DiscoverState{Collection: &domain.CollectionPage{Page: 1}})
+	ctrl.BeginCollection(domain.CatalogCollection{ID: "child"}, domain.CollectionPosition{})
+	ctrl.SetDiscover(domain.DiscoverState{})
+	if len(ctrl.collectionHistory) != 0 {
+		t.Fatal("source reset retained history")
+	}
+}

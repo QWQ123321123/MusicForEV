@@ -25,13 +25,13 @@ func (s *Shell) renderPlaybackFeedback(c *mygoui.Context, tok theme.Tokens, pal 
 	p := snap.Playback
 	m := tok.Metrics
 	undo := p.UndoClearID != 0 && len(p.Queue) == 0
-	failed := p.LoadError != "" && p.Current != nil && p.LoadErrorID != s.dismissedFailureID
 	text := snap.Toast
 	switch {
 	case undo:
 		text = "已清空播放队列"
-	case failed:
-		text = "播放失败 · " + p.LoadError
+	case p.LoadError != "" && p.Current != nil && p.LoadErrorID != s.dismissedFailureID:
+		s.renderPlaybackFailure(c, tok, pal, mp, snap)
+		return
 	case text == "" || !now.Before(s.toastUntil):
 		return
 	default:
@@ -39,16 +39,10 @@ func (s *Shell) renderPlaybackFeedback(c *mygoui.Context, tok theme.Tokens, pal 
 	}
 	w, _ := c.Size()
 	limit := min(w/2, m.FontBody*32)
-	mygoui.Row(c.Key("playback-feedback")).Absolute().ZIndex(24).Left(m.SpaceLG).Bottom(m.PlayerBarHeight+m.SpaceMD).MaxWidth(limit).IgnoreInput(!undo && !failed).AlignItems(mygoui.Center).Gap(m.SpaceSM).Padding(m.SpaceSM, m.SpaceMD).Radius(m.RadiusMD).Border(1, toColor(pal.border)).Background(toColor(pal.drawerBg)).Children(func() {
-		msg := mygoui.Text(c.Key("feedback-text"), text).MinWidth(0).Shrink(1).SingleLine().Ellipsis("…").FontSize(m.FontSM).TextColor(toColor(pal.textPrimary))
+	mygoui.Row(c.Key("playback-feedback")).Absolute().ZIndex(24).Left(m.SpaceLG).Bottom(m.PlayerBarHeight+m.SpaceMD).MaxWidth(limit).IgnoreInput(!undo).AlignItems(mygoui.Center).Gap(m.SpaceSM).Padding(m.SpaceSM, m.SpaceMD).Radius(m.RadiusMD).Border(1, toColor(pal.border)).Background(toColor(pal.drawerBg)).Children(func() {
+		mygoui.Text(c.Key("feedback-text"), text).MinWidth(0).Shrink(1).SingleLine().Ellipsis("…").FontSize(m.FontSM).TextColor(toColor(pal.textPrimary))
 		if undo {
 			s.renderChoiceChip(c, tok, pal, mp, "", "undo-queue", "撤销", true, func() { s.dispatch(domain.Action{Kind: domain.ActionUndoClearQueue, Int64Value: int64(p.UndoClearID)}) })
-		}
-		if failed {
-			msg.Tooltip(text)
-			s.renderChoiceChip(c, tok, pal, mp, "", "retry-playback", "重试", true, func() { s.dispatch(domain.Action{Kind: domain.ActionTogglePlayPause}) })
-			s.renderGhostButton(c, tok, pal, mp, "relink-playback", "换源", "为当前曲目换源", func() { s.dispatch(domain.Action{Kind: domain.ActionOpenRelink, Track: p.Current}) })
-			s.renderGhostButton(c, tok, pal, mp, "dismiss-failure", "×", "关闭播放错误", func() { s.dismissedFailureID = p.LoadErrorID })
 		}
 	})
 }

@@ -59,14 +59,18 @@ type myGoTrack struct {
 	ImageURL    string       `json:"imageUrl"`
 	URL         string       `json:"url"`
 	Unavailable bool         `json:"unavailable"`
+	Popularity  float64      `json:"popularity"`
+	ReleaseDate string       `json:"releaseDate"`
 }
 
 type myGoCollection struct {
-	ID       string       `json:"id"`
-	Name     string       `json:"name"`
-	ImageURL string       `json:"imageUrl"`
-	Artists  []myGoArtist `json:"artists"`
-	Subtitle string       `json:"subtitle"`
+	TrackCount  int          `json:"trackCount"`
+	Description string       `json:"description"`
+	ID          string       `json:"id"`
+	Name        string       `json:"name"`
+	ImageURL    string       `json:"imageUrl"`
+	Artists     []myGoArtist `json:"artists"`
+	Subtitle    string       `json:"subtitle"`
 }
 
 type myGoBrowseSection struct {
@@ -971,6 +975,8 @@ func myGoTrackDTO(track myGoTrack) rawTrackDTO {
 	}
 	return rawTrackDTO{
 		ItemID:      track.ID,
+		Popularity:  track.Popularity,
+		ReleaseDate: track.ReleaseDate,
 		Title:       track.Name,
 		Artist:      myGoArtistsName(track.Artists),
 		Album:       track.Album.Name,
@@ -987,12 +993,14 @@ func myGoCollectionDTO(sourceID string, item myGoCollection, kind domain.Catalog
 		subtitle = myGoArtistsName(item.Artists)
 	}
 	return domain.CatalogCollection{
-		SourceID: sourceID,
-		ID:       item.ID,
-		Kind:     kind,
-		Title:    item.Name,
-		Subtitle: subtitle,
-		CoverURL: myGoImageURL(item.ImageURL),
+		SourceID:    sourceID,
+		ID:          item.ID,
+		Kind:        kind,
+		Title:       item.Name,
+		Subtitle:    subtitle,
+		CoverURL:    myGoImageURL(item.ImageURL),
+		TrackCount:  item.TrackCount,
+		Description: item.Description,
 	}
 }
 
@@ -1128,18 +1136,24 @@ func (i *Instance) collectionMyGo(ctx context.Context, kind domain.CatalogKind, 
 		return domain.CollectionPage{}, errors.New("MyGo Music 兼容模式不支持单曲集合")
 	}
 	hookName := hook[:len(hook)-1]
-	raw, err := i.callHook(ctx, hookName, map[string]any{"id": id})
+	raw, err := i.callHook(ctx, hookName, map[string]any{"id": id, "page": page})
 	if err != nil && strings.Contains(err.Error(), "未实现 "+hookName) {
-		raw, err = i.callHook(ctx, "browse", map[string]any{"page": hookName + ":" + id})
+		raw, err = i.callHook(ctx, "browse", map[string]any{"page": hookName + ":" + id, "pageNumber": page})
 	}
 	if err != nil {
 		return domain.CollectionPage{}, err
 	}
 	var dto struct {
-		Album    myGoCollection `json:"album"`
-		Artist   myGoCollection `json:"artist"`
-		Playlist myGoCollection `json:"playlist"`
-		Tracks   []myGoTrack    `json:"tracks"`
+		myGoCollection                  // Some playlists return metadata at the top level.
+		Albums         []myGoCollection `json:"albums"`
+		HotTracks      []myGoTrack      `json:"hotTracks"`
+		HasMore        bool             `json:"hasMore"`
+		More           bool             `json:"more"`
+		Total          int              `json:"total"`
+		Album          myGoCollection   `json:"album"`
+		Artist         myGoCollection   `json:"artist"`
+		Playlist       myGoCollection   `json:"playlist"`
+		Tracks         []myGoTrack      `json:"tracks"`
 	}
 	if raw != nil {
 		if err := decodeExported(raw, &dto); err != nil {
@@ -1152,15 +1166,31 @@ func (i *Instance) collectionMyGo(ctx context.Context, kind domain.CatalogKind, 
 	} else if kind == domain.CatalogPlaylist {
 		item = dto.Playlist
 	}
-	out := domain.CollectionPage{Collection: myGoCollectionDTO(i.manifest.ID, item, kind), Page: page}
+	if item.ID == "" && item.Name == "" {
+		item = dto.myGoCollection
+	}
+	if dto.Total > 0 {
+		item.TrackCount = dto.Total
+	} else if dto.TrackCount > 0 {
+		item.TrackCount = dto.TrackCount
+	}
+	out := domain.CollectionPage{Collection: myGoCollectionDTO(i.manifest.ID, item, kind), Page: page, HasMore: dto.HasMore || dto.More}
+	for _, album := range dto.Albums {
+		if strings.TrimSpace(album.ID) != "" {
+			out.Albums = append(out.Albums, myGoCollectionDTO(i.manifest.ID, album, domain.CatalogAlbum))
+		}
+	}
 	if out.Collection.ID == "" {
 		out.Collection.ID = id
 	}
-	var tracks []rawTrackDTO
-	for _, track := range dto.Tracks {
-		tracks = append(tracks, myGoTrackDTO(track))
+	convert := func(items []myGoTrack) []domain.Track {
+		tracks := make([]rawTrackDTO, 0, len(items))
+		for _, track := range items {
+			tracks = append(tracks, myGoTrackDTO(track))
+		}
+		return i.toDomainTracks(tracks)
 	}
-	out.Tracks = i.toDomainTracks(tracks)
+	out.Tracks, out.HotTracks = convert(dto.Tracks), convert(dto.HotTracks)
 	return out, nil
 }
 

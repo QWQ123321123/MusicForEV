@@ -172,17 +172,24 @@ func collectionSourceName(snap domain.Snapshot, sourceID string) string {
 func (s *Shell) renderCollectionDetail(c *mygoui.Context, tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, page domain.CollectionPage) {
 	col := page.Collection
 	s.collectionArt.addCard(col.SourceID, col.CoverURL)
-	tracks := page.Tracks
+	v := &s.collection
+	tracks := v.tracks()
+	play, download := "播放全部", "下载全部"
+	if strings.TrimSpace(v.query) != "" || v.tab == collectionHot {
+		play, download = "播放结果", "下载结果"
+	} else if page.HasMore {
+		play, download = "播放已加载", "下载已加载"
+	}
 	mygoui.Column(c.Key("collection-detail")).FillWidth().Gap(tok.Metrics.SpaceMD).Children(func() {
 		mygoui.Row(c.Key("col-detail-bar")).FillWidth().Gap(10).AlignItems(mygoui.Center).Children(func() {
 			s.renderGhostButton(c, tok, pal, mp, "btn-col-back", "← 返回", "返回上一页", func() {
 				s.dispatch(domain.Action{Kind: domain.ActionCloseCollection})
 			})
 			if len(tracks) > 0 {
-				s.renderChoiceChip(c, tok, pal, mp, "", "btn-col-play-all", "播放全部", true, func() {
+				s.renderChoiceChip(c, tok, pal, mp, "", "btn-col-play-all", play, true, func() {
 					s.dispatch(domain.Action{Kind: domain.ActionPlayTrackList, Tracks: tracks, Index: 0})
 				})
-				s.renderGhostButton(c, tok, pal, mp, "btn-col-download-all", "下载全部", "下载合集全部曲目", func() {
+				s.renderGhostButton(c, tok, pal, mp, "btn-col-download-all", download, download+"曲目", func() {
 					s.dispatch(domain.Action{Kind: domain.ActionDownloadTracks, Tracks: tracks})
 				})
 			}
@@ -212,24 +219,41 @@ func (s *Shell) renderCollectionDetail(c *mygoui.Context, tok theme.Tokens, pal 
 						FontSize(tok.Metrics.FontXS).
 						FontWeight(600).
 						TextColor(toColor(pal.accent))
-					mygoui.Text(c, col.Title).
+					mygoui.Text(c, col.Title).MaxLines(2).
 						FontSize(22).
 						FontWeight(600).
 						TextColor(toColor(pal.textPrimary))
+					progress := collectionProgress(v.page)
+					if v.tab == collectionAlbums {
+						progress = fmt.Sprintf("%d 张专辑", len(v.albums))
+					} else if strings.TrimSpace(v.query) != "" || v.tab == collectionHot {
+						progress += fmt.Sprintf(" · 显示 %d 首", len(tracks))
+					}
+					mygoui.Text(c, progress).FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
 					if col.Subtitle != "" {
-						mygoui.Text(c, col.Subtitle).FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
+						mygoui.Text(c, col.Subtitle).MaxLines(2).FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textSecondary))
 					}
 					if col.Description != "" {
-						mygoui.Text(c, col.Description).FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textMuted)).LineHeight(1.6)
+						mygoui.Text(c, col.Description).MaxLines(3).FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textMuted)).LineHeight(1.6)
 					}
 				})
 			})
 		})
+		s.renderCollectionControls(c, tok, pal, mp)
+		if v.tab == collectionAlbums {
+			s.renderCollectionGrid(c, tok, pal, mp, "artist-albums", col.SourceID, v.albums)
+			return
+		}
 		if len(tracks) > 0 {
 			s.renderCatalogTrackList(c, tok, pal, mp, snap, "col-tr", tracks, false)
 		} else {
-			mygoui.Text(c, "该合集暂无曲目。").FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textMuted))
+			msg := "该合集暂无曲目。"
+			if strings.TrimSpace(v.query) != "" {
+				msg = "已加载的歌曲中没有匹配结果。"
+			}
+			mygoui.Text(c, msg).FontSize(tok.Metrics.FontSM).TextColor(toColor(pal.textMuted))
 		}
+		s.renderCollectionFooter(c, tok, pal, mp, snap)
 	})
 }
 
@@ -273,8 +297,7 @@ func (s *Shell) renderCollectionPending(c *mygoui.Context, tok theme.Tokens, pal
 				TextColor(toColor(tok.Colors.Danger)).
 				LineHeight(1.55)
 			s.renderChoiceChip(c, tok, pal, mp, "", "btn-col-retry", "重试加载", true, func() {
-				cp := col
-				s.dispatch(domain.Action{Kind: domain.ActionOpenCollection, Collection: &cp})
+				s.openCollection(col)
 			})
 		})
 	})
@@ -418,8 +441,7 @@ func (s *Shell) renderCollectionGrid(c *mygoui.Context, tok theme.Tokens, pal ui
 			card.Transition(mp.hoverColors)
 			applyButtonPose(card, mp, hovered, pressed, mygoui.Pose{Y: -2, Scale: 1.015}, mygoui.Pose{Scale: 0.97})
 			card.OnClick(func() {
-				cp := item
-				s.dispatch(domain.Action{Kind: domain.ActionOpenCollection, Collection: &cp})
+				s.openCollection(item)
 			})
 			card.Children(func() {
 				art := mygoui.Box(c.Key(fmt.Sprintf("%s-art-%d", prefix, i))).
@@ -475,9 +497,18 @@ func (s *Shell) renderCatalogTrackList(c *mygoui.Context, tok theme.Tokens, pal 
 		card.Shadow(0, 4, 20, 0, toColor(pal.cardShadow))
 	}
 	card.Children(func() {
-		for i, tr := range tracks {
-			idx := i
-			item := tr
+		start, end := 0, len(tracks)
+		if prefix == "col-tr" {
+			start, end = s.collection.window(c, len(tracks))
+		}
+		spacer := func(key string, rows int) {
+			if rows > 0 {
+				mygoui.Box(c.Key(key)).Height(float32(rows) * catalogRowHeight).Shrink(0)
+			}
+		}
+		spacer("skipped-before", start)
+		for idx := start; idx < end; idx++ {
+			item := tracks[idx]
 			title := trackDisplayTitle(item)
 			artist := item.Artist
 			if artist == "" {
@@ -486,7 +517,7 @@ func (s *Shell) renderCatalogTrackList(c *mygoui.Context, tok theme.Tokens, pal 
 			isCurrent := activeKey != "" && item.Key == activeKey
 			row := mygoui.Row(c.Key(fmt.Sprintf("%s-row-%s-%d", prefix, item.Key, idx))).
 				FillWidth().
-				Height(52).
+				Height(catalogRowHeight).Shrink(0).
 				Padding(0, 14, 0, 16).
 				Gap(10).
 				AlignItems(mygoui.Center)
@@ -615,6 +646,7 @@ func (s *Shell) renderCatalogTrackList(c *mygoui.Context, tok theme.Tokens, pal 
 				}
 			})
 		}
+		spacer("skipped-after", len(tracks)-end)
 	})
 }
 
@@ -698,7 +730,7 @@ func (s *Shell) renderTrackArtistInline(c *mygoui.Context, tok theme.Tokens, pal
 				Title:    artistName,
 				CoverURL: item.CoverRef,
 			}
-			s.dispatch(domain.Action{Kind: domain.ActionOpenCollection, Collection: &cp})
+			s.openCollection(cp)
 		})
 	}
 }
@@ -731,7 +763,7 @@ func (s *Shell) renderTrackAlbumInline(c *mygoui.Context, tok theme.Tokens, pal 
 				Subtitle: subtitle,
 				CoverURL: item.CoverRef,
 			}
-			s.dispatch(domain.Action{Kind: domain.ActionOpenCollection, Collection: &cp})
+			s.openCollection(cp)
 		})
 		return
 	}

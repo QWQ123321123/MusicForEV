@@ -462,7 +462,7 @@ func (s *Shell) renderInspectorMetaRow(c *mygoui.Context, tok theme.Tokens, pal 
 			Subtitle: subtitle,
 			CoverURL: tr.CoverRef,
 		}
-		s.dispatch(domain.Action{Kind: domain.ActionOpenCollection, Collection: &cp})
+		s.openCollection(cp)
 	}
 
 	mygoui.Row(c.Key("insp-meta-row")).FillWidth().Gap(8).Wrap().AlignItems(mygoui.Center).Children(func() {

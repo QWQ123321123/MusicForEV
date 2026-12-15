@@ -143,6 +143,7 @@ type PlaybackSnapshot struct {
 	Status           PlaybackStatus
 	Current          *Track
 	NextTrack        *Track // what auto-advance would select next, nil when the queue ends
+	CanSkip          bool   // Manual next can advance to another queue slot, ignoring repeat-one.
 	Queue            []Track
 	QueueIndex       int
 	PositionMS       int64

@@ -77,6 +77,7 @@ func main() {
 		libHost     *libraryHost
 		thmHost     *themeHost
 		ovHost      *overlayHost
+		miniHost    *miniPlayerHost
 		updHost     *updateHost
 		tray        *mygo.Tray
 		offThemeSub func()
@@ -107,6 +108,9 @@ func main() {
 		mygo.GlobalShortcut.UnregisterAll()
 		if updHost != nil {
 			updHost.Close()
+		}
+		if miniHost != nil {
+			miniHost.Close()
 		}
 		if ovHost != nil {
 			ovHost.Close()
@@ -274,9 +278,11 @@ func main() {
 		libHost = newLibraryHost(win, st, ctrl, audHost)
 		thmHost = newThemeHost(win, ctrl, paths)
 		ovHost = newOverlayHost(win, ctrl, mediaProvider, &quitting)
+		miniHost = &miniPlayerHost{mainWin: win, ctrl: ctrl, media: mediaProvider, quitting: &quitting}
 		updHost = newUpdateHost(win, ctrl)
 		updHost.beforeInstall = st.BackupBeforeUpdate
 		thmHost.onThemesReloaded = func() {
+			miniHost.Invalidate()
 			ovHost.Invalidate()
 		}
 		plgHost.onPluginsChanged = func() {
@@ -296,7 +302,11 @@ func main() {
 		audHost.onPlaybackSnapshot = libHost.OnPlaybackSnapshot
 		audHost.onPlaybackContext = libHost.SetPlaybackContext
 		audHost.onLibraryScanned = func() { libHost.batchGate.cancelCurrent(); ctrl.SetCoverProgress(""); libHost.RefreshAll() }
-		audHost.onOverlayInvalidate = ovHost.Invalidate
+		audHost.onOverlayPlayback = func(pb domain.PlaybackSnapshot) {
+			ovHost.Invalidate()
+			miniHost.Playback(pb)
+		}
+		audHost.onPlaybackCoverReady = miniHost.Invalidate
 
 		ctrl.SetHooks(app.Hooks{
 			PostUpdate: func(fn func()) {
@@ -351,13 +361,15 @@ func main() {
 				libHost.HandleAction(action)
 			},
 			OnSectionShown: func(domain.NavSection) {
+				plgHost.colGate.cancelCurrent()
 				// The next committed viewport replaces the old page and sidebar pins.
 				audHost.resetViewport()
 			},
 			OnFullscreenChanged: func(full bool) {
 				win.SetFullScreen(full)
 			},
-			OnLyricOverlaySync: func() {
+			OnOverlaySync: func() {
+				miniHost.Sync()
 				ovHost.Sync()
 			},
 			OnLyricOffsetChanged: func(key domain.TrackKey, offsetMS int64) {
@@ -392,6 +404,7 @@ func main() {
 		}
 		updHost.SetAutoChecks(!settings.DisableAutoUpdateChecks)
 		ovHost.Sync()
+		miniHost.Sync()
 
 		// Register system-wide global shortcuts for desktop floating lyrics toggle and click-through unlock.
 		if err := mygo.GlobalShortcut.Register("CmdOrCtrl+Alt+L", func() {
@@ -424,9 +437,15 @@ func main() {
 		})
 
 		win.OnClose(func(e *mygo.CloseEvent) {
-			if !quitting.Load() && ctrl.CloseShouldHide() {
-				e.PreventDefault()
+			if quitting.Load() {
+				return
+			}
+			e.PreventDefault()
+			if ctrl.CloseShouldHide() {
 				win.Hide()
+			} else {
+				// Hidden secondary windows must not keep a headless app alive.
+				mygo.App.Quit()
 			}
 		})
 
@@ -462,6 +481,18 @@ func main() {
 				Click: func(*mygo.MenuItem, *mygo.Window) { showWindow() },
 			},
 			mygo.Separator(),
+			{
+				Label: "显示 / 关闭常驻切歌小窗",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					win.Update(func() {
+						mode := domain.MiniPlayerPinned
+						if ctrl.OverlaySnapshot().Settings.MiniPlayerMode == mode {
+							mode = domain.MiniPlayerOff
+						}
+						ctrl.Dispatch(domain.Action{Kind: domain.ActionSetMiniPlayerMode, StringValue: string(mode)})
+					})
+				},
+			},
 			{
 				Label: "显示 / 隐藏悬浮歌词 (Ctrl+Alt+L)",
 				Click: func(*mygo.MenuItem, *mygo.Window) {

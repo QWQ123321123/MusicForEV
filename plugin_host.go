@@ -250,7 +250,11 @@ func (h *pluginHost) HandleAction(action domain.Action) {
 		}
 	case domain.ActionOpenCollection:
 		if action.Collection != nil {
-			h.loadCollection(*action.Collection)
+			h.loadCollection(*action.Collection, 1, action.ReturnTo)
+		}
+	case domain.ActionLoadMoreCollection:
+		if action.Collection != nil && action.PageNumber > 1 {
+			h.loadCollection(*action.Collection, action.PageNumber, domain.CollectionPosition{})
 		}
 	case domain.ActionCloseCollection:
 		h.colGate.cancelCurrent()
@@ -978,12 +982,10 @@ func (h *pluginHost) loadBrowse(sourceID, cursor, section string, appendPage boo
 		return
 	}
 	gen, ctx, cancel := h.browseGate.next(context.Background(), 15*time.Second)
-	prev := h.ctrl.Snapshot().Discover
-	loading := domain.DiscoverState{
-		SourceID: sourceID,
-		Section:  section,
-		Busy:     true,
-	}
+	prev := h.ctrl.ViewSnapshot().Discover
+	loading := prev
+	loading.SourceID, loading.Section, loading.Busy, loading.Error = sourceID, section, true, ""
+	loading.Page = domain.BrowsePage{}
 	if appendPage && prev.SourceID == sourceID && prev.Section == section {
 		loading.Page = prev.Page.Clone()
 	}
@@ -996,11 +998,9 @@ func (h *pluginHost) loadBrowse(sourceID, cursor, section string, appendPage boo
 			if h.closed || !h.browseGate.isCurrent(gen) {
 				return
 			}
-			next := domain.DiscoverState{
-				SourceID: sourceID,
-				Section:  page.Section,
-				Busy:     false,
-			}
+			// A detail page may have opened while the background shelf was loading.
+			next := h.ctrl.ViewSnapshot().Discover
+			next.SourceID, next.Section, next.Busy, next.Error = sourceID, page.Section, false, ""
 			if next.Section == "" {
 				next.Section = section
 			}
@@ -1025,52 +1025,121 @@ func (h *pluginHost) loadBrowse(sourceID, cursor, section string, appendPage boo
 	}()
 }
 
-// Some providers return artwork only in the grid, or only in the detail response.
+// Keep the requested identity even if the source resolves an alias on page one.
 func collectionDetailMetadata(card, detail domain.CatalogCollection) domain.CatalogCollection {
-	if detail.Title == "" {
-		if detail.CoverURL != "" {
-			card.CoverURL = detail.CoverURL
-		}
-		return card
+	if detail.Title != "" {
+		card.Title = detail.Title
 	}
-	if detail.CoverURL == "" {
-		detail.CoverURL = card.CoverURL
+	if detail.Subtitle != "" {
+		card.Subtitle = detail.Subtitle
 	}
-	detail.SourceID = card.SourceID
-	return detail
+	if detail.Description != "" {
+		card.Description = detail.Description
+	}
+	if detail.CoverURL != "" {
+		card.CoverURL = detail.CoverURL
+	}
+	if detail.TrackCount > 0 {
+		card.TrackCount = detail.TrackCount
+	}
+	return card
 }
 
-func (h *pluginHost) loadCollection(col domain.CatalogCollection) {
+func sameCollection(a, b domain.CatalogCollection) bool {
+	return a.SourceID == b.SourceID && a.ID == b.ID && a.Kind == b.Kind
+}
+
+func canLoadCollectionPage(cur domain.DiscoverState, col domain.CatalogCollection, number int) bool {
+	p := cur.Collection
+	return !cur.CollectionBusy && p != nil && p.HasMore && sameCollection(p.Collection, col) && number == p.Page+1
+}
+
+// Merge on the worker without modifying published slices. Legacy plugins can
+// ignore the page argument, so stop when an entire batch repeats old keys.
+func mergeCollectionPage(col domain.CatalogCollection, prev *domain.CollectionPage, page domain.CollectionPage) domain.CollectionPage {
+	page.Collection = collectionDetailMetadata(col, page.Collection)
+	if prev != nil {
+		if len(page.Albums) == 0 {
+			page.Albums = prev.Albums
+		}
+		if len(page.HotTracks) == 0 {
+			page.HotTracks = prev.HotTracks
+		}
+		seen := make(map[domain.TrackKey]bool, len(prev.Tracks))
+		for _, tr := range prev.Tracks {
+			seen[tr.Key] = true
+		}
+		fresh := make([]domain.Track, 0, len(page.Tracks))
+		for _, tr := range page.Tracks {
+			if !seen[tr.Key] {
+				fresh = append(fresh, tr)
+			}
+		}
+		// Preserve intentional playlist repeats when a batch makes progress.
+		if len(fresh) == 0 || col.Kind != domain.CatalogPlaylist {
+			page.Tracks = fresh
+		}
+		if len(page.Tracks) == 0 {
+			page.HasMore = false
+		}
+		page.Tracks = slices.Concat(prev.Tracks, page.Tracks)
+	}
+	if len(page.Tracks) == 0 || (page.Collection.TrackCount > 0 && len(page.Tracks) >= page.Collection.TrackCount) {
+		page.HasMore = false
+	}
+	return page
+}
+
+func (h *pluginHost) loadCollection(col domain.CatalogCollection, number int, position domain.CollectionPosition) {
+	cur := h.ctrl.ViewSnapshot().Discover
+	var prev *domain.CollectionPage
+	if number > 1 {
+		if !canLoadCollectionPage(cur, col, number) {
+			return
+		}
+		prev = cur.Collection
+		col = prev.Collection
+	} else if cur.Collection != nil && sameCollection(cur.Collection.Collection, col) {
+		return // A track can link to the artist or album already being viewed.
+	}
 	inst := h.mgr.Instance(col.SourceID)
 	if inst == nil {
 		h.ctrl.SetNotice("对应音源插件未启用，无法打开合集详情")
 		return
 	}
 	gen, ctx, cancel := h.colGate.next(context.Background(), 15*time.Second)
-	colCopy := col
-	cur := h.ctrl.Snapshot().Discover
-	cur.Collection = nil
-	cur.CollectionReq = &colCopy
-	cur.CollectionBusy = true
-	cur.CollectionError = ""
-	h.ctrl.SetDiscover(cur)
-
+	if prev == nil {
+		h.ctrl.BeginCollection(col, position)
+	} else {
+		cur.CollectionBusy = true
+		cur.CollectionError = ""
+		h.ctrl.SetDiscover(cur)
+	}
 	go func() {
 		defer cancel()
-		page, err := inst.GetCollection(ctx, col.Kind, col.ID, 1)
+		page, err := inst.GetCollection(ctx, col.Kind, col.ID, number)
+		if err == nil {
+			page = mergeCollectionPage(col, prev, page)
+		}
 		h.win.Update(func() {
 			if h.closed || !h.colGate.isCurrent(gen) {
 				return
 			}
-			next := h.ctrl.Snapshot().Discover
-			if next.CollectionReq == nil || next.CollectionReq.SourceID != col.SourceID || next.CollectionReq.ID != col.ID {
+			next := h.ctrl.ViewSnapshot().Discover
+			if !next.CollectionBusy {
+				return
+			}
+			if prev == nil {
+				if next.CollectionReq == nil || !sameCollection(*next.CollectionReq, col) {
+					return
+				}
+			} else if next.Collection == nil || next.Collection.Page != prev.Page || !sameCollection(next.Collection.Collection, col) {
 				return
 			}
 			next.CollectionBusy = false
 			if err != nil {
 				next.CollectionError = err.Error()
 			} else {
-				page.Collection = collectionDetailMetadata(col, page.Collection)
 				next.Collection = &page
 				next.CollectionReq = nil
 				next.CollectionError = ""

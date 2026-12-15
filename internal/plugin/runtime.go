@@ -1047,6 +1047,8 @@ type rawTrackDTO struct {
 	CoverURL     string  `json:"coverUrl"`
 	ReplayGainDB float64 `json:"replayGainDb"`
 	Extra        any     `json:"extra,omitempty"`
+	Popularity   float64 `json:"popularity"`
+	ReleaseDate  string  `json:"releaseDate"`
 }
 
 func (i *Instance) toDomainTracks(items []rawTrackDTO) []domain.Track {
@@ -1083,6 +1085,8 @@ func (i *Instance) toDomainTracks(items []rawTrackDTO) []domain.Track {
 			CoverRef:     strings.TrimSpace(it.CoverURL),
 			ReplayGainDB: it.ReplayGainDB,
 			ExtraJSON:    extra,
+			Popularity:   it.Popularity,
+			ReleaseDate:  it.ReleaseDate,
 			Available:    true,
 			UpdatedAt:    now,
 		})
@@ -1200,11 +1204,14 @@ func (i *Instance) GetCollection(ctx context.Context, kind domain.CatalogKind, i
 		return domain.CollectionPage{}, err
 	}
 	var dto struct {
-		Collection domain.CatalogCollection `json:"collection"`
-		Title      string                   `json:"title"`
-		Subtitle   string                   `json:"subtitle"`
-		Tracks     []rawTrackDTO            `json:"tracks"`
-		HasMore    bool                     `json:"hasMore"`
+		Collection domain.CatalogCollection   `json:"collection"`
+		Albums     []domain.CatalogCollection `json:"albums"`
+		HotTracks  []rawTrackDTO              `json:"hotTracks"`
+		Total      int                        `json:"total"`
+		Title      string                     `json:"title"`
+		Subtitle   string                     `json:"subtitle"`
+		Tracks     []rawTrackDTO              `json:"tracks"`
+		HasMore    bool                       `json:"hasMore"`
 	}
 	if raw != nil {
 		if err := decodeExported(raw, &dto); err != nil {
@@ -1225,7 +1232,15 @@ func (i *Instance) GetCollection(ctx context.Context, kind domain.CatalogKind, i
 	if col.Subtitle == "" {
 		col.Subtitle = dto.Subtitle
 	}
+	if dto.Total > 0 {
+		col.TrackCount = dto.Total
+	}
+	for j := range dto.Albums {
+		dto.Albums[j].Kind = domain.CatalogAlbum
+	}
 	return domain.CollectionPage{
+		Albums:     i.toDomainCollections(dto.Albums),
+		HotTracks:  i.toDomainTracks(dto.HotTracks),
 		Collection: col,
 		Tracks:     i.toDomainTracks(dto.Tracks),
 		Page:       page,

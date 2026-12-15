@@ -42,7 +42,7 @@ type Hooks struct {
 	// again, either through navigation or by closing the collection overlay.
 	OnSectionShown       func(section domain.NavSection)
 	OnFullscreenChanged  func(fullscreen bool)
-	OnLyricOverlaySync   func()
+	OnOverlaySync        func()
 	OnLyricOffsetChanged func(key domain.TrackKey, offsetMS int64)
 	OnReloadThemes       func()
 	OnOpenThemesDir      func()
@@ -113,6 +113,7 @@ type Controller struct {
 	market             domain.MarketState
 	pluginOrigins      map[string]domain.PluginOrigin
 	discover           domain.DiscoverState
+	collectionHistory  []collectionVisit
 	search             domain.SearchState
 	currentLyrics      *domain.LyricDocument
 	lyricsBusy         bool
@@ -234,9 +235,29 @@ func (c *Controller) SetHooks(hooks Hooks) {
 // Snapshot returns a safe copy of current state for a single UI view pass.
 func (c *Controller) Snapshot() domain.Snapshot { return c.snapshot(false) }
 
-// ViewSnapshot shares immutable library data with the native view. Never mutate
-// its tracks, metadata, tags, smart results or playback queue. Other callers retain detached Snapshot().
+// ViewSnapshot shares immutable library and Discover data with the native view.
+// Never mutate its tracks, metadata, tags, smart results, collections or playback
+// queue. Other callers retain detached Snapshot().
 func (c *Controller) ViewSnapshot() domain.Snapshot { return c.snapshot(true) }
+
+// OverlaySnapshot projects only the fields drawn by the two desktop windows.
+// Current and CurrentLyrics are immutable. Don't copy every lyric every frame.
+func (c *Controller) OverlaySnapshot() domain.Snapshot {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	s := c.settings
+	pb := c.playback
+	pb.Queue, pb.NextTrack = nil, nil
+	return domain.Snapshot{
+		Settings: domain.AppSettings{
+			ThemeID: s.ThemeID, ThemeMode: s.ThemeMode, ReducedMotion: s.ReducedMotion,
+			LyricOverlayVisible: s.LyricOverlayVisible, LyricOverlayLocked: s.LyricOverlayLocked,
+			LyricOverlayFontSize: s.LyricOverlayFontSize, LyricOverlaySingleLine: s.LyricOverlaySingleLine,
+			MiniPlayerMode: s.MiniPlayerMode,
+		},
+		SystemDark: c.systemDark, Playback: pb, CurrentLyrics: c.currentLyrics, LyricOffsetMS: c.lyricOffsetMS,
+	}
+}
 
 func (c *Controller) snapshot(readOnly bool) domain.Snapshot {
 	c.mu.RLock()
@@ -250,7 +271,10 @@ func (c *Controller) snapshot(readOnly bool) domain.Snapshot {
 	}
 	tracks, all, trackMeta := c.libraryTracks, c.libraryAllTracks, c.trackMeta
 	tags, smart, playback := c.tags, c.smartPlaylists, c.playback
+	// SetDiscover detaches incoming pages; published slices are never mutated.
+	discover := c.discover
 	if !readOnly {
+		discover = discover.Clone()
 		tracks, all = slices.Clone(tracks), slices.Clone(all)
 		tags, smart, playback = tags.Clone(), smart.Clone(), playback.Clone()
 		trackMeta = make(map[domain.TrackKey]domain.TrackUserSummary, len(c.trackMeta))
@@ -296,7 +320,7 @@ func (c *Controller) snapshot(readOnly bool) domain.Snapshot {
 		SelectedPluginID: c.selectedPluginID,
 		ImportPreview:    c.importPreview.Clone(),
 		Market:           c.market.Clone(),
-		Discover:         c.discover.Clone(),
+		Discover:         discover,
 		Search:           c.search.Clone(),
 		CurrentLyrics:    c.currentLyrics.Clone(),
 		LyricsBusy:       c.lyricsBusy,
@@ -316,7 +340,7 @@ func (c *Controller) SetSystemDark(dark bool) {
 	c.mu.Lock()
 	c.systemDark = dark
 	syncHook := c.hooks.OnAppearanceSync
-	overlayHook := c.hooks.OnLyricOverlaySync
+	overlayHook := c.hooks.OnOverlaySync
 	c.mu.Unlock()
 	if syncHook != nil {
 		syncHook()
@@ -330,7 +354,7 @@ func (c *Controller) SetSystemDark(dark bool) {
 func (c *Controller) SetThemes(list []domain.ThemeOption) {
 	c.mu.Lock()
 	c.themes = slices.Clone(list)
-	overlayHook := c.hooks.OnLyricOverlaySync
+	overlayHook := c.hooks.OnOverlaySync
 	c.mu.Unlock()
 	if overlayHook != nil {
 		overlayHook()
@@ -360,7 +384,7 @@ func (c *Controller) SetLyricOffsetMS(offsetMS int64) {
 	}
 	c.mu.Lock()
 	c.lyricOffsetMS = offsetMS
-	overlayHook := c.hooks.OnLyricOverlaySync
+	overlayHook := c.hooks.OnOverlaySync
 	c.mu.Unlock()
 	if overlayHook != nil {
 		overlayHook()
@@ -569,8 +593,14 @@ func (c *Controller) AddLocalFolder(folder string) bool {
 
 // SetPlayback updates the immutable playback snapshot published to the UI layer.
 func (c *Controller) SetPlayback(pb domain.PlaybackSnapshot) {
+	c.SetPlaybackView(pb.Clone())
+}
+
+// SetPlaybackView accepts the engine's immutable OnChange snapshot. Its queue
+// is shared across progress ticks; callers with mutable data must use SetPlayback.
+func (c *Controller) SetPlaybackView(pb domain.PlaybackSnapshot) {
 	c.mu.Lock()
-	c.playback = pb.Clone()
+	c.playback = pb
 	c.mu.Unlock()
 }
 
@@ -903,10 +933,53 @@ func (c *Controller) RemovePluginSettings(pluginID string) {
 	c.enqueueSave(saveRequest{seq: seq, settings: snap})
 }
 
+// Retain only immutable detail pages, not the surrounding browse/search snapshot.
+const collectionHistoryLimit = 8
+
+type collectionVisit struct {
+	page      *domain.CollectionPage
+	position  domain.CollectionPosition
+	pageError string
+}
+
+// BeginCollection starts a first-page request. Retries have no loaded page to push.
+func (c *Controller) BeginCollection(col domain.CatalogCollection, position domain.CollectionPosition) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	d := &c.discover
+	if d.Collection != nil {
+		if len(c.collectionHistory) == collectionHistoryLimit {
+			c.collectionHistory = slices.Delete(c.collectionHistory, 0, 1)
+		}
+		c.collectionHistory = append(c.collectionHistory, collectionVisit{page: d.Collection, position: position, pageError: d.CollectionError})
+	}
+	d.Collection, d.CollectionReq = nil, &col
+	d.CollectionBusy, d.CollectionError = true, ""
+	d.CollectionResume = domain.CollectionPosition{}
+}
+
+func (c *Controller) clearCollectionsLocked() {
+	c.collectionHistory = nil
+	c.discover.Collection, c.discover.CollectionReq = nil, nil
+	c.discover.CollectionBusy, c.discover.CollectionError = false, ""
+	c.discover.CollectionResume = domain.CollectionPosition{}
+}
+
 // SetDiscover replaces the Discover view state snapshot.
 func (c *Controller) SetDiscover(state domain.DiscoverState) {
 	c.mu.Lock()
+	if state.Collection == nil && state.CollectionReq == nil {
+		c.collectionHistory = nil
+		state.CollectionResume = domain.CollectionPosition{}
+	}
+	// Reuse a previously published page for busy/error changes.
+	page := state.Collection
+	state.Collection = nil
+	if page != c.discover.Collection {
+		page = page.Clone()
+	}
 	c.discover = state.Clone()
+	c.discover.Collection = page
 	c.mu.Unlock()
 }
 
@@ -940,7 +1013,7 @@ func (c *Controller) SetLyrics(doc *domain.LyricDocument, busy bool) {
 	c.mu.Lock()
 	c.currentLyrics = doc.Clone()
 	c.lyricsBusy = busy
-	overlayHook := c.hooks.OnLyricOverlaySync
+	overlayHook := c.hooks.OnOverlaySync
 	c.mu.Unlock()
 	if overlayHook != nil {
 		overlayHook()
@@ -1084,10 +1157,7 @@ func (c *Controller) Dispatch(action domain.Action) {
 			c.section = action.Section
 			c.nowPlayingOpen = false
 			c.commandPaletteOpen = false
-			c.discover.Collection = nil
-			c.discover.CollectionReq = nil
-			c.discover.CollectionBusy = false
-			c.discover.CollectionError = ""
+			c.clearCollectionsLocked()
 			c.discover.Error = ""
 			if sectionChanged || wasShowingCollection {
 				// Covers of the page now shown may have been evicted while another
@@ -1126,7 +1196,7 @@ func (c *Controller) Dispatch(action domain.Action) {
 				}
 				shouldSave = true
 				syncMedia = true
-				overlaySyncHook = c.hooks.OnLyricOverlaySync
+				overlaySyncHook = c.hooks.OnOverlaySync
 			}
 		}
 	case domain.ActionReloadThemes:
@@ -1155,7 +1225,7 @@ func (c *Controller) Dispatch(action domain.Action) {
 				syncMedia = true
 				themeHook = c.hooks.OnThemeModeChanged
 				newThemeMode = action.ThemeMode
-				overlaySyncHook = c.hooks.OnLyricOverlaySync
+				overlaySyncHook = c.hooks.OnOverlaySync
 			}
 		}
 	case domain.ActionSetCloseAction:
@@ -1178,7 +1248,7 @@ func (c *Controller) Dispatch(action domain.Action) {
 			c.settings.ReducedMotion = action.BoolValue
 			shouldSave = true
 			syncMedia = true
-			overlaySyncHook = c.hooks.OnLyricOverlaySync
+			overlaySyncHook = c.hooks.OnOverlaySync
 		}
 	case domain.ActionSetNowPlayingSkin:
 		skin := strings.TrimSpace(action.StringValue)
@@ -1197,31 +1267,38 @@ func (c *Controller) Dispatch(action domain.Action) {
 			fullscreenHook = c.hooks.OnFullscreenChanged
 			fullscreenVal = c.fullscreen
 		}
+	case domain.ActionSetMiniPlayerMode:
+		mode := domain.MiniPlayerMode(action.StringValue)
+		if mode.Valid() && mode != c.settings.MiniPlayerMode {
+			c.settings.MiniPlayerMode = mode
+			shouldSave = true
+			overlaySyncHook = c.hooks.OnOverlaySync
+		}
 	case domain.ActionSetLyricOverlayVisible:
 		if c.settings.LyricOverlayVisible != action.BoolValue {
 			c.settings.LyricOverlayVisible = action.BoolValue
 			shouldSave = true
-			overlaySyncHook = c.hooks.OnLyricOverlaySync
+			overlaySyncHook = c.hooks.OnOverlaySync
 		}
 	case domain.ActionToggleLyricOverlay:
 		c.settings.LyricOverlayVisible = !c.settings.LyricOverlayVisible
 		shouldSave = true
-		overlaySyncHook = c.hooks.OnLyricOverlaySync
+		overlaySyncHook = c.hooks.OnOverlaySync
 	case domain.ActionSetLyricOverlayLocked:
 		if c.settings.LyricOverlayLocked != action.BoolValue {
 			c.settings.LyricOverlayLocked = action.BoolValue
 			shouldSave = true
-			overlaySyncHook = c.hooks.OnLyricOverlaySync
+			overlaySyncHook = c.hooks.OnOverlaySync
 		}
 	case domain.ActionToggleLyricOverlayLocked:
 		c.settings.LyricOverlayLocked = !c.settings.LyricOverlayLocked
 		shouldSave = true
-		overlaySyncHook = c.hooks.OnLyricOverlaySync
+		overlaySyncHook = c.hooks.OnOverlaySync
 	case domain.ActionSetLyricOverlaySingleLine:
 		if c.settings.LyricOverlaySingleLine != action.BoolValue {
 			c.settings.LyricOverlaySingleLine = action.BoolValue
 			shouldSave = true
-			overlaySyncHook = c.hooks.OnLyricOverlaySync
+			overlaySyncHook = c.hooks.OnOverlaySync
 		}
 	case domain.ActionSetLyricOverlayFontSize:
 		sz := action.Index
@@ -1233,7 +1310,7 @@ func (c *Controller) Dispatch(action domain.Action) {
 		if c.settings.LyricOverlayFontSize != sz {
 			c.settings.LyricOverlayFontSize = sz
 			shouldSave = true
-			overlaySyncHook = c.hooks.OnLyricOverlaySync
+			overlaySyncHook = c.hooks.OnOverlaySync
 		}
 	case domain.ActionAdjustLyricOffset:
 		next := c.lyricOffsetMS + action.Int64Value
@@ -1249,7 +1326,7 @@ func (c *Controller) Dispatch(action domain.Action) {
 				lyricOffsetKey = c.playback.Current.Key
 				lyricOffsetVal = next
 			}
-			overlaySyncHook = c.hooks.OnLyricOverlaySync
+			overlaySyncHook = c.hooks.OnOverlaySync
 		}
 	case domain.ActionResetLyricOffset:
 		if c.lyricOffsetMS != 0 {
@@ -1259,7 +1336,7 @@ func (c *Controller) Dispatch(action domain.Action) {
 				lyricOffsetKey = c.playback.Current.Key
 				lyricOffsetVal = 0
 			}
-			overlaySyncHook = c.hooks.OnLyricOverlaySync
+			overlaySyncHook = c.hooks.OnOverlaySync
 		}
 	case domain.ActionSetCommandPaletteOpen:
 		c.commandPaletteOpen = action.BoolValue
@@ -1517,10 +1594,8 @@ func (c *Controller) Dispatch(action domain.Action) {
 			c.section = domain.NavLibrary
 			c.nowPlayingOpen = false
 			c.commandPaletteOpen = false
-			c.discover.Collection = nil
-			c.discover.CollectionReq = nil
-			c.discover.CollectionBusy = false
-			c.discover.CollectionError = ""
+			c.clearCollectionsLocked()
+			sectionHook, shownSection = c.hooks.OnSectionShown, c.section
 			cp := filter.Clone()
 			forwardedLibrary = domain.Action{Kind: domain.ActionSetLibraryFilter, LibraryFilter: &cp}
 			libraryHook = c.hooks.OnLibraryAction
@@ -1588,6 +1663,10 @@ func (c *Controller) Dispatch(action domain.Action) {
 		domain.ActionRefreshCommunityPlugins,
 		domain.ActionInstallGitHubPlugin:
 		if action.Kind == domain.ActionInstallGitHubPlugin {
+			if c.discover.Collection != nil || c.discover.CollectionReq != nil {
+				c.clearCollectionsLocked()
+				sectionHook, shownSection = c.hooks.OnSectionShown, domain.NavPlugins
+			}
 			c.section = domain.NavPlugins
 			c.market.Tab = domain.PluginsTabMarket
 			c.nowPlayingOpen = false
@@ -1627,12 +1706,17 @@ func (c *Controller) Dispatch(action domain.Action) {
 		}
 	case domain.ActionCloseCollection:
 		if c.discover.Collection != nil || c.discover.CollectionReq != nil {
-			c.discover.Collection = nil
-			c.discover.CollectionReq = nil
-			c.discover.CollectionBusy = false
-			c.discover.CollectionError = ""
 			forwardedPlugin = action
-			pluginHook = c.hooks.OnPluginAction
+			pluginHook = c.hooks.OnPluginAction // Cancel the outgoing request even on nested back.
+			if n := len(c.collectionHistory); n > 0 {
+				visit := c.collectionHistory[n-1]
+				c.collectionHistory = slices.Delete(c.collectionHistory, n-1, n)
+				c.discover.Collection, c.discover.CollectionReq = visit.page, nil
+				c.discover.CollectionBusy, c.discover.CollectionError = false, visit.pageError
+				c.discover.CollectionResume = visit.position
+				break
+			}
+			c.clearCollectionsLocked()
 			// The section underneath is visible again; its artwork may have been
 			// evicted by the collection's covers.
 			sectionHook = c.hooks.OnSectionShown
@@ -1656,6 +1740,10 @@ func (c *Controller) Dispatch(action domain.Action) {
 		}
 	case domain.ActionImportPluginPath:
 		if strings.TrimSpace(action.StringValue) != "" {
+			if c.discover.Collection != nil || c.discover.CollectionReq != nil {
+				c.clearCollectionsLocked()
+				sectionHook, shownSection = c.hooks.OnSectionShown, domain.NavPlugins
+			}
 			c.section = domain.NavPlugins
 			c.market.Tab = domain.PluginsTabInstalled
 			c.nowPlayingOpen = false
@@ -1685,6 +1773,7 @@ func (c *Controller) Dispatch(action domain.Action) {
 		domain.ActionSelectDiscoverTab,
 		domain.ActionLoadMoreDiscover,
 		domain.ActionOpenCollection,
+		domain.ActionLoadMoreCollection,
 		domain.ActionRunSearch,
 		domain.ActionRefreshLyrics:
 		forwardedPlugin = action

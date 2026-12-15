@@ -167,6 +167,8 @@ type Shell struct {
 	npProgressHandle          mygoui.Handle
 	libraryList               mygoui.ListState
 	collectionArt             collectionArtwork
+	collection                collectionView
+	collectionSearch          mygoui.Handle
 	libraryRestored           bool
 	librarySelected           int
 	queueList                 mygoui.ListState
@@ -334,6 +336,7 @@ func (s *Shell) themeResolver() ThemeResolver {
 func (s *Shell) View(c *mygoui.Context) {
 	snap := s.snapshot()
 	s.collectionArt.begin()
+	s.collection.begin(snap.Discover)
 	// Track-row hover is only meaningful for the frame being built; settleTrackHover
 	// at the end cancels the pending prepare once nothing is hovered any more.
 	s.hoverSeen = false
@@ -397,6 +400,16 @@ func (s *Shell) View(c *mygoui.Context) {
 		c.OnWindowShortcut(0, mygoui.KeyEscape, func() {
 			s.dispatch(domain.Action{Kind: domain.ActionSetQueueDrawerOpen, BoolValue: false})
 		})
+	} else if snap.Discover.Collection != nil || snap.Discover.CollectionReq != nil {
+		c.OnWindowShortcut(0, mygoui.KeyEscape, func() {
+			s.dispatch(domain.Action{Kind: domain.ActionCloseCollection})
+		})
+		if snap.Discover.Collection != nil && s.collection.tab != collectionAlbums {
+			c.OnWindowShortcut(mygoui.Ctrl, mygoui.KeyF, func() {
+				s.collection.scroll.Y = 0
+				s.collectionSearch.SelectAll()
+			})
+		}
 	} else if snap.Fullscreen {
 		c.OnWindowShortcut(0, mygoui.KeyEscape, func() {
 			s.dispatch(domain.Action{Kind: domain.ActionSetFullscreen, BoolValue: false})
@@ -954,6 +967,7 @@ func (s *Shell) renderMainPane(c *mygoui.Context, tok theme.Tokens, pal uiPalett
 				Children(func() {
 					if snap.Discover.Collection != nil || snap.Discover.CollectionReq != nil {
 						mygoui.Scroll(c.Key("page-collection")).
+							TrackScroll(&s.collection.scroll).
 							Absolute().
 							Fill().
 							Transition(pageTr).
@@ -1312,7 +1326,7 @@ func (s *Shell) renderSettingsSection(c *mygoui.Context, tok theme.Tokens, pal u
 		})
 	case "快捷键":
 		s.renderSettingsCard(c, tok, pal, mp, "settings-shortcuts", "键盘快捷键", func() {
-			for _, item := range [][2]string{{"打开命令面板", "Ctrl + K"}, {"打开设置", "Ctrl + ,"}, {"切换全屏", "F11"}, {"关闭当前浮层", "Esc"}, {"显示或隐藏桌面歌词", "Ctrl + Alt + L"}, {"锁定或解锁歌词穿透", "Ctrl + Alt + Shift + L"}} {
+			for _, item := range [][2]string{{"打开命令面板", "Ctrl + K"}, {"打开设置", "Ctrl + ,"}, {"搜索合集中已加载的歌曲", "Ctrl + F"}, {"切换全屏", "F11"}, {"关闭当前浮层", "Esc"}, {"显示或隐藏桌面歌词", "Ctrl + Alt + L"}, {"锁定或解锁歌词穿透", "Ctrl + Alt + Shift + L"}} {
 				mygoui.Row(c.Key(item[0])).FillWidth().AlignItems(mygoui.Center).Children(func() {
 					mygoui.Text(c, item[0]).FontSize(m.FontBody).TextColor(toColor(pal.textPrimary))
 					mygoui.Spacer(c)

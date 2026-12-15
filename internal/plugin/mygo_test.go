@@ -359,3 +359,46 @@ export default {
 		t.Fatalf("Search via default export = (%+v, %v)", page, err)
 	}
 }
+
+func TestMyGoCollectionPaging(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	tmp := t.TempDir()
+	mgr := NewManager(ManagerOptions{PluginsDir: filepath.Join(tmp, "plugins"), Store: st, Secrets: NewMemorySecretStore(), Registry: source.NewRegistry()})
+	defer mgr.Close()
+	fixture := writeMyGoFixture(t, myGoFixtureManifest, myGoFixtureScript+`
+export function artist({id,page}) {
+ const tracks=Array.from({length:page===1?100:1},(_,n)=>({id:String(100*(page-1)+n+1),name:'Song',popularity:42,releaseDate:'2025-10-20'}));
+ return {artist:{id,name:'Singer'},tracks,hotTracks:[tracks[0]],albums:[{id:'al',name:'Album'}],total:101,more:page===1};
+}
+export function album({id,page}) {return {album:{id,name:'Album',trackCount:200},hasMore:page===2,tracks:[{id:String(page)}]}}
+export function playlist({id,page}) {return {id,name:'Mix',trackCount:18,tracks:[{id:String(page)}]}}
+`)
+	if _, err = mgr.Install(ctx, fixture); err != nil {
+		t.Fatal(err)
+	}
+	inst := mgr.Instance("mygo-fixture")
+	if inst == nil {
+		t.Fatal("missing fixture")
+	}
+	first, err := inst.GetCollection(ctx, domain.CatalogArtist, "s", 0)
+	if err != nil || first.Page != 1 || !first.HasMore || len(first.Tracks) != 100 || first.Collection.TrackCount != 101 || len(first.HotTracks) != 1 || len(first.Albums) != 1 || first.Albums[0].Kind != domain.CatalogAlbum || first.Albums[0].SourceID != "mygo-fixture" {
+		t.Fatalf("first page: %v %+v", err, first.Collection)
+	}
+	last, err := inst.GetCollection(ctx, domain.CatalogArtist, "s", 2)
+	if err != nil || last.HasMore || len(last.Tracks) != 1 || last.Tracks[0].ItemID != "101" || last.Tracks[0].Popularity != 42 || last.Tracks[0].ReleaseDate != "2025-10-20" {
+		t.Fatalf("second page: %v %+v", err, last)
+	}
+	album, err := inst.GetCollection(ctx, domain.CatalogAlbum, "al", 2)
+	if err != nil || !album.HasMore || album.Collection.TrackCount != 200 || len(album.Tracks) != 1 || album.Tracks[0].ItemID != "2" {
+		t.Fatalf("album: %v %+v", err, album)
+	}
+	mix, err := inst.GetCollection(ctx, domain.CatalogPlaylist, "mix", 3)
+	if err != nil || mix.HasMore || mix.Collection.TrackCount != 18 || mix.Collection.Title != "Mix" || len(mix.Tracks) != 1 || mix.Tracks[0].ItemID != "3" {
+		t.Fatalf("playlist: %v %+v", err, mix)
+	}
+}

@@ -40,8 +40,9 @@ type PrefsLookup func(ctx context.Context, key domain.TrackKey) (domain.TrackAud
 
 // Options configures a player Engine instance.
 type Options struct {
-	Opener         StreamOpener
-	PrefsLookup    PrefsLookup
+	Opener      StreamOpener
+	PrefsLookup PrefsLookup
+	// OnChange receives an immutable snapshot. Clone it before editing any tracks.
 	OnChange       func(domain.PlaybackSnapshot)
 	OnError        func(string)
 	OnPrefsChanged func(domain.TrackKey, domain.TrackAudioPrefs)
@@ -328,7 +329,9 @@ func (e *Engine) Snapshot() domain.PlaybackSnapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.refreshActiveMetricsLocked()
-	return e.snapshotLocked()
+	snap := e.snapshotLocked()
+	snap.Queue = slices.Clone(snap.Queue)
+	return snap
 }
 
 // Session exports the current restorable queue and playhead state for SQLite persistence.
@@ -933,6 +936,7 @@ func (e *Engine) RefreshQueueCovers(refs map[domain.TrackKey]string) {
 		if tr.SourceID != "local" && ref == "" && !strings.HasPrefix(tr.CoverRef, domain.LockedCoverPrefix) {
 			continue
 		}
+		e.queue.detach(0)
 		e.queue.items[i].CoverRef = ref
 		changed = true
 	}
@@ -1572,7 +1576,8 @@ func (e *Engine) snapshotLocked() domain.PlaybackSnapshot {
 		Status:           e.status,
 		Current:          current,
 		NextTrack:        next,
-		Queue:            slices.Clone(e.queue.items),
+		CanSkip:          len(e.queue.items) > 1 && e.queue.HasNext(true),
+		Queue:            e.queue.view(),
 		QueueIndex:       e.queue.index,
 		PositionMS:       e.positionMS,
 		DurationMS:       e.durationMS,

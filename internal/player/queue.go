@@ -10,6 +10,7 @@ import (
 
 type queueState struct {
 	items    []domain.Track
+	shared   bool // items backs a read-only snapshot; detach before writing
 	index    int
 	repeat   domain.RepeatMode
 	shuffle  bool
@@ -27,6 +28,22 @@ func newQueueState() *queueState {
 	}
 }
 
+// view publishes the current order under the engine lock. Playhead and cursor
+// changes never modify tracks, so all ticks can share the same backing array.
+func (q *queueState) view() []domain.Track {
+	q.shared = len(q.items) > 0
+	return slices.Clip(q.items)
+}
+
+func (q *queueState) detach(extra int) {
+	if !q.shared {
+		return
+	}
+	items := make([]domain.Track, len(q.items), len(q.items)+extra)
+	copy(items, q.items)
+	q.items, q.shared = items, false
+}
+
 func (q *queueState) Set(tracks []domain.Track, startIdx int) (domain.Track, bool) {
 	if len(tracks) == 0 {
 		q.Clear()
@@ -37,7 +54,7 @@ func (q *queueState) Set(tracks []domain.Track, startIdx int) (domain.Track, boo
 	} else if startIdx >= len(tracks) {
 		startIdx = len(tracks) - 1
 	}
-	q.items = slices.Clone(tracks)
+	q.items, q.shared = slices.Clone(tracks), false
 	q.index = startIdx
 	if q.shuffle {
 		q.rebuildOrder(startIdx, false)
@@ -77,6 +94,7 @@ func (q *queueState) PlayNext(track domain.Track) bool {
 	if insertAt > len(q.items) {
 		insertAt = len(q.items)
 	}
+	q.detach(1)
 	q.items = slices.Insert(q.items, insertAt, track)
 	if q.shuffle {
 		for i, v := range q.order {
@@ -98,6 +116,7 @@ func (q *queueState) Enqueue(track domain.Track) bool {
 		return true
 	}
 	newIdx := len(q.items)
+	q.detach(1)
 	q.items = append(q.items, track)
 	if q.shuffle {
 		q.order = append(q.order, newIdx)
@@ -111,6 +130,7 @@ func (q *queueState) RemoveAt(idx int) (removedCurrent bool, next domain.Track, 
 		return false, domain.Track{}, false
 	}
 	removedCurrent = idx == q.index
+	q.detach(0)
 	q.items = slices.Delete(q.items, idx, idx+1)
 	if len(q.items) == 0 {
 		q.Clear()
@@ -168,7 +188,7 @@ func (q *queueState) RemoveAt(idx int) (removedCurrent bool, next domain.Track, 
 }
 
 func (q *queueState) Clear() {
-	q.items = nil
+	q.items, q.shared = nil, false
 	q.index = -1
 	q.order = nil
 	q.orderPos = 0
@@ -323,6 +343,7 @@ func (q *queueState) UpdateTrackCover(key domain.TrackKey, coverRef string) bool
 	changed := false
 	for i := range q.items {
 		if q.items[i].Key == key && q.items[i].CoverRef != coverRef {
+			q.detach(0)
 			q.items[i].CoverRef = coverRef
 			changed = true
 		}

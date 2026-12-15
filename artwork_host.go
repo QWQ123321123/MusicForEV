@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/jpeg"
 	"io"
 	"os"
 	"strings"
@@ -13,9 +14,11 @@ import (
 
 	"github.com/egoist/mygo"
 	mygoui "github.com/egoist/mygo/ui"
+	"golang.org/x/image/draw"
 	"musicforev/internal/domain"
 	"musicforev/internal/source"
 	"musicforev/internal/store"
+	"musicforev/internal/theme"
 )
 
 func validCoverSize(raw []byte) bool {
@@ -35,8 +38,8 @@ func readCoverFile(path string) ([]byte, error) {
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 16<<20 {
 		return nil, errors.New("封面须为不超过 16 MiB 的图片")
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, (16<<20)+1))
-	if err != nil {
+	raw := make([]byte, info.Size())
+	if _, err := io.ReadFull(f, raw); err != nil {
 		return nil, err
 	}
 	if !validCoverSize(raw) {
@@ -56,27 +59,111 @@ func readArtwork(paths store.Paths, ref string) ([]byte, error) {
 	}
 	return readCoverFile(path)
 }
-func (h *audioHost) loadMediaArt(tr domain.Track) {
+
+// The caller has already checked the file and pixel limits. Scale common
+// JPEGs straight from YCbCr instead of allocating a full-size RGBA copy.
+// MyGo handles EXIF orientation and other formats (including transparent PNGs).
+func decodeCoverThumbnail(raw []byte) (*mygoui.Bitmap, error) {
+	if !bytes.HasPrefix(raw, []byte{0xff, 0xd8}) || bytes.Contains(raw, []byte("Exif\x00\x00")) {
+		return mygoui.DecodeBitmapScaled(raw, coverThumbMaxSide)
+	}
+	img, err := jpeg.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	r := img.Bounds()
+	longest := max(r.Dx(), r.Dy())
+	if longest <= coverThumbMaxSide {
+		return mygoui.NewBitmap(img), nil
+	}
+	w, h := max(1, r.Dx()*coverThumbMaxSide/longest), max(1, r.Dy()*coverThumbMaxSide/longest)
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), img, r, draw.Src, nil)
+	return mygoui.NewBitmap(dst), nil
+}
+
+// Remote downloads and local reads share the budget for large decoded images.
+func (h *audioHost) acquireCoverSlot(ctx context.Context) bool {
+	select {
+	case h.decodeSem <- struct{}{}:
+		if ctx.Err() == nil {
+			return true
+		}
+		<-h.decodeSem
+	case <-ctx.Done():
+	}
+	return false
+}
+
+// Changing the pin drops both playback-only buffers immediately. The generation
+// also rejects a late A result after a rapid A -> B -> A transition.
+func (h *audioHost) setPlaybackPin(ref string) bool {
+	if ref == h.playbackPin {
+		return false
+	}
+	if h.mediaArtCancel != nil {
+		h.mediaArtCancel()
+		h.mediaArtCancel = nil
+	}
+	h.mediaArtGen++
+	if old := h.covers[h.playbackPin]; old != nil {
+		old.rawBytes = nil
+		old.full = nil
+	}
+	h.playbackPin = ref
+	return true
+}
+
+func (h *audioHost) loadMediaArt(tr domain.Track, raw []byte) {
 	paths := h.currentPaths()
 	ref := tr.CoverRef
 	if isRemoteCoverURL(ref) {
 		ref = remoteCoverDiskFilename(tr.SourceID, ref)
 	}
+	ctx, cancel := context.WithCancel(h.coverJobs)
+	h.mediaArtCancel = cancel
+	gen := h.mediaArtGen
 	go func() {
-		raw, err := readArtwork(paths, ref)
-		if err != nil || h.coverJobs.Err() != nil {
+		defer cancel()
+		if !h.acquireCoverSlot(ctx) {
+			return
+		}
+		defer func() { <-h.decodeSem }()
+		if len(raw) == 0 {
+			var err error
+			raw, err = readArtwork(paths, ref)
+			if err != nil || ctx.Err() != nil {
+				return
+			}
+		}
+		full, err := mygoui.DecodeBitmapScaled(raw, coverDecodeMaxSide)
+		if err != nil || ctx.Err() != nil {
+			return
+		}
+		ambient, _ := theme.ExtractAmbientPaletteFromBytes(raw)
+		if ctx.Err() != nil {
 			return
 		}
 		h.win.Update(func() {
-			if h.closed || h.playbackPin != tr.CoverRef {
+			if !h.applyMediaArt(gen, tr.CoverRef, full, raw, ambient) {
 				return
 			}
-			if e := h.covers[tr.CoverRef]; e != nil {
-				e.rawBytes = raw
-				h.syncNowPlaying(h.ctrl.ViewSnapshot().Playback)
+			h.ctrl.SetAmbientPalette(ambient)
+			h.syncNowPlaying(h.ctrl.OverlaySnapshot().Playback)
+			if h.onPlaybackCoverReady != nil {
+				h.onPlaybackCoverReady()
 			}
 		})
 	}()
+}
+
+func (h *audioHost) applyMediaArt(gen uint64, ref string, full *mygoui.Bitmap, raw []byte, ambient domain.AmbientPalette) bool {
+	entry := h.covers[ref]
+	if h.closed || gen != h.mediaArtGen || ref != h.playbackPin || entry == nil {
+		return false
+	}
+	entry.full, entry.rawBytes, entry.ambient = full, raw, ambient
+	return true
 }
 
 func (h *audioHost) resetViewport() {

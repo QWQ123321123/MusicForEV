@@ -51,7 +51,7 @@ MusicForEV 提供精简、独立的纯 Go JavaScript 插件协议。原生 v1 �
 | --- | --- | --- |
 | `browse(cursor, section)` | `browse` | 返回 `{ section, sections: [{ id, title }], title, tracks, collections, nextCursor, hasMore }` |
 | `search(query, kind, page)` | `search` | `kind` 为 `track` / `album` / `playlist` / `artist`，返回 `{ tracks, collections, hasMore }` |
-| `getCollection(kind, id, page)` | `browse` / `search` | 返回 `{ collection, tracks, hasMore }` |
+| `getCollection(kind, id, page)` | `browse` / `search` | 返回 `{ collection, tracks, hasMore }`，可附 `total`、`hotTracks`、`albums` |
 | `resolveStream(itemId, quality)` | `stream` | 返回候选数组或 `{ streams: [{ url, headers, format, codec, quality, bitrate, ttlSec, replayGainDb, sizeBytes }] }`；命中 HE-AAC / Opus 等未内置编码时自动尝试下一候选并提示用户 |
 | `resolveLyrics(track)` | `lyrics` | 返回 `{ title, artist, format, lrc, tlyric, lines }` 或 `null`；支持标准 LRC、增强逐字 LRC（`<mm:ss.xx>`）及结构化行/字数组 |
 | `searchLyrics(query)` | `lyrics` | 可选，返回 `[{ id, title, artist, durationMs, format, lrc, tlyric, lines }]` |
@@ -91,6 +91,13 @@ MusicForEV 提供精简、独立的纯 Go JavaScript 插件协议。原生 v1 �
 - 歌曲信息中的专辑/艺人可点击；宿主使用 `extra.albumId` 与 `extra.artists[].id` 调用 `getCollection(kind, id, page)` 打开专辑/艺人合集。
 - 没有 ID 的在线曲目保持纯文本，不发起合集请求。
 - `resolveStream` 的 `quality` 参数取用户在“设置 → 在线音质与下载”选择的值（`standard` / `high` / `lossless`）；插件不提供无损候选时，宿主会自动以 `high` 重试一次。
+
+### 合集分页与艺人详情
+
+- `getCollection(kind, id, page)` 的 `page` 从 1 开始。每次只返回当前页 `tracks`，顺序应稳定，建议每页 50–100 首。只有明确返回 `hasMore: true` 才会续页；单页旧插件无需修改。用 `total` 或 `collection.trackCount` 表示总曲数（不是本页条数），未知时省略。失败请抛出错误，宿主保留前面各页，用户可重试同一页。空页、整页重复或达到已知总数时停止续页。
+- MyGo Music 兼容模式调用 `artist({id, page})`、`album({id, page})` 或 `playlist({id, page})`，兼容 `more`、`hasMore` 与顶层 `trackCount`。回退到 `browse` 时保留字符串 `page`，另传 `pageNumber`。仅返回总数不能代替实现分页。
+- 艺人首页可附 `hotTracks`（同 `tracks`）和 `albums`（专辑卡片，须有 `id`），后续页可省略。无专辑列表时可从已加载歌曲的专辑 ID 和名称生成入口。宿主始终使用当前音源打开专辑。
+- 歌曲可选 `popularity`（正数，越高越热门）和 `releaseDate`（`YYYY-MM-DD`）。两者只用于在线展示，不进入备份。未提供 `hotTracks` 时，宿主可按已加载歌曲的热度展示前 50 首；无热度信息不推断热门顺序。
 
 ## 3. 宿主注入对象（`host`）
 

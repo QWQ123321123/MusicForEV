@@ -65,7 +65,7 @@ func (e *Engine) UndoClear(id uint64) {
 // remap preserves the playing occurrence, shuffled history and next order.
 func (q *queueState) remap(items []domain.Track, indices []int) {
 	q.index = indices[q.index]
-	q.items = items
+	q.items, q.shared = items, false
 	if q.shuffle {
 		order := q.order[:0]
 		for _, old := range q.order {
@@ -125,6 +125,7 @@ func (e *Engine) MoveQueue(from, to int, key domain.TrackKey) {
 		indices[i] = i
 	}
 	indices[from], indices[to] = to, from
+	q.detach(0)
 	q.items[from], q.items[to] = q.items[to], q.items[from]
 	q.remap(q.items, indices)
 	snap := e.snapshotLocked()

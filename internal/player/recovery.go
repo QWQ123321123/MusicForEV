@@ -124,6 +124,7 @@ func (e *Engine) RelinkFailedTrack(old domain.TrackKey, replacement domain.Track
 		e.mu.Unlock()
 		return
 	}
+	e.queue.detach(0)
 	for i, t := range e.queue.items {
 		if t.Key == old {
 			e.queue.items[i] = replacement

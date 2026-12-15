@@ -34,6 +34,19 @@ func (a CloseAction) Valid() bool {
 	return a == CloseActionTray || a == CloseActionQuit
 }
 
+// MiniPlayerMode is opt-in so upgrading never opens an extra desktop window.
+type MiniPlayerMode string
+
+const (
+	MiniPlayerOff    MiniPlayerMode = ""
+	MiniPlayerAuto   MiniPlayerMode = "auto"
+	MiniPlayerPinned MiniPlayerMode = "pinned"
+)
+
+func (m MiniPlayerMode) Valid() bool {
+	return m == MiniPlayerOff || m == MiniPlayerAuto || m == MiniPlayerPinned
+}
+
 // SoundSettings uses signed dB, except for Balance (-100 left to +100 right).
 // Zero values preserve the legacy audio path for older settings files.
 type SoundSettings struct {
@@ -83,6 +96,7 @@ type AppSettings struct {
 	Wallpaper              WallpaperSettings `json:"wallpaper"`
 	NowPlayingSkin         string            `json:"now_playing_skin"`
 	DynamicCoverColors     bool              `json:"dynamic_cover_colors"`
+	MiniPlayerMode         MiniPlayerMode    `json:"mini_player_mode,omitempty"`
 	LyricOverlayVisible    bool              `json:"lyric_overlay_visible"`
 	LyricOverlayLocked     bool              `json:"lyric_overlay_locked"`
 	LyricOverlaySingleLine bool              `json:"lyric_overlay_single_line"`
@@ -245,6 +259,10 @@ func (s AppSettings) Normalize() (AppSettings, []string) {
 		out.NowPlayingSkin = strings.TrimSpace(out.NowPlayingSkin)
 	default:
 		out.NowPlayingSkin = def.NowPlayingSkin
+	}
+	if !out.MiniPlayerMode.Valid() {
+		out.MiniPlayerMode = MiniPlayerOff
+		warnings = append(warnings, "切歌小窗模式无效，已关闭小窗")
 	}
 	if out.LyricOverlayFontSize == 0 {
 		out.LyricOverlayFontSize = def.LyricOverlayFontSize

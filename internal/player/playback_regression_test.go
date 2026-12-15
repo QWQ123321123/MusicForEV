@@ -368,9 +368,15 @@ func TestRelinkOnlyRestartsCurrentFailedTrack(t *testing.T) {
 					e.Next()
 					synctest.Wait()
 				}
+				e.mu.Lock()
+				before := e.snapshotLocked()
+				e.mu.Unlock()
 				e.RelinkFailedTrack(a.Key, replacement)
 				synctest.Wait()
 				p := e.Snapshot()
+				if before.Queue[0].Key != a.Key || before.Queue[2].Key != a.Key {
+					t.Fatal("relink changed published tracks")
+				}
 				if p.LoadError != "" || p.Status != domain.PlaybackPlaying {
 					t.Fatal(p)
 				}
@@ -384,4 +390,35 @@ func TestRelinkOnlyRestartsCurrentFailedTrack(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestFailedTrackManualSkip(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, b := sampleTrack("bad", 10000), sampleTrack("good", 10000)
+		eng := newTransitionEngine(a.Key, nil)
+		defer eng.Close()
+		eng.SetRepeat(domain.RepeatOne)
+		eng.PlayTracks([]domain.Track{a, b}, 0)
+		synctest.Wait()
+		eng.failLoad(eng.generation, io.ErrUnexpectedEOF)
+		synctest.Wait()
+		failed := eng.Snapshot()
+		if failed.LoadError == "" || !failed.CanSkip || failed.NextTrack == nil || failed.NextTrack.Key != a.Key {
+			t.Fatalf("manual skip must be independent of repeat-one: %+v", failed)
+		}
+		eng.Next()
+		synctest.Wait()
+		if got := eng.Snapshot(); got.Status != domain.PlaybackPlaying || got.Current.Key != b.Key || got.LoadError != "" || got.CanSkip || len(got.Queue) != 2 {
+			t.Fatalf("failed to advance without editing queue: %+v", got)
+		}
+		eng.SetRepeat(domain.RepeatAll)
+		if !eng.Snapshot().CanSkip {
+			t.Fatal("repeat-all should allow wraparound")
+		}
+		eng.PlayTracks([]domain.Track{b}, 0)
+		synctest.Wait()
+		if eng.Snapshot().CanSkip {
+			t.Fatal("single-item queue should not offer skip")
+		}
+	})
 }

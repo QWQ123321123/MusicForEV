@@ -92,8 +92,11 @@ type Track struct {
 	CoverRef     string
 	ReplayGainDB float64
 	ExtraJSON    string
-	Available    bool
-	UpdatedAt    time.Time
+	// Optional, transient online ranking data; not part of the library or backups.
+	Popularity  float64 `json:"-"`
+	ReleaseDate string  `json:"-"`
+	Available   bool
+	UpdatedAt   time.Time
 }
 
 // TrackUserMeta stores user-owned annotations and aggregated playback counters per TrackKey.

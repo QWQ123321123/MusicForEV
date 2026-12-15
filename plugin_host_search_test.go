@@ -181,3 +181,32 @@ func TestCollectionDetailMetadataKeepsArtwork(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectionPagingGuardsAndMerge(t *testing.T) {
+	col := domain.CatalogCollection{SourceID: "src", Kind: domain.CatalogArtist, ID: "s", Title: "Singer", TrackCount: 3}
+	first := &domain.CollectionPage{Collection: col, Page: 1, HasMore: true, Tracks: []domain.Track{{Key: "src:1"}, {Key: "src:2"}}, Albums: []domain.CatalogCollection{{ID: "al"}}, HotTracks: []domain.Track{{Key: "src:2"}}}
+	state := domain.DiscoverState{Collection: first, CollectionError: "retry"}
+	other := col
+	other.Kind = domain.CatalogAlbum
+	if !canLoadCollectionPage(state, col, 2) || canLoadCollectionPage(state, col, 3) || canLoadCollectionPage(state, other, 2) || canLoadCollectionPage(domain.DiscoverState{}, col, 2) {
+		t.Fatal("stale or invalid page accepted, or retry blocked")
+	}
+	state.CollectionBusy = true
+	if canLoadCollectionPage(state, col, 2) {
+		t.Fatal("duplicate page request accepted")
+	}
+	for _, tracks := range [][]domain.Track{nil, first.Tracks, {{Key: "src:2"}, {Key: "src:3"}}} {
+		got := mergeCollectionPage(col, first, domain.CollectionPage{Page: 2, HasMore: true, Tracks: tracks})
+		want := 2
+		if len(tracks) > 0 && tracks[0].Key == "src:2" {
+			want = 3
+		}
+		if got.HasMore || len(got.Tracks) != want || got.Collection != col || len(got.Albums) != 1 || len(got.HotTracks) != 1 || got.Page != 2 {
+			t.Fatal(got)
+		}
+		got.Tracks[0].Key = "changed"
+		if first.Tracks[0].Key != "src:1" {
+			t.Fatal("mutated previous page")
+		}
+	}
+}

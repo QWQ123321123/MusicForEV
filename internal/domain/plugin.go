@@ -493,6 +493,8 @@ func (b BrowsePage) Clone() BrowsePage {
 type CollectionPage struct {
 	Collection CatalogCollection
 	Tracks     []Track
+	HotTracks  []Track
+	Albums     []CatalogCollection
 	Page       int
 	HasMore    bool
 }
@@ -504,6 +506,8 @@ func (c *CollectionPage) Clone() *CollectionPage {
 	}
 	cp := *c
 	cp.Tracks = slices.Clone(c.Tracks)
+	cp.HotTracks = slices.Clone(c.HotTracks)
+	cp.Albums = slices.Clone(c.Albums)
 	return &cp
 }
 
@@ -528,6 +532,12 @@ func (s SearchState) Clone() SearchState {
 	return out
 }
 
+// CollectionPosition is a transient reading position, never sent to plugins or persisted.
+type CollectionPosition struct {
+	Tab, Query, Order string
+	OffsetY           float32
+}
+
 // DiscoverState captures the active online Discover browsing view.
 type DiscoverState struct {
 	SourceID   string
@@ -538,9 +548,10 @@ type DiscoverState struct {
 	Collection *CollectionPage
 	// CollectionReq tracks an in-flight or failed collection request so the
 	// detail page can render outside the Discover section and retry failures.
-	CollectionReq   *CatalogCollection
-	CollectionBusy  bool
-	CollectionError string
+	CollectionReq    *CatalogCollection
+	CollectionBusy   bool
+	CollectionError  string
+	CollectionResume CollectionPosition // Initial position when returning to a previously loaded page.
 }
 
 // Clone detaches nested page and active collection pointers.

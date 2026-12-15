@@ -127,6 +127,7 @@ const (
 	ActionSetNowPlayingSkin         ActionKind = "set_now_playing_skin"
 	ActionToggleFullscreen          ActionKind = "toggle_fullscreen"
 	ActionSetFullscreen             ActionKind = "set_fullscreen"
+	ActionSetMiniPlayerMode         ActionKind = "set_mini_player_mode"
 	ActionSetLyricOverlayVisible    ActionKind = "set_lyric_overlay_visible"
 	ActionToggleLyricOverlay        ActionKind = "toggle_lyric_overlay"
 	ActionSetLyricOverlayLocked     ActionKind = "set_lyric_overlay_locked"
@@ -244,6 +245,7 @@ const (
 	ActionSelectDiscoverTab         ActionKind = "select_discover_tab"
 	ActionLoadMoreDiscover          ActionKind = "load_more_discover"
 	ActionOpenCollection            ActionKind = "open_collection"
+	ActionLoadMoreCollection        ActionKind = "load_more_collection"
 	ActionCloseCollection           ActionKind = "close_collection"
 	ActionPlayTrackList             ActionKind = "play_track_list"
 	ActionRunSearch                 ActionKind = "run_search"
@@ -307,6 +309,8 @@ type Action struct {
 	Tracks        []Track
 	CatalogKind   CatalogKind
 	Collection    *CatalogCollection
+	PageNumber    int                // Requested page number for ActionLoadMoreCollection.
+	ReturnTo      CollectionPosition // Reading position before ActionOpenCollection.
 	PluginID      string
 	PluginsTab    PluginsTab
 	PluginCap     PluginCapability

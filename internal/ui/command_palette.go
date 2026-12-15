@@ -70,7 +70,15 @@ func (s *Shell) buildCommandPaletteItems(snap domain.Snapshot) []paletteCommand 
 		},
 	)
 
-	// 2. Desktop floating lyrics actions.
+	// 2. Desktop windows.
+	miniTitle, miniMode := "显示常驻切歌小窗", domain.MiniPlayerPinned
+	if snap.Settings.MiniPlayerMode == domain.MiniPlayerPinned {
+		miniTitle, miniMode = "关闭常驻切歌小窗", domain.MiniPlayerOff
+	}
+	items = append(items, paletteCommand{
+		id: "cmd-mini-player", group: "界面", title: miniTitle, subtitle: "在置顶小窗中控制上一首、暂停和下一首",
+		keywords: "mini player 迷你播放器 悬浮窗 切歌", run: closeAnd(domain.Action{Kind: domain.ActionSetMiniPlayerMode, StringValue: string(miniMode)}),
+	})
 	ovVisTitle := "显示桌面悬浮歌词"
 	if snap.Settings.LyricOverlayVisible {
 		ovVisTitle = "隐藏桌面悬浮歌词"

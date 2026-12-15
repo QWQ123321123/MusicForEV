@@ -705,6 +705,7 @@ func (s *Shell) renderTransportControls(c *mygoui.Context, tok theme.Tokens, pal
 	isPlaying := pb.Status == domain.PlaybackPlaying
 	isLoading := pb.Status == domain.PlaybackLoading
 	isCompactBar := prefix == "bar"
+	mini := prefix == "mini"
 	hasTrack := pb.Current != nil
 
 	playIcon := iconPlay
@@ -735,16 +736,22 @@ func (s *Shell) renderTransportControls(c *mygoui.Context, tok theme.Tokens, pal
 	var prev, next func()
 	if hasTrack {
 		prev = func() { s.dispatch(domain.Action{Kind: domain.ActionPrevTrack}) }
-		next = func() { s.dispatch(domain.Action{Kind: domain.ActionNextTrack}) }
+		if !mini || pb.CanSkip {
+			next = func() { s.dispatch(domain.Action{Kind: domain.ActionNextTrack}) }
+		}
 	}
 	gap := tok.Metrics.FontBody
-	if w, _ := c.Size(); isCompactBar && tok.Metrics.NarrowPane(w) {
+	if mini {
+		gap = min(tok.Metrics.SpaceXS, 6)
+	} else if w, _ := c.Size(); isCompactBar && tok.Metrics.NarrowPane(w) {
 		gap = tok.Metrics.SpaceXS
 	}
 	mygoui.Row(c.Key(prefix + "-transport")).Shrink(0).Gap(gap).AlignItems(mygoui.Center).Children(func() {
-		s.renderSVGIconButton(c, tok, pal, mp, prefix+"-shuffle", iconShuffle, labelPrefix+"随机播放", 30, 15, pb.Shuffle, func() {
-			s.dispatch(domain.Action{Kind: domain.ActionToggleShuffle})
-		})
+		if !mini {
+			s.renderSVGIconButton(c, tok, pal, mp, prefix+"-shuffle", iconShuffle, labelPrefix+"随机播放", 30, 15, pb.Shuffle, func() {
+				s.dispatch(domain.Action{Kind: domain.ActionToggleShuffle})
+			})
+		}
 		s.renderTransportSkipButton(c, pal, mp, prefix+"-prev", iconPrev, labelPrefix+"上一首", -1, prev)
 
 		playBtn := mygoui.Box(c.Key(prefix + "-play-circle")).
@@ -813,7 +820,7 @@ func (s *Shell) renderTransportControls(c *mygoui.Context, tok theme.Tokens, pal
 						}
 						ico := mygoui.Icon(c, playIcon).Width(size).Height(size)
 						ico.TextColor(ico.AnimateColor("fg", toColor(glyphColor), mp.hoverColor))
-						if isLoading && !mp.reduced {
+						if isLoading && !mp.reduced && !c.WindowHidden() {
 							ico.Rotate(ico.Loop("spin", 900_000_000, mygoui.Linear) * 360)
 						}
 					})
@@ -821,6 +828,9 @@ func (s *Shell) renderTransportControls(c *mygoui.Context, tok theme.Tokens, pal
 		})
 
 		s.renderTransportSkipButton(c, pal, mp, prefix+"-next", iconNext, labelPrefix+"下一首", 1, next)
+		if mini {
+			return
+		}
 		s.renderSwapSVGButton(c, tok, pal, mp, prefix+"-repeat", repeatIcon, repeatStateKey, labelPrefix+"循环模式", 30, 15, repeatActive, func() {
 			s.dispatch(domain.Action{Kind: domain.ActionCycleRepeat})
 		})
@@ -1397,6 +1407,20 @@ func (s *Shell) renderPlaybackSettingsCard(c *mygoui.Context, tok theme.Tokens, 
 	}
 
 	s.renderSettingsCard(c, tok, pal, mp, "settings-playback", "播放选项", func() {
+		s.renderSettingRow(c, tok, pal, "row-mini-player", "切歌小窗", "新歌开始播放时显示 5 秒，或常驻桌面。拖动封面或曲名可移动小窗。", func() {
+			mygoui.Row(c.Key("mini-player-modes")).Gap(tok.Metrics.SpaceXS).Children(func() {
+				for _, option := range []struct {
+					label string
+					mode  domain.MiniPlayerMode
+				}{
+					{"关闭", domain.MiniPlayerOff}, {"切歌时显示", domain.MiniPlayerAuto}, {"常驻", domain.MiniPlayerPinned},
+				} {
+					s.renderChoiceChip(c, tok, pal, mp, "mini-player", "mini-mode-"+string(option.mode), option.label, snap.Settings.MiniPlayerMode == option.mode, func() {
+						s.dispatch(domain.Action{Kind: domain.ActionSetMiniPlayerMode, StringValue: string(option.mode)})
+					})
+				}
+			})
+		})
 		s.renderSettingRow(c, tok, pal, "row-crossfade-on", "切歌平滑淡变", "自动切歌时让上一首淡出、下一首淡入；单曲循环与 AB 复读期间不启用。", func() {
 			next := !cfOn
 			s.renderChoiceChip(c, tok, pal, mp, "", "toggle-crossfade", cfLabel, cfOn, func() {
