@@ -60,26 +60,65 @@ func readArtwork(paths store.Paths, ref string) ([]byte, error) {
 	return readCoverFile(path)
 }
 
+func decodeCoverThumbnail(raw []byte) (*mygoui.Bitmap, error) {
+	return decodeScaledBitmap(raw, coverThumbMaxSide)
+}
+
 // The caller has already checked the file and pixel limits. Scale common
 // JPEGs straight from YCbCr instead of allocating a full-size RGBA copy.
 // MyGo handles EXIF orientation and other formats (including transparent PNGs).
-func decodeCoverThumbnail(raw []byte) (*mygoui.Bitmap, error) {
-	if !bytes.HasPrefix(raw, []byte{0xff, 0xd8}) || bytes.Contains(raw, []byte("Exif\x00\x00")) {
-		return mygoui.DecodeBitmapScaled(raw, coverThumbMaxSide)
+func decodeScaledBitmap(raw []byte, maxSide int) (*mygoui.Bitmap, error) {
+	if !plainJPEG(raw) {
+		return mygoui.DecodeBitmapScaled(raw, maxSide)
 	}
 	img, err := jpeg.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}
+	return scaledCoverBitmap(img, maxSide), nil
+}
+
+func plainJPEG(raw []byte) bool {
+	return bytes.HasPrefix(raw, []byte{0xff, 0xd8}) && !bytes.Contains(raw, []byte("Exif\x00\x00"))
+}
+
+func scaledCoverBitmap(img image.Image, maxSide int) *mygoui.Bitmap {
 	r := img.Bounds()
 	longest := max(r.Dx(), r.Dy())
-	if longest <= coverThumbMaxSide {
-		return mygoui.NewBitmap(img), nil
+	if longest <= maxSide {
+		return mygoui.NewBitmap(img)
 	}
-	w, h := max(1, r.Dx()*coverThumbMaxSide/longest), max(1, r.Dy()*coverThumbMaxSide/longest)
+	w, h := max(1, r.Dx()*maxSide/longest), max(1, r.Dy()*maxSide/longest)
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), img, r, draw.Src, nil)
-	return mygoui.NewBitmap(dst), nil
+	return mygoui.NewBitmap(dst)
+}
+
+// Sample the same full-resolution pixels as before, without decoding a
+// second copy for the palette. Keep MyGo's orientation and PNG fast paths.
+func decodePlaybackCover(ctx context.Context, raw []byte) (*mygoui.Bitmap, domain.AmbientPalette, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, domain.AmbientPalette{}, err
+	}
+	if plainJPEG(raw) {
+		img, err := jpeg.Decode(bytes.NewReader(raw))
+		if err != nil {
+			return nil, domain.AmbientPalette{}, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, domain.AmbientPalette{}, err
+		}
+		return scaledCoverBitmap(img, coverDecodeMaxSide), theme.ExtractAmbientPalette(img), nil
+	}
+	full, err := mygoui.DecodeBitmapScaled(raw, coverDecodeMaxSide)
+	if err != nil {
+		return nil, domain.AmbientPalette{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, domain.AmbientPalette{}, err
+	}
+	ambient, _ := theme.ExtractAmbientPaletteFromBytes(raw)
+	return full, ambient, nil
 }
 
 // Remote downloads and local reads share the budget for large decoded images.
@@ -111,6 +150,7 @@ func (h *audioHost) setPlaybackPin(ref string) bool {
 		old.full = nil
 	}
 	h.playbackPin = ref
+	h.trimBackgroundCovers()
 	return true
 }
 
@@ -136,12 +176,8 @@ func (h *audioHost) loadMediaArt(tr domain.Track, raw []byte) {
 				return
 			}
 		}
-		full, err := mygoui.DecodeBitmapScaled(raw, coverDecodeMaxSide)
+		full, ambient, err := decodePlaybackCover(ctx, raw)
 		if err != nil || ctx.Err() != nil {
-			return
-		}
-		ambient, _ := theme.ExtractAmbientPaletteFromBytes(raw)
-		if ctx.Err() != nil {
 			return
 		}
 		h.win.Update(func() {
@@ -183,7 +219,9 @@ func (p lazyMediaProvider) ArtworkViewport(section domain.NavSection, rows []dom
 	h.resetViewport()
 	gen := h.viewportGen
 	h.viewportTimer = time.AfterFunc(55*time.Millisecond, func() {
-		h.win.Update(func() {
+		// Pinning and scheduling artwork don't change the visible snapshot.
+		// A shell refresh here would remount the very observers that queued us.
+		h.win.Window.Update(func() {
 			if h.closed || gen != h.viewportGen || h.ctrl.ViewSnapshot().Section != section {
 				return
 			}
@@ -201,7 +239,7 @@ func (p lazyMediaProvider) ArtworkViewport(section domain.NavSection, rows []dom
 
 // Only the latest window waits for capacity; rapid scrolling never queues an entire library.
 func (h *audioHost) pumpViewport() {
-	for !h.closed && len(h.viewportQueue) > 0 && len(h.coverInFlight) < 12 {
+	for !h.closed && !h.coverCacheHidden && len(h.viewportQueue) > 0 && len(h.coverInFlight) < 12 {
 		tr := h.viewportQueue[0]
 		h.viewportQueue = h.viewportQueue[1:]
 		h.prefetchTrackCoverRef(tr.SourceID, tr.CoverRef)
@@ -211,7 +249,7 @@ func (h *audioHost) pumpViewport() {
 // Startup lookups may already occupy all slots. Keep only the latest visible
 // batch and resume as lookups finish, rather than losing those rows until play.
 func (h *audioHost) pumpMissingViewport() {
-	for !h.closed && len(h.viewportMissing) > 0 && len(h.coverResolveInFlight) < maxMissingCoverResolve {
+	for !h.closed && !h.coverCacheHidden && len(h.viewportMissing) > 0 && len(h.coverResolveInFlight) < maxMissingCoverResolve {
 		tr := h.viewportMissing[0]
 		h.viewportMissing = h.viewportMissing[1:]
 		h.ensureLocalCover(tr)

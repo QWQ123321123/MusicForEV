@@ -218,3 +218,24 @@ func TestViewportWaitsForCoverCapacityAndDropsOldPage(t *testing.T) {
 		t.Fatal("stale artwork requests survived navigation")
 	}
 }
+
+func TestBackgroundViewportPausesAndResumesLatestBatch(t *testing.T) {
+	h := newCoverCacheForTest()
+	h.setCoverCacheHidden(true)
+	// A delayed viewport can arrive after hiding. Empty refs and absent
+	// storage make consuming these test rows independent of disk/network.
+	for _, key := range []domain.TrackKey{"local:old", "local:new"} {
+		h.resetViewport()
+		h.viewportQueue = []domain.Track{{Key: key}}
+		h.viewportMissing = h.viewportQueue
+		h.pumpViewport()
+		h.pumpMissingViewport()
+		if len(h.viewportQueue) != 1 || len(h.viewportMissing) != 1 || h.viewportQueue[0].Key != key {
+			t.Fatal("hidden host consumed artwork work")
+		}
+	}
+	h.setCoverCacheHidden(false)
+	if len(h.viewportQueue) != 0 || len(h.viewportMissing) != 0 {
+		t.Fatal("restore did not resume pending artwork")
+	}
+}

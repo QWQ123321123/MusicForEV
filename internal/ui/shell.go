@@ -341,11 +341,29 @@ func (s *Shell) themeResolver() ThemeResolver {
 	return nil
 }
 
+// ReleaseHiddenCatalog drops only derived indexes. Keyed controls keep their
+// focus, drafts and scroll state; showing the window rebuilds from the latest
+// immutable catalog even if its revision did not change.
+func (s *Shell) ReleaseHiddenCatalog() {
+	if s.hidden {
+		s.catalogCache = catalogView{}
+	}
+}
+
 // View mounts the MusicForEV window.
 func (s *Shell) View() { s.mount(s.render) }
 func (s *Shell) render() {
 	c := mygoui.Current()
 	snap := s.snapshot()
+	// A detached ListElement retains its rows and the snapshot captured by
+	// its callbacks. Keep only the separate scroll states across renders.
+	s.libraryList, s.queueList = nil, nil
+	// Cover pointers and detail slices must not keep a retired catalog alive
+	// when a refresh arrives on another page or the library becomes empty.
+	cache := s.catalog(snap)
+	if (snap.Section != domain.NavAlbums || s.selectedAlbumKey == "") && (snap.Section != domain.NavArtists || s.selectedArtistKey == "") {
+		cache.detailRows, cache.detailTracks = nil, nil
+	}
 	s.collectionArt.begin()
 	s.collection.begin(snap.Discover)
 	tok := resolveTokens(s.themeResolver(), snap.Settings, snap.SystemDark)
@@ -432,13 +450,7 @@ func (s *Shell) render() {
 	dragOver := mygoui.NewSignal(false)
 	shellRoot.ObserveInput(func(ev mygoui.InputEvent) {
 		if ev.Kind == mygoui.InputPointerUp || ev.Kind == mygoui.InputKeyDown && (ev.Key == mygoui.KeyDown || ev.Key == mygoui.KeyUp || ev.Key == mygoui.KeyEscape || ev.Key == mygoui.KeyEnter) {
-			revision := s.revision
-			rev := revision.Peek()
-			mygoui.Current().Post(func() {
-				if s.revision == revision && revision.Peek() == rev {
-					s.Refresh()
-				}
-			})
+			s.refreshAfterInput()
 		}
 	})
 	shellRoot.OnFileDragOver(func(over bool) { dragOver.Set(over) }).OnFileDrop(func(files []string) {
@@ -531,7 +543,9 @@ func (s *Shell) render() {
 		mygoui.Show(dragOver, func() { s.renderFileDropOverlay(tok, pal) })
 	})
 	if !snap.NowPlayingOpen && snap.Discover.Collection == nil {
-		s.observeArtwork(snap)
+		s.observeArtwork(snap, shellRoot.InView(mygoui.InViewOptions{}))
+	} else {
+		s.syncWallpaperViewport(nil)
 	}
 
 }
@@ -589,7 +603,7 @@ func (s *Shell) renderSidebar(tok theme.Tokens, pal uiPalette, mp motionProfile,
 				brand := mygoui.Text(domain.AppName).
 					Style(style.Font(tok.Fonts.Display), style.FontSize(tok.Metrics.FontBrand), style.FontWeight(400), style.LetterSpacing(0.4), style.NoWrap(true))
 
-				brand.Style(style.TextColor(toColor(pal.textPrimary)), mygoui.Animate(&mygoui.Transition{Colors: true, Animation: mp.surfaceColor}))
+				brand.Style(style.TextColor(toColor(pal.textPrimary)), mp.surfaceColors.attr())
 				applyBackdropTextShadow(brand, pal, 8)
 				mygoui.Spacer()
 				if snap.Storage.Portable {
@@ -715,7 +729,7 @@ func (s *Shell) renderTinySidebarIconBtn(pal uiPalette, mp motionProfile, key st
 
 	fg := pal.textMuted
 
-	btn.Group().Style(controlFeedback(pal))
+	btn.Group().Style(pal.feedback)
 
 	btn.Style(mp.hoverColors.attr()).OnClick(onClick)
 	btn.Children(func() {
@@ -747,7 +761,7 @@ func (s *Shell) renderSidebarSubItem(tok theme.Tokens, pal uiPalette, mp motionP
 		}
 		weight = 500
 	} else {
-		row.Group().Style(controlFeedback(pal))
+		row.Group().Style(pal.feedback)
 	}
 
 	row.Style(style.Background(bg)).Style(mp.hoverColors.attr()).OnClick(onClick)
@@ -784,7 +798,7 @@ func (s *Shell) renderSidebarPlaylistItem(tok theme.Tokens, pal uiPalette, mp mo
 		fg = pal.textPrimary
 		weight = 500
 	} else {
-		row.Group().Style(controlFeedback(pal))
+		row.Group().Style(pal.feedback)
 	}
 
 	if coverRef != "" {
@@ -825,7 +839,7 @@ func (s *Shell) renderNavItem(tok theme.Tokens, pal uiPalette, mp motionProfile,
 		}
 		fontWeight = 600
 	} else {
-		row.Group().Style(controlFeedback(pal))
+		row.Group().Style(pal.feedback)
 	}
 
 	row.Style(style.Background(hoverBg)).Style(mp.hoverColors.attr())
@@ -848,16 +862,16 @@ func (s *Shell) renderNavItem(tok theme.Tokens, pal uiPalette, mp motionProfile,
 
 			mygoui.Box().Key("nav-bg-"+keySuffix).
 				Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0), style.ZIndex(-1), style.Radius(tok.Metrics.RadiusSM), style.Background(toColor(pillCol))).IgnoreInput(true).
-				Style(mp.navBgTransition().attr())
+				Style(mp.navBackground)
 		}
 		ico := mygoui.Icon(item.icon).Key("nav-ico-"+keySuffix).Style(style.NoShrink(true), style.Width(17), style.Height(17))
 
-		ico.Style(style.TextColor(toColor(iconColor)), mygoui.Animate(&mygoui.Transition{Colors: true, Animation: mp.hoverColor}))
+		ico.Style(style.TextColor(toColor(iconColor)), mp.hoverColors.attr())
 
 		label := mygoui.Text(item.label).Key("nav-label-"+keySuffix).
 			Style(style.FontSize(tok.Metrics.FontBody), style.FontWeight(style.Weight(fontWeight)))
 
-		label.Style(style.TextColor(toColor(textColor)), mygoui.Animate(&mygoui.Transition{Colors: true, Animation: mp.hoverColor}))
+		label.Style(style.TextColor(toColor(textColor)), mp.hoverColors.attr())
 	})
 }
 
@@ -870,8 +884,10 @@ func (s *Shell) renderMainPane(tok theme.Tokens, pal uiPalette, mp motionProfile
 	inset := tok.Metrics.PageInset(w)
 	barHeight := max(bar.Height, tok.Metrics.TitleBarMinHeight)
 	rightInset := bar.Right + tok.Metrics.SpaceMD
-	eyebrowTr, eyebrowExit := mp.eyebrowTransition(dir)
-	pageTr, pageExit := mp.pageTransition(dir)
+	motion := &mp.forward
+	if dir < 0 {
+		motion = &mp.backward
+	}
 
 	mygoui.Column().Key("main-pane").
 		Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(toColor(pal.paneBg)), style.Align(style.Stretch)).Style(mp.surfaceColors.attr()).
@@ -885,12 +901,12 @@ func (s *Shell) renderMainPane(tok theme.Tokens, pal uiPalette, mp motionProfile
 				Children(func() {
 					mygoui.Box().Key("eyebrow-stage").
 						Style(style.Grow(1), style.Height(30), style.Overflow(style.Clip)).
-						ChildExit(eyebrowExit.exitStyle()).
+						ChildExit(motion.eyebrowExit).
 						Children(func() {
 							meta := sectionMeta[snap.Section]
 							mygoui.Row().Key("eyebrow-"+string(snap.Section)).
 								Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center)).
-								Style(eyebrowTr.attr()).
+								Style(motion.eyebrow).
 								Children(func() {
 									eyebrow := mygoui.Text(meta.displayHeader).
 										Style(style.Font(tok.Fonts.Editorial), style.FontSize(tok.Metrics.FontEyebrow), style.FontWeight(400), style.LetterSpacing(0.6), style.NoWrap(true), style.TextColor(toColor(pal.textMuted)))
@@ -907,13 +923,13 @@ func (s *Shell) renderMainPane(tok theme.Tokens, pal uiPalette, mp motionProfile
 
 			mygoui.Box().Key("main-stage").
 				Style(style.Grow(1), style.Width(style.Fill), style.Overflow(style.Clip)).
-				ChildExit(pageExit.exitStyle()).
+				ChildExit(motion.pageExit).
 				Children(func() {
 					if snap.Discover.Collection != nil || snap.Discover.CollectionReq != nil {
 						mygoui.ScrollView().Key("page-collection").
 							TrackScroll(s.collection.scroll).
 							Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill)).
-							Style(pageTr.attr()).
+							Style(motion.page).
 							Children(func() {
 								mygoui.Column().Key("collection-page-wrap").
 									Style(style.Width(style.Fill), style.Padding(tok.Metrics.SpaceMD, inset, tok.Metrics.SpaceXL, inset)).
@@ -932,7 +948,7 @@ func (s *Shell) renderMainPane(tok theme.Tokens, pal uiPalette, mp motionProfile
 						return
 					}
 					if snap.Section == domain.NavSettings {
-						mygoui.Column().Key("page-"+string(snap.Section)).Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill)).Style(pageTr.attr()).Children(func() {
+						mygoui.Column().Key("page-"+string(snap.Section)).Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill)).Style(motion.page).Children(func() {
 							s.renderSettingsPage(tok, pal, mp, snap)
 						})
 						return
@@ -940,7 +956,7 @@ func (s *Shell) renderMainPane(tok theme.Tokens, pal uiPalette, mp motionProfile
 					if snap.Section == domain.NavLibrary {
 						mygoui.Column().Key("page-"+string(snap.Section)).
 							Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill)).
-							Style(pageTr.attr()).
+							Style(motion.page).
 							Children(func() {
 								s.renderLibraryPage(tok, pal, mp, snap)
 							})
@@ -948,7 +964,7 @@ func (s *Shell) renderMainPane(tok theme.Tokens, pal uiPalette, mp motionProfile
 					}
 					s.scrollView("page-"+string(snap.Section)).
 						Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill)).
-						Style(pageTr.attr()).
+						Style(motion.page).
 						Children(func() {
 							mygoui.Column().Key("main-content-wrap").
 								Style(style.Width(style.Fill), style.Padding(tok.Metrics.SpaceMD, inset, tok.Metrics.SpaceXL, inset)).
@@ -1014,12 +1030,12 @@ func (s *Shell) renderPageHeader(tok theme.Tokens, pal uiPalette, mp motionProfi
 	mygoui.Column().Key("page-header").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 		title := mygoui.Text(meta.title).Style(style.FontSize(tok.Metrics.FontTitle), style.FontWeight(600))
 
-		title.Style(style.TextColor(toColor(pal.textPrimary)), mygoui.Animate(&mygoui.Transition{Colors: true, Animation: mp.surfaceColor}))
+		title.Style(style.TextColor(toColor(pal.textPrimary)), mp.surfaceColors.attr())
 		applyBackdropTextShadow(title, pal, 10)
 
 		summary := mygoui.Text(meta.summary).Style(style.FontSize(tok.Metrics.FontBody), style.LineHeight(1.6))
 
-		summary.Style(style.TextColor(toColor(pal.textSecondary)), mygoui.Animate(&mygoui.Transition{Colors: true, Animation: mp.surfaceColor}))
+		summary.Style(style.TextColor(toColor(pal.textSecondary)), mp.surfaceColors.attr())
 		applyBackdropTextShadow(summary, pal, 8)
 	})
 }
@@ -1314,7 +1330,7 @@ func (s *Shell) renderSegment(tok theme.Tokens, pal uiPalette, mp motionProfile,
 	if active {
 		fg, bg, weight = pal.textPrimary, pal.accentSoft, 600
 	} else {
-		btn.Group().Style(controlFeedback(pal))
+		btn.Group().Style(pal.feedback)
 	}
 
 	btn.Style(style.Background(toColor(bg))).Style(mp.hoverColors.attr()).OnClick(action).Children(func() {
@@ -1407,7 +1423,7 @@ func (s *Shell) renderChoiceChip(tok theme.Tokens, pal uiPalette, mp motionProfi
 			baseBorder = theme.Color{}
 		}
 	} else {
-		chip.Group().Style(controlFeedback(pal))
+		chip.Group().Style(pal.feedback)
 	}
 
 	chip.Style(style.Background(toColor(baseBg)), style.BorderWidth(1), style.BorderColor(toColor(baseBorder))).Style(mp.hoverColors.attr())
@@ -1424,7 +1440,7 @@ func (s *Shell) renderChoiceChip(tok theme.Tokens, pal uiPalette, mp motionProfi
 
 		txt := mygoui.Text(label).Key("chip-label-"+key).Style(style.FontSize(tok.Metrics.FontSM), style.FontWeight(style.Weight(fontWeight)), style.NoWrap(true))
 
-		txt.Style(style.TextColor(toColor(textColor)), mygoui.Animate(&mygoui.Transition{Colors: true, Animation: mp.hoverColor}))
+		txt.Style(style.TextColor(toColor(textColor)), mp.hoverColors.attr())
 	})
 }
 
@@ -1442,7 +1458,7 @@ func (s *Shell) renderGhostButton(tok theme.Tokens, pal uiPalette, mp motionProf
 
 	bg := style.Transparent
 	textColor := pal.textSecondary
-	btn.Group().Style(controlFeedback(pal))
+	btn.Group().Style(pal.feedback)
 
 	btn.Style(style.Background(bg)).Style(mp.hoverColors.attr())
 	applyButtonPose(btn, mp, false, pose{Scale: 1.03}, pose{Scale: 0.94})
@@ -1450,7 +1466,7 @@ func (s *Shell) renderGhostButton(tok theme.Tokens, pal uiPalette, mp motionProf
 	btn.Children(func() {
 		txt := mygoui.Text(text).Key("btn-label-"+key).Style(style.FontSize(tok.Metrics.FontSM), style.NoWrap(true))
 
-		txt.Style(style.TextColor(toColor(textColor)), mygoui.Animate(&mygoui.Transition{Colors: true, Animation: mp.hoverColor}))
+		txt.Style(style.TextColor(toColor(textColor)), mp.hoverColors.attr())
 	})
 	return btn
 }

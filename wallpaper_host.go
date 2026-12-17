@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,21 +39,25 @@ type wallpaperHost struct {
 	ctrl  *app.Controller
 	paths store.Paths
 
-	activeID             string
-	activeLoadID         string
-	activeLoadGen        uint64
-	activeKind           domain.WallpaperKind
-	activeBitmap         *mygoui.Bitmap
-	activeBitmapShown    bool
-	activeBitmapReleased bool
-	activeVideo          *mygoui.VideoPlayer
-	activeVideoErred     bool
-	retired              []*retiredVideo
+	activeID         string
+	activeLoadID     string
+	activeLoadGen    uint64
+	activeKind       domain.WallpaperKind
+	activeBitmap     *mygoui.Bitmap
+	activeSource     wallpaperSource
+	activeSide       int
+	loadTarget       wallpaperTarget
+	resizeTimer      *time.Timer
+	resizeGen        uint64
+	decodeSlot       chan struct{}
+	activeVideo      *mygoui.VideoPlayer
+	activeVideoErred bool
+	retired          []*retiredVideo
 
 	thumbs          map[string]*mygoui.Bitmap
-	thumbShown      map[string]bool
-	thumbReleased   map[string]bool
-	thumbInFlight   map[string]bool
+	thumbItems      []domain.WallpaperItem
+	thumbGen        uint64
+	cancelThumbs    context.CancelFunc
 	windowHidden    bool
 	closed          bool
 	cancelActiveCtx context.CancelFunc
@@ -57,14 +65,12 @@ type wallpaperHost struct {
 
 func newWallpaperHost(win *mainWindow, st *store.Store, ctrl *app.Controller, paths store.Paths) *wallpaperHost {
 	return &wallpaperHost{
-		win:           win,
-		st:            st,
-		ctrl:          ctrl,
-		paths:         paths,
-		thumbs:        map[string]*mygoui.Bitmap{},
-		thumbShown:    map[string]bool{},
-		thumbReleased: map[string]bool{},
-		thumbInFlight: map[string]bool{},
+		win:        win,
+		st:         st,
+		ctrl:       ctrl,
+		paths:      paths,
+		thumbs:     map[string]*mygoui.Bitmap{},
+		decodeSlot: make(chan struct{}, 1),
 	}
 }
 
@@ -74,12 +80,6 @@ func (h *wallpaperHost) Active(id string) ui.WallpaperMedia {
 		return ui.WallpaperMedia{}
 	}
 	if h.activeBitmap != nil {
-		if h.activeBitmapShown && !h.activeBitmapReleased {
-			h.activeBitmapReleased = true
-			h.activeBitmap.ReleasePixels()
-		} else {
-			h.activeBitmapShown = true
-		}
 		return ui.WallpaperMedia{Kind: domain.WallpaperKindImage, Image: h.activeBitmap}
 	}
 	if h.activeVideo != nil {
@@ -96,7 +96,7 @@ func (h *wallpaperHost) Active(id string) ui.WallpaperMedia {
 	return ui.WallpaperMedia{}
 }
 
-// Thumb returns a cached thumbnail bitmap on the main thread (populated asynchronously by Sync).
+// Thumb returns a cached thumbnail bitmap on the main thread (populated for visible history cards).
 func (h *wallpaperHost) Thumb(id string) mygoui.ImageSource {
 	if h.closed || id == "" {
 		return nil
@@ -105,69 +105,116 @@ func (h *wallpaperHost) Thumb(id string) mygoui.ImageSource {
 	if bmp == nil {
 		return nil
 	}
-	if h.thumbShown[id] && !h.thumbReleased[id] {
-		h.thumbReleased[id] = true
-		bmp.ReleasePixels()
-	} else {
-		h.thumbShown[id] = true
-	}
 	return bmp
 }
 
-// SetWindowHidden pauses animated/video wallpapers while hidden to the tray and resumes when shown.
+// wallpaperTarget describes the physical viewport. Round the required long
+// edge up to a bucket so a small resize need not decode another image.
+type wallpaperTarget struct {
+	pixels image.Point
+	fit    domain.WallpaperFit
+}
+
+func (t wallpaperTarget) side(src image.Point) int {
+	longest := max(src.X, src.Y)
+	if src.X <= 0 || src.Y <= 0 || t.pixels.X <= 0 || t.pixels.Y <= 0 {
+		return longest
+	}
+	x, y := float64(t.pixels.X)/float64(src.X), float64(t.pixels.Y)/float64(src.Y)
+	scale := max(x, y)
+	if t.fit == domain.WallpaperFitContain {
+		scale = min(x, y)
+	}
+	const step = 256
+	return min(longest, step*int(math.Ceil(float64(longest)*scale/step)))
+}
+
+func (h *wallpaperHost) target(fit domain.WallpaperFit) wallpaperTarget {
+	w, height := h.win.ContentSize()
+	scale := mygo.Screen.DisplayMatching(h.win.Bounds()).ScaleFactor
+	if scale <= 0 {
+		scale = 1
+	}
+	return wallpaperTarget{image.Pt(int(math.Ceil(float64(w)*scale)), int(math.Ceil(float64(height)*scale))), fit}
+}
+
+// Keep the current image during live resizing and monitor changes.
+func (h *wallpaperHost) viewportChanged() {
+	if h.closed || h.windowHidden || (h.activeBitmap == nil && h.activeLoadID == "") {
+		return
+	}
+	if h.resizeTimer != nil {
+		h.resizeTimer.Stop()
+	}
+	h.resizeGen++
+	gen := h.resizeGen
+	h.resizeTimer = time.AfterFunc(250*time.Millisecond, func() {
+		h.win.Window.Update(func() {
+			if !h.closed && !h.windowHidden && gen == h.resizeGen {
+				h.resizeTimer = nil
+				h.Sync()
+			}
+		})
+	})
+}
+
 func (h *wallpaperHost) SetWindowHidden(hidden bool) {
-	if h.closed {
+	if h.closed || h.windowHidden == hidden {
 		return
 	}
 	h.windowHidden = hidden
-	h.syncPlaybackState(h.ctrl.Snapshot().Settings.ReducedMotion)
-}
-
-// Sync reconciles active media, playback pause state, and history thumbnails with the latest snapshot.
-// Must be called on the UI main thread.
-func (h *wallpaperHost) Sync() {
-	if h.closed {
+	if hidden {
+		h.cancelPendingLoad()
+		h.syncPlaybackState(true)
+		h.cancelThumbBatch()
+		clear(h.thumbs)
 		return
 	}
-	snap := h.ctrl.Snapshot()
+	h.Sync()
+	h.loadThumbs()
+}
+
+// Sync reconciles active media on the UI thread. Returning to the displayed
+// image must also invalidate an outstanding request for a different one.
+func (h *wallpaperHost) Sync() {
+	if h.closed || h.windowHidden {
+		return
+	}
+	snap := h.ctrl.ViewSnapshot()
 	tok := theme.Resolve(snap.Settings.ThemeID, snap.Settings.ThemeMode, snap.SystemDark)
-	wantID := snap.Settings.Wallpaper.IDFor(tok.IsDark())
-
-	h.prefetchThumbs(snap.Wallpapers)
-
-	if wantID == "" {
+	wp := snap.Settings.Wallpaper
+	wantID := wp.IDFor(tok.IsDark())
+	item, ok := findWallpaperItem(snap.Wallpapers, wantID)
+	if wantID == "" || !ok {
 		h.cancelPendingLoad()
 		h.retireActive(false)
 		h.activeID = ""
-		h.activeLoadID = ""
 		return
 	}
-
-	if wantID == h.activeID || wantID == h.activeLoadID {
+	var target wallpaperTarget
+	if item.Kind == domain.WallpaperKindImage {
+		target = h.target(wp.Fit)
+	}
+	if wantID == h.activeID && (h.activeBitmap == nil || h.activeSource.side(target) == h.activeSide) {
+		h.cancelPendingLoad()
 		h.syncPlaybackState(snap.Settings.ReducedMotion)
 		return
 	}
-
-	item, ok := findWallpaperItem(snap.Wallpapers, wantID)
-	if !ok {
-		h.cancelPendingLoad()
-		h.retireActive(false)
-		h.activeID = ""
-		h.activeLoadID = ""
+	if wantID == h.activeLoadID && target == h.loadTarget {
 		return
 	}
-	h.startLoad(item, snap.Settings.ReducedMotion)
+	h.startLoad(item, snap.Settings.ReducedMotion, target)
 }
 
-func (h *wallpaperHost) startLoad(item domain.WallpaperItem, reducedMotion bool) {
+func (h *wallpaperHost) startLoad(item domain.WallpaperItem, reducedMotion bool, target wallpaperTarget) {
+	h.cancelPendingLoad()
 	fullPath, err := store.ResolveWallpaperFile(h.paths.WallpapersDir, item.ID)
 	if err != nil {
 		h.ctrl.SetNotice("无效的壁纸路径，已跳过加载")
 		return
 	}
 
-	h.cancelPendingLoad()
-	h.activeLoadGen++
+	h.loadTarget = target
 	gen := h.activeLoadGen
 	h.activeLoadID = item.ID
 
@@ -189,43 +236,51 @@ func (h *wallpaperHost) startLoad(item domain.WallpaperItem, reducedMotion bool)
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	pending, cancel := context.WithCancel(context.Background())
 	h.cancelActiveCtx = cancel
 
 	go func() {
-		raw, err := os.ReadFile(fullPath)
-		if err != nil || ctx.Err() != nil {
-			if err != nil && ctx.Err() == nil {
-				h.win.Update(func() {
-					if h.closed || gen != h.activeLoadGen {
-						return
-					}
-					h.activeLoadID = ""
-					h.ctrl.SetNotice("读取壁纸失败：" + err.Error())
-				})
-			}
+		defer cancel()
+		select {
+		case h.decodeSlot <- struct{}{}:
+			defer func() { <-h.decodeSlot }()
+		case <-pending.Done():
 			return
 		}
-
-		var (
-			bmp *mygoui.Bitmap
-			dec mygoui.VideoDecoder
-		)
-		if item.Kind == domain.WallpaperKindAnimated {
-			ext := strings.ToLower(filepath.Ext(fullPath))
-			if ext == ".gif" {
-				dec, err = mygoui.NewGIFDecoder(raw)
-			} else {
-				dec, err = mygoui.NewAPNGDecoder(raw)
-			}
-		} else {
-			bmp, err = mygoui.DecodeBitmap(raw)
+		if pending.Err() != nil {
+			return
 		}
-
-		h.win.Update(func() {
+		ctx, stop := context.WithTimeout(pending, 15*time.Second)
+		defer stop()
+		raw, err := os.ReadFile(fullPath)
+		var bmp *mygoui.Bitmap
+		var dec mygoui.VideoDecoder
+		var source wallpaperSource
+		var side int
+		if err == nil && ctx.Err() == nil {
+			if item.Kind == domain.WallpaperKindAnimated {
+				ext := strings.ToLower(filepath.Ext(fullPath))
+				if ext == ".gif" {
+					dec, err = mygoui.NewGIFDecoder(raw)
+				} else {
+					dec, err = mygoui.NewAPNGDecoder(raw)
+				}
+			} else {
+				bmp, source, side, err = decodeWallpaper(raw, target)
+			}
+		}
+		if ctx.Err() == context.Canceled {
+			return
+		}
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		h.win.Window.Update(func() {
 			if h.closed || gen != h.activeLoadGen {
 				return
 			}
+			defer h.win.shell.Refresh()
+			h.cancelActiveCtx = nil
 			h.activeLoadID = ""
 			if err != nil {
 				h.ctrl.SetNotice("加载壁纸失败：" + err.Error())
@@ -243,56 +298,115 @@ func (h *wallpaperHost) startLoad(item domain.WallpaperItem, reducedMotion bool)
 				h.activeKind = domain.WallpaperKindAnimated
 				h.activeVideo = player
 				h.activeVideoErred = false
-				h.syncPlaybackState(h.ctrl.Snapshot().Settings.ReducedMotion)
+				h.syncPlaybackState(h.ctrl.OverlaySnapshot().Settings.ReducedMotion)
 				return
 			}
 			h.retireActive(false)
 			h.activeID = item.ID
 			h.activeKind = domain.WallpaperKindImage
 			h.activeBitmap = bmp
-			h.activeBitmapShown = false
-			h.activeBitmapReleased = false
+			h.activeSource, h.activeSide = source, side
 		})
 	}()
 }
 
-func (h *wallpaperHost) prefetchThumbs(items []domain.WallpaperItem) {
-	live := make(map[string]bool, len(items))
-	for _, it := range items {
-		live[it.ID] = true
-		if it.ThumbFile == "" || h.thumbs[it.ID] != nil || h.thumbInFlight[it.ID] {
-			continue
-		}
-		thumbPath, err := store.ResolveWallpaperFile(h.paths.WallpaperThumbsDir, it.ThumbFile)
-		if err != nil {
-			continue
-		}
-		id := it.ID
-		h.thumbInFlight[id] = true
-		go func() {
-			raw, err := os.ReadFile(thumbPath)
-			var bmp *mygoui.Bitmap
-			if err == nil {
-				bmp, err = mygoui.DecodeBitmap(raw)
-			}
-			h.win.Update(func() {
-				delete(h.thumbInFlight, id)
-				if h.closed || err != nil || bmp == nil {
-					return
-				}
-				h.thumbs[id] = bmp
-				h.thumbShown[id] = false
-				h.thumbReleased[id] = false
-			})
-		}()
+type wallpaperSource struct {
+	size      image.Point
+	mayRotate bool
+}
+
+func (src wallpaperSource) side(target wallpaperTarget) int {
+	// MyGo turns EXIF JPEGs upright. Reconsider both orientations on resize.
+	side := target.side(src.size)
+	if src.mayRotate {
+		side = max(side, target.side(image.Pt(src.size.Y, src.size.X)))
 	}
+	return side
+}
+
+func decodeWallpaper(raw []byte, target wallpaperTarget) (*mygoui.Bitmap, wallpaperSource, int, error) {
+	cfg, format, err := store.WallpaperImageConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, wallpaperSource{}, 0, err
+	}
+	src := wallpaperSource{image.Pt(cfg.Width, cfg.Height), format == "jpeg" && bytes.Contains(raw, []byte("Exif\x00\x00"))}
+	side := src.side(target)
+	bmp, err := decodeScaledBitmap(raw, side)
+	return bmp, src, side, err
+}
+
+func (h *wallpaperHost) cancelThumbBatch() {
+	h.thumbGen++
+	if h.cancelThumbs != nil {
+		h.cancelThumbs()
+		h.cancelThumbs = nil
+	}
+}
+
+// Owned by the UI thread; items is an immutable viewport, not the full history.
+func (h *wallpaperHost) setThumbViewport(items []domain.WallpaperItem) {
+	if h.closed || slices.Equal(items, h.thumbItems) {
+		return
+	}
+	h.cancelThumbBatch()
+	h.thumbItems = items
 	for id := range h.thumbs {
-		if !live[id] {
+		if _, ok := findWallpaperItem(items, id); !ok {
 			delete(h.thumbs, id)
-			delete(h.thumbShown, id)
-			delete(h.thumbReleased, id)
 		}
 	}
+	h.loadThumbs()
+}
+
+// Read visible thumbnails serially, then publish them in one refresh.
+func (h *wallpaperHost) loadThumbs() {
+	if h.closed || h.windowHidden {
+		return
+	}
+	var pending []domain.WallpaperItem
+	for _, it := range h.thumbItems {
+		if it.ThumbFile != "" && h.thumbs[it.ID] == nil {
+			pending = append(pending, it)
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	h.cancelThumbs = cancel
+	gen := h.thumbGen
+	go func() {
+		defer cancel()
+		ready := make(map[string]*mygoui.Bitmap, len(pending))
+		for _, it := range pending {
+			if ctx.Err() != nil {
+				return
+			}
+			path, err := store.ResolveWallpaperFile(h.paths.WallpaperThumbsDir, it.ThumbFile)
+			if err != nil {
+				continue
+			}
+			raw, err := readCoverFile(path)
+			if err != nil || ctx.Err() != nil {
+				continue
+			}
+			if bmp, err := mygoui.DecodeBitmapScaled(raw, 320); err == nil {
+				ready[it.ID] = bmp
+			}
+		}
+		if ctx.Err() != nil || len(ready) == 0 {
+			return
+		}
+		h.win.Window.Update(func() {
+			if h.closed || gen != h.thumbGen {
+				return
+			}
+			for id, bmp := range ready {
+				h.thumbs[id] = bmp
+			}
+			h.win.shell.Refresh()
+		})
+	}()
 }
 
 func (h *wallpaperHost) syncPlaybackState(reducedMotion bool) {
@@ -404,15 +518,15 @@ func (h *wallpaperHost) releaseImmediate(id string) {
 		remaining = append(remaining, rv)
 	}
 	h.retired = remaining
+	// Keep the current viewport until the store confirms deletion. Otherwise
+	// a failed delete can leave unrelated cards waiting for a lost batch.
 	delete(h.thumbs, id)
-	delete(h.thumbShown, id)
-	delete(h.thumbReleased, id)
 }
 
 func (h *wallpaperHost) retireActive(immediate bool) {
 	h.activeBitmap = nil
-	h.activeBitmapShown = false
-	h.activeBitmapReleased = false
+	h.activeSource = wallpaperSource{}
+	h.activeSide = 0
 	h.activeVideoErred = false
 	if h.activeVideo == nil {
 		return
@@ -446,6 +560,8 @@ func (h *wallpaperHost) closeRetired(target *retiredVideo) {
 }
 
 func (h *wallpaperHost) cancelPendingLoad() {
+	h.activeLoadGen++
+	h.activeLoadID = ""
 	if h.cancelActiveCtx != nil {
 		h.cancelActiveCtx()
 		h.cancelActiveCtx = nil
@@ -466,9 +582,11 @@ func (h *wallpaperHost) Close() {
 	}
 	h.retired = nil
 	h.thumbs = nil
-	h.thumbShown = nil
-	h.thumbReleased = nil
-	h.thumbInFlight = nil
+	h.cancelThumbBatch()
+	h.thumbItems = nil
+	if h.resizeTimer != nil {
+		h.resizeTimer.Stop()
+	}
 }
 
 func findWallpaperItem(items []domain.WallpaperItem, id string) (domain.WallpaperItem, bool) {

@@ -90,7 +90,8 @@ type pluginHost struct {
 	authMu      sync.Mutex
 	authCancels map[string]context.CancelFunc
 
-	onPluginsChanged func()
+	onPluginsChanged func(initial bool)
+	deferredBrowse   string // Window thread only; never retry an empty or failed response automatically.
 	closed           bool
 }
 
@@ -136,7 +137,7 @@ func newPluginHost(win *mainWindow, st *store.Store, ctrl *app.Controller, audHo
 	})
 	h.lyrics = lyrics.NewCoordinator(
 		h.mgr.LyricsProviders,
-		func() []string { return h.ctrl.Snapshot().Settings.LyricsSourcePriority },
+		func() []string { return h.ctrl.SettingsSnapshot().LyricsSourcePriority },
 		st,
 	)
 	return h
@@ -146,7 +147,10 @@ func newPluginHost(win *mainWindow, st *store.Store, ctrl *app.Controller, audHo
 func (h *pluginHost) Start() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		seedErr := error(nil)
+		// Install already starts each new plugin. Scan existing entries first so
+		// first-run plugins do not execute their module initialization twice.
+		err := h.mgr.ReloadAll(ctx)
+		var seedErr error
 		if root := bundledPluginsRoot(); root != "" {
 			installed, err := seedBundledPlugins(ctx, root, h.pluginsDir, filepath.Join(h.dataDir, bundledPluginsStateFile), h.mgr.Install)
 			for _, id := range installed {
@@ -157,7 +161,6 @@ func (h *pluginHost) Start() {
 			seedErr = err
 			logSeedErr(seedErr)
 		}
-		err := h.mgr.ReloadAll(ctx)
 		list := h.mgr.List()
 		cancel()
 		h.win.Update(func() {
@@ -172,8 +175,8 @@ func (h *pluginHost) Start() {
 				h.ctrl.SetNotice("部分预装插件未能安装：" + truncateNotice(seedErr.Error(), 160))
 			}
 			h.ensureDefaultDiscover()
-			h.notifyPluginsChanged()
-			if cur := h.ctrl.Snapshot().Playback.Current; cur != nil {
+			h.notifyPluginsChanged(true)
+			if cur := h.ctrl.OverlaySnapshot().Playback.Current; cur != nil {
 				cp := *cur
 				h.LoadLyrics(&cp, false)
 			}
@@ -217,7 +220,7 @@ func (h *pluginHost) HandleAction(action domain.Action) {
 		h.clearSecret(action.PluginID, action.StringValue)
 	case domain.ActionSetPluginGainDB:
 		h.mgr.SetGainDB(action.PluginID, action.FloatValue)
-		h.audHost.SetPluginGains(h.ctrl.Snapshot().Settings.PluginGainDB)
+		h.audHost.SetPluginGains(h.ctrl.SettingsSnapshot().PluginGainDB)
 	case domain.ActionGrantLocalNetwork:
 		h.grantLocalHost(action.PluginID, action.StringValue)
 	case domain.ActionRevokeLocalNetwork:
@@ -235,16 +238,18 @@ func (h *pluginHost) HandleAction(action domain.Action) {
 		h.logoutAuth(action.PluginID)
 	case domain.ActionOpenExternalURL:
 		openSafeExternalURL(action.StringValue, h.postNotice)
+	case domain.ActionSetHomePreferences:
+		h.loadDeferredBrowse()
 	case domain.ActionSelectDiscoverSource:
 		h.loadBrowse(action.PluginID, "", "", false)
 	case domain.ActionSelectDiscoverTab:
 		srcID := action.PluginID
 		if srcID == "" {
-			srcID = h.ctrl.Snapshot().Discover.SourceID
+			srcID = h.ctrl.ViewSnapshot().Discover.SourceID
 		}
 		h.loadBrowse(srcID, "", action.StringValue, false)
 	case domain.ActionLoadMoreDiscover:
-		cur := h.ctrl.Snapshot().Discover
+		cur := h.ctrl.ViewSnapshot().Discover
 		if !cur.Busy && cur.Page.HasMore && cur.Page.NextCursor != "" {
 			h.loadBrowse(cur.SourceID, cur.Page.NextCursor, cur.Section, true)
 		}
@@ -261,11 +266,11 @@ func (h *pluginHost) HandleAction(action domain.Action) {
 	case domain.ActionRunSearch:
 		kind := action.CatalogKind
 		if !kind.Valid() {
-			kind = h.ctrl.Snapshot().Search.Kind
+			kind = h.ctrl.ViewSnapshot().Search.Kind
 		}
 		h.runSearch(action.StringValue, action.PluginID, kind)
 	case domain.ActionRefreshLyrics:
-		if cur := h.ctrl.Snapshot().Playback.Current; cur != nil {
+		if cur := h.ctrl.OverlaySnapshot().Playback.Current; cur != nil {
 			cp := *cur
 			h.LoadLyrics(&cp, true)
 		}
@@ -429,7 +434,7 @@ func (h *pluginHost) confirmImport(grantDeclaredProcs bool) {
 				h.ctrl.SetNotice(fmt.Sprintf("已安装并启用插件“%s”（v%s）", mf.Name, mf.Version))
 			}
 			h.ensureDefaultDiscover()
-			h.notifyPluginsChanged()
+			h.notifyPluginsChanged(false)
 		})
 	}()
 }
@@ -528,9 +533,9 @@ func (h *pluginHost) runWebSignIn(ctx context.Context, req domain.PluginWebSignI
 	}
 }
 
-func (h *pluginHost) notifyPluginsChanged() {
+func (h *pluginHost) notifyPluginsChanged(initial bool) {
 	if h.onPluginsChanged != nil {
-		h.onPluginsChanged()
+		h.onPluginsChanged(initial)
 	}
 }
 
@@ -607,7 +612,7 @@ func (h *pluginHost) reloadAll() {
 				return
 			}
 			h.ensureDefaultDiscover()
-			h.notifyPluginsChanged()
+			h.notifyPluginsChanged(false)
 		})
 	}()
 }
@@ -631,11 +636,11 @@ func (h *pluginHost) uninstall(pluginID string) {
 				return
 			}
 			h.ctrl.RemovePluginSettings(pluginID)
-			h.audHost.SetPluginGains(h.ctrl.Snapshot().Settings.PluginGainDB)
+			h.audHost.SetPluginGains(h.ctrl.SettingsSnapshot().PluginGainDB)
 			h.ctrl.SetPlugins(list)
 			h.ctrl.SetNotice(fmt.Sprintf("已卸载插件 %s（个人曲库标签、歌单与听歌记录均已保留）", pluginID))
 			h.ensureDefaultDiscover()
-			h.notifyPluginsChanged()
+			h.notifyPluginsChanged(false)
 		})
 	}()
 }
@@ -695,7 +700,7 @@ func (h *pluginHost) grantLocalHost(pluginID, rawHost string) {
 		h.ctrl.SetNotice(err.Error())
 		return
 	}
-	cur := slices.Clone(h.ctrl.Snapshot().Settings.LocalNetworkGrants[pluginID])
+	cur := h.ctrl.SettingsSnapshot().LocalNetworkGrants[pluginID]
 	if slices.Contains(cur, norm) {
 		return
 	}
@@ -714,7 +719,7 @@ func (h *pluginHost) refreshDiscoverIfRelevant(pluginID string) {
 	if inst == nil || !inst.Manifest().HasCapability(domain.CapBrowse) {
 		return
 	}
-	cur := h.ctrl.Snapshot().Discover
+	cur := h.ctrl.ViewSnapshot().Discover
 	if cur.SourceID == "" || cur.SourceID == pluginID || cur.Error != "" {
 		sec := cur.Section
 		if cur.SourceID != pluginID {
@@ -725,7 +730,7 @@ func (h *pluginHost) refreshDiscoverIfRelevant(pluginID string) {
 }
 
 func (h *pluginHost) revokeLocalHost(pluginID, target string) {
-	cur := h.ctrl.Snapshot().Settings.LocalNetworkGrants[pluginID]
+	cur := h.ctrl.SettingsSnapshot().LocalNetworkGrants[pluginID]
 	next := make([]string, 0, len(cur))
 	for _, g := range cur {
 		if !strings.EqualFold(g, target) {
@@ -740,7 +745,7 @@ func (h *pluginHost) grantPluginProcess(pluginID, target string) {
 	if pluginID == "" {
 		return
 	}
-	snap := h.ctrl.Snapshot()
+	snap := h.ctrl.ViewSnapshot()
 	var targets []string
 	for _, p := range snap.Plugins {
 		if p.Manifest.ID == pluginID {
@@ -780,7 +785,7 @@ func (h *pluginHost) revokePluginProcess(pluginID, target string) {
 	if pluginID == "" {
 		return
 	}
-	cur := h.ctrl.Snapshot().Settings.ProcessGrants[pluginID]
+	cur := h.ctrl.SettingsSnapshot().ProcessGrants[pluginID]
 	var next []string
 	if target != "*" && strings.TrimSpace(target) != "" {
 		for _, g := range cur {
@@ -957,8 +962,10 @@ func (h *pluginHost) logoutAuth(pluginID string) {
 
 func (h *pluginHost) ensureDefaultDiscover() {
 	providers := h.mgr.BrowseProviders()
-	cur := h.ctrl.Snapshot().Discover
+	cur := h.ctrl.ViewSnapshot().Discover
 	if len(providers) == 0 {
+		h.browseGate.cancelCurrent()
+		h.deferredBrowse = ""
 		if cur.SourceID != "" || len(cur.Page.Tracks) > 0 || cur.Collection != nil {
 			h.ctrl.SetDiscover(domain.DiscoverState{})
 		}
@@ -972,7 +979,32 @@ func (h *pluginHost) ensureDefaultDiscover() {
 		}
 	}
 	if !stillActive {
-		h.loadBrowse(providers[0].ID(), "", "", false)
+		h.browseGate.cancelCurrent()
+		h.deferredBrowse = providers[0].ID()
+		// Only replace the shelf; a collection opened from search may still be active.
+		cur.SourceID, cur.Section, cur.Busy, cur.Error = h.deferredBrowse, "", false, ""
+		cur.Page = domain.BrowsePage{}
+		h.ctrl.SetDiscover(cur)
+		h.loadDeferredBrowse()
+	}
+}
+
+// An empty Home shows only the welcome card. Remember the source for explicit
+// Discover navigation, but don't run a browse hook for an invisible shelf.
+func (h *pluginHost) loadDeferredBrowse() {
+	if h.closed || h.deferredBrowse == "" {
+		return
+	}
+	snap := h.ctrl.ViewSnapshot()
+	if snap.Discover.SourceID != h.deferredBrowse || snap.Discover.Busy {
+		return
+	}
+	homeShelf := snap.Section == domain.NavHome && !snap.Settings.Home.HideDiscover &&
+		len(snap.LibraryAllTracks) > 0
+	if snap.Section == domain.NavDiscover || homeShelf {
+		id := h.deferredBrowse
+		h.deferredBrowse = ""
+		h.ctrl.Dispatch(domain.Action{Kind: domain.ActionSelectDiscoverSource, PluginID: id})
 	}
 }
 
@@ -981,6 +1013,7 @@ func (h *pluginHost) loadBrowse(sourceID, cursor, section string, appendPage boo
 	if inst == nil {
 		return
 	}
+	h.deferredBrowse = ""
 	gen, ctx, cancel := h.browseGate.next(context.Background(), 15*time.Second)
 	prev := h.ctrl.ViewSnapshot().Discover
 	loading := prev

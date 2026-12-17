@@ -55,7 +55,7 @@ func (s *Shell) renderSoundCard(tok theme.Tokens, pal uiPalette, mp motionProfil
 				mygoui.Text(label).Key("name").Style(style.Width(m.FontBody*5), style.FontSize(m.FontBody), style.TextColor(toColor(pal.textPrimary)))
 
 				soundSlidersSignal := mygoui.NewSignal(s.soundSliders[i])
-				mygoui.Slider(soundSlidersSignal, -bound, bound).Key("level").OnPress(s.sliderPress).Step(1).Style(style.MinWidth(0), style.Grow(1)).Label("调节" + label).OnChange(func() {
+				mygoui.Slider(soundSlidersSignal, -bound, bound).Key("level").OnPress(s.controlPress).Step(1).Style(style.MinWidth(0), style.Grow(1)).Label("调节" + label).OnChange(func() {
 					s.soundSliders[i] = soundSlidersSignal.Peek()
 					next := sound
 					next.Enabled = true

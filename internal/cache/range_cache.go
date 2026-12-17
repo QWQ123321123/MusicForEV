@@ -90,14 +90,24 @@ func newCacheEntry(meta persistedEntry, filePath string) *cacheEntry {
 	return &cacheEntry{
 		meta:     meta,
 		filePath: filePath,
-		notify:   make(chan struct{}),
 		partial:  map[int]int64{},
 	}
 }
 
+// Subscribe while holding mu so a write cannot slip between checking the
+// available bytes and waiting. Most read-ahead writes have no subscribers.
+func (e *cacheEntry) waitLocked() chan struct{} {
+	if e.notify == nil {
+		e.notify = make(chan struct{})
+	}
+	return e.notify
+}
+
 func (e *cacheEntry) broadcastLocked() {
-	close(e.notify)
-	e.notify = make(chan struct{})
+	if e.notify != nil {
+		close(e.notify)
+		e.notify = nil
+	}
 }
 
 func (e *cacheEntry) hasChunkLocked(idx int) bool {
@@ -831,11 +841,11 @@ func (s *Stream) Read(p []byte) (int, error) {
 			s.entry.mu.Unlock()
 			return 0, err
 		}
-		s.entry.wantChunk = chunkIdx
-		waitCh := s.entry.notify
-		s.entry.broadcastLocked()
-		// Re-capture after broadcast since broadcastLocked swaps notify.
-		waitCh = s.entry.notify
+		if s.entry.wantChunk != chunkIdx {
+			s.entry.wantChunk = chunkIdx
+			s.entry.broadcastLocked()
+		}
+		waitCh := s.entry.waitLocked()
 		s.entry.mu.Unlock()
 
 		select {
@@ -930,9 +940,6 @@ func (s *Stream) Close() error {
 
 func (s *Stream) runRangeWorker(file *os.File, prime io.ReadCloser, primeBytes int64) {
 	defer func() {
-		if prime != nil {
-			_ = prime.Close()
-		}
 		s.entry.mu.Lock()
 		s.entry.workerOn = false
 		s.entry.broadcastLocked()
@@ -940,10 +947,14 @@ func (s *Stream) runRangeWorker(file *os.File, prime io.ReadCloser, primeBytes i
 		close(s.workerDone)
 	}()
 
+	// Only this worker reads these bodies, serially, including retries after
+	// a short probe. Never pool the buffer or retain it on a cached entry.
+	chunkSize := s.entry.meta.ChunkSize
+	buf := make([]byte, min(partialMarkBytes, chunkSize))
 	if prime != nil {
 		// The probe response already carries chunk 0. Consume it incrementally so Open can
 		// return as soon as headers arrive and Read starts on the first partial block.
-		if err := s.primeFirstChunk(file, prime, primeBytes); err != nil {
+		if err := s.primeFirstChunk(file, prime, primeBytes, buf); err != nil {
 			if s.fetchCtx.Err() == nil {
 				s.entry.mu.Lock()
 				s.entry.lastErr = err
@@ -954,7 +965,6 @@ func (s *Stream) runRangeWorker(file *os.File, prime io.ReadCloser, primeBytes i
 		}
 	}
 
-	chunkSize := s.entry.meta.ChunkSize
 	for {
 		if s.fetchCtx.Err() != nil {
 			return
@@ -980,7 +990,7 @@ func (s *Stream) runRangeWorker(file *os.File, prime io.ReadCloser, primeBytes i
 			continue
 		}
 		end := min(start+chunkSize-1, total-1)
-		if err := s.fetchRangeIntoFile(file, start, end, target); err != nil {
+		if err := s.fetchRangeIntoFile(file, start, end, target, buf); err != nil {
 			if s.fetchCtx.Err() != nil {
 				return
 			}
@@ -1000,16 +1010,13 @@ func (s *Stream) runRangeWorker(file *os.File, prime io.ReadCloser, primeBytes i
 
 // primeFirstChunk streams the still-open probe body into chunk 0, falling back to a fresh
 // Range request if the initial response is truncated.
-func (s *Stream) primeFirstChunk(file *os.File, body io.ReadCloser, wantBytes int64) error {
-	primeDone := make(chan struct{})
-	defer close(primeDone)
-	go func() {
-		select {
-		case <-primeDone:
-		case <-s.fetchCtx.Done():
-			_ = body.Close()
-		}
-	}()
+func (s *Stream) primeFirstChunk(file *os.File, body io.ReadCloser, wantBytes int64, buf []byte) error {
+	// The original probe uses Open's context. A stream Close must also
+	// interrupt a blocked read, without closing the body twice.
+	closeBody := sync.OnceFunc(func() { _ = body.Close() })
+	stop := context.AfterFunc(s.fetchCtx, closeBody)
+	defer stop()
+	defer closeBody()
 
 	s.entry.mu.Lock()
 	need := wantBytes > 0 && !s.entry.meta.Complete && !s.entry.hasChunkLocked(0)
@@ -1017,11 +1024,12 @@ func (s *Stream) primeFirstChunk(file *os.File, body io.ReadCloser, wantBytes in
 	if !need {
 		return nil
 	}
-	if err := s.copyBodyIntoChunk(body, file, 0, 0, wantBytes); err != nil {
+	if err := s.copyBodyIntoChunk(body, file, 0, 0, wantBytes, buf); err != nil {
+		closeBody()
 		if s.fetchCtx.Err() != nil {
 			return s.fetchCtx.Err()
 		}
-		if rerr := s.fetchRangeIntoFile(file, 0, wantBytes-1, 0); rerr != nil {
+		if rerr := s.fetchRangeIntoFile(file, 0, wantBytes-1, 0, buf); rerr != nil {
 			return fmt.Errorf("cache: read initial chunk from %s: %w", sanitizeURLForLog(s.req.URL), rerr)
 		}
 	}
@@ -1047,16 +1055,15 @@ func (s *Stream) pickNextChunk() (int, chan struct{}, bool) {
 			return i, nil, false
 		}
 	}
-	return -1, s.entry.notify, false
+	return -1, s.entry.waitLocked(), false
 }
 
 // copyBodyIntoChunk writes body into one chunk's slot on disk, publishing contiguous bytes
 // after every partialMarkBytes block so waiting readers unblock before the chunk completes.
-func (s *Stream) copyBodyIntoChunk(body io.Reader, file *os.File, chunkIdx int, chunkStart, want int64) error {
+func (s *Stream) copyBodyIntoChunk(body io.Reader, file *os.File, chunkIdx int, chunkStart, want int64, buf []byte) error {
 	if want <= 0 {
 		return nil
 	}
-	buf := make([]byte, int(min(partialMarkBytes, want)))
 	var written int64
 	for written < want {
 		if remaining := want - written; remaining < int64(len(buf)) {
@@ -1089,7 +1096,7 @@ func (s *Stream) copyBodyIntoChunk(body io.Reader, file *os.File, chunkIdx int, 
 	return nil
 }
 
-func (s *Stream) fetchRangeIntoFile(file *os.File, start, end int64, chunkIdx int) error {
+func (s *Stream) fetchRangeIntoFile(file *os.File, start, end int64, chunkIdx int, buf []byte) error {
 	want := end - start + 1
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
@@ -1120,7 +1127,7 @@ func (s *Stream) fetchRangeIntoFile(file *os.File, start, end int64, chunkIdx in
 			}
 			return lastErr
 		}
-		werr := s.copyBodyIntoChunk(resp.Body, file, chunkIdx, start, want)
+		werr := s.copyBodyIntoChunk(resp.Body, file, chunkIdx, start, want, buf)
 		_ = resp.Body.Close()
 		if werr == nil {
 			return nil

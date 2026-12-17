@@ -22,8 +22,9 @@ import (
 	"musicforev/internal/ui"
 )
 
-//go:embed resources/icon.png
-var appIconPNG []byte
+//go:generate go run ./icon/tray.go
+//go:embed icon/tray.png
+var trayIconPNG []byte
 
 //go:embed plugins-example/mock-catalog plugins-example/subsonic plugins-example/internet-archive
 var embeddedExamplePlugins embed.FS
@@ -83,12 +84,14 @@ func main() {
 		offThemeSub func()
 		offOpenURL  func()
 		quitting    atomic.Bool
+		memory      idleReclaimer
 	)
 
 	mygo.App.SetName(domain.AppName)
 
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		quitting.Store(true)
+		memory.cancel()
 		if libHost != nil {
 			libHost.stopPeriodicJobs()
 			libHost.FlushStats()
@@ -190,10 +193,6 @@ func main() {
 		if wpErr != nil {
 			log.Printf("list wallpapers: %v", wpErr)
 		}
-		libraryTracks, libErr := st.ListLibraryTracks(initCtx)
-		if libErr != nil {
-			log.Printf("list library tracks: %v", libErr)
-		}
 		session, recovered, sessErr := st.LoadRecoverableSession(initCtx)
 		if recovered {
 			warnings = append(warnings, "上次未正常退出，已尝试恢复最近的播放队列和进度，不会自动播放")
@@ -234,7 +233,7 @@ func main() {
 			InitialWarnings: warnings,
 			Storage:         paths.StorageInfo(),
 			Wallpapers:      wallpapers,
-			LibraryTracks:   libraryTracks,
+			LibraryLoading:  true,
 			Playback:        initialPlayback,
 			Cache:           cacheMgr.Stats(),
 			SystemDark:      mygo.Theme.IsDark(),
@@ -259,6 +258,8 @@ func main() {
 			Content:       mygoui.View(shell.View),
 		})}
 		wpHost = newWallpaperHost(win, st, ctrl, paths)
+		win.OnResize(wpHost.viewportChanged)
+		win.OnMove(wpHost.viewportChanged)
 		audHost = newAudioHost(win, st, ctrl, paths, settings, cacheMgr)
 		plgHost = newPluginHost(win, st, ctrl, audHost, cacheMgr, paths, settings)
 		audHost.remoteCoverFetcher = plgHost.mgr.FetchCover
@@ -285,14 +286,28 @@ func main() {
 			miniHost.Invalidate()
 			ovHost.Invalidate()
 		}
-		plgHost.onPluginsChanged = func() {
+		libHost.onCatalogReady = plgHost.loadDeferredBrowse
+		plgHost.onPluginsChanged = func(initial bool) {
 			libHost.batchGate.cancelCurrent()
 			ctrl.SetCoverProgress("")
 			dlHost.mgr.ResumePending()
-			mktHost.ReloadCached()
-			libHost.RefreshAll()
+			if initial {
+				// Only aggregate the market once, with the installed sources already known.
+				mktHost.Start()
+			} else {
+				mktHost.ReloadCached()
+				libHost.RefreshAll()
+			}
+			if initial && len(plgHost.mgr.SearchProviders()) == 0 {
+				return
+			}
 			audHost.clearCoverMisses()
-			if pb := ctrl.ViewSnapshot().Playback; pb.Current != nil && pb.Current.CoverRef == "" {
+			snap := ctrl.ViewSnapshot()
+			if initial {
+				// If SQLite won the startup race, retry artwork with the new providers.
+				libHost.requestStartupCovers(snap)
+			}
+			if pb := snap.Playback; pb.Current != nil && pb.Current.CoverRef == "" {
 				audHost.ensureLocalCover(*pb.Current)
 			}
 		}
@@ -302,7 +317,11 @@ func main() {
 		audHost.onPlaybackSnapshot = libHost.OnPlaybackSnapshot
 		audHost.onPlaybackContext = libHost.SetPlaybackContext
 		audHost.onLibraryScanned = func() { libHost.batchGate.cancelCurrent(); ctrl.SetCoverProgress(""); libHost.RefreshAll() }
-		audHost.onOverlayPlayback = func(pb domain.PlaybackSnapshot) {
+		memory = newIdleReclaimer(win.Window.Update, ctrl.ViewSnapshot)
+		audHost.onWindowPlayback = func(pb domain.PlaybackSnapshot) {
+			if !quitting.Load() {
+				memory.onPlayback(pb.Status)
+			}
 			ovHost.Playback(pb)
 			miniHost.Playback(pb)
 		}
@@ -360,7 +379,10 @@ func main() {
 			OnLibraryAction: func(action domain.Action) {
 				libHost.HandleAction(action)
 			},
-			OnSectionShown: func(domain.NavSection) {
+			OnSectionShown: func(section domain.NavSection) {
+				if section == domain.NavHome {
+					plgHost.loadDeferredBrowse()
+				}
 				plgHost.colGate.cancelCurrent()
 				// The next committed viewport replaces the old page and sidebar pins.
 				audHost.resetViewport()
@@ -397,7 +419,6 @@ func main() {
 		audHost.RestoreInitialState(sessionTracks, session)
 		audHost.StartDeviceWatch()
 		plgHost.Start()
-		mktHost.Start()
 		libHost.Start()
 		if len(settings.LocalFolders) > 0 {
 			audHost.RescanLocal()
@@ -422,12 +443,28 @@ func main() {
 			log.Printf("register global shortcut CmdOrCtrl+Alt+Shift+L: %v", err)
 		}
 
+		// A minimized window may still be visible to the OS. Restoring it
+		// while it is in the tray must not resume background media either.
+		setBackground := func(hidden bool) {
+			audHost.setCoverCacheHidden(hidden)
+			wpHost.SetWindowHidden(hidden)
+		}
 		win.OnHide(func() {
-			wpHost.SetWindowHidden(true)
+			setBackground(true)
+			memory.onHide(func() bool {
+				if quitting.Load() || win.IsVisible() {
+					return false
+				}
+				shell.ReleaseHiddenCatalog()
+				return true
+			})
 		})
+		win.OnMinimize(func() { setBackground(true) })
 		win.OnShow(func() {
-			wpHost.SetWindowHidden(false)
+			memory.tray.cancel()
+			setBackground(win.IsMinimized())
 		})
+		win.OnRestore(func() { setBackground(!win.IsVisible()) })
 
 		offThemeSub = mygo.Theme.OnUpdated(func() {
 			dark := mygo.Theme.IsDark()
@@ -565,7 +602,7 @@ func main() {
 
 		tray, err = mygo.NewTray(mygo.TrayOptions{
 			ID:      domain.AppIdentifier + ".tray",
-			Icon:    appIconPNG,
+			Icon:    trayIconPNG,
 			ToolTip: domain.AppName,
 			Menu:    trayMenu,
 		})
@@ -592,6 +629,12 @@ func (p lazyMediaProvider) Active(id string) ui.WallpaperMedia {
 		return h.Active(id)
 	}
 	return ui.WallpaperMedia{}
+}
+
+func (p lazyMediaProvider) WallpaperViewport(items []domain.WallpaperItem) {
+	if h := p.wallpaper(); h != nil {
+		h.setThumbViewport(items)
+	}
 }
 
 func (p lazyMediaProvider) Thumb(id string) mygoui.ImageSource {

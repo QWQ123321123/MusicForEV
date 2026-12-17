@@ -16,6 +16,10 @@ import (
 
 // ExportBackupFile publishes only fully written, size-checked snapshots.
 func (s *Store) ExportBackupFile(ctx context.Context, target string) (domain.BackupSummary, error) {
+	return s.exportBackupFile(ctx, target, writeBackupJSON)
+}
+
+func (s *Store) exportBackupFile(ctx context.Context, target string, encode backupEncoder) (domain.BackupSummary, error) {
 	var summary domain.BackupSummary
 	f, err := os.CreateTemp(filepath.Dir(target), ".musicforev-*.tmp")
 	if err != nil {
@@ -23,7 +27,7 @@ func (s *Store) ExportBackupFile(ctx context.Context, target string) (domain.Bac
 	}
 	path := f.Name()
 	defer os.Remove(path)
-	summary, err = s.ExportBackupJSON(ctx, f)
+	summary, err = s.exportBackupJSON(ctx, f, encode)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -83,7 +87,7 @@ func (s *Store) snapshot(ctx context.Context, reason string, now time.Time) erro
 	}
 	if reason != "daily" || !exists {
 		name := "MusicForEV-" + now.Format("20060102-150405.000000000") + "-" + reason + ".json"
-		if _, err := s.ExportBackupFile(ctx, filepath.Join(s.backupDir, name)); err != nil {
+		if _, err := s.exportBackupFile(ctx, filepath.Join(s.backupDir, name), writeCompactBackupJSON); err != nil {
 			return err
 		}
 		// Always keep the just-published protection copy, even after clock changes.

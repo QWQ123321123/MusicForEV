@@ -176,6 +176,8 @@ func TestDSPDecoderGainSoftClipEnergyAndClose(t *testing.T) {
 		stageCalled = sr == 48000 && ch == 2 && len(buf) == 4
 	})
 
+	dsp.control = new(soundControl)
+	dsp.control.Store(&domain.SoundSettings{})
 	buf := make([]float32, 4)
 	n, err := dsp.Read(buf)
 	if err != nil || n != 4 {
@@ -201,6 +203,18 @@ func TestDSPDecoderGainSoftClipEnergyAndClose(t *testing.T) {
 	_ = dsp.Close()
 	if !inner.closed.Load() || closer.closed.Load() != 1 {
 		t.Fatalf("expected inner decoder and closer closed once, inner=%v closer=%d", inner.closed.Load(), closer.closed.Load())
+	}
+	if dsp.inner != nil || dsp.closer != nil || dsp.stages != nil || dsp.control != nil || dsp.tone.config != nil {
+		t.Fatal("closed DSP still holds resources from the old track")
+	}
+	if dsp.SampleRate() != 48000 || dsp.Channels() != 2 || dsp.Len() != 2 || dsp.Energy() != 0 {
+		t.Fatal("closed DSP lost format information or retained energy")
+	}
+	if n, err := dsp.Read(buf); n != 0 || err != io.ErrClosedPipe {
+		t.Fatalf("read after close: n=%d err=%v", n, err)
+	}
+	if err := dsp.SetPosition(0); err != io.ErrClosedPipe {
+		t.Fatalf("seek after close: %v", err)
 	}
 }
 

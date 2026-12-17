@@ -56,6 +56,31 @@ func TestViewSnapshotIsolation(t *testing.T) {
 	}
 }
 
+func TestInitialLibraryLoadIndependentOfFilterAndScan(t *testing.T) {
+	for _, success := range []bool{true, false} {
+		c := New(Options{Settings: domain.DefaultSettings(), LibraryLoading: true})
+		defer c.Close()
+		c.SetHooks(Hooks{OnLibraryAction: func(domain.Action) {}})
+		c.SetLibraryBusy(true)
+		c.Dispatch(domain.Action{Kind: domain.ActionSetLibraryFilter, LibraryFilter: &domain.LibraryFilter{Issue: domain.IssueDuplicate}})
+		if !c.ViewSnapshot().LibraryLoading {
+			t.Fatal("filter ended catalog loading")
+		}
+		if success {
+			c.SetLibraryCatalog([]domain.Track{{Key: "local:a"}}, nil, false, domain.TagsState{})
+			c.SetNotice("ready")
+		}
+		c.FailLibraryLoad() // A stale failure must not override a published catalog.
+		v := c.ViewSnapshot()
+		if v.LibraryLoading || !v.LibraryBusy || !v.LibraryFiltering || v.LibraryFilter.Issue != domain.IssueDuplicate || len(v.LibraryTracks) != 0 {
+			t.Fatalf("success=%t: loading, scan or filter state lost", success)
+		}
+		if v.StatusNotice == "" || success && (v.StatusNotice != "ready" || len(v.LibraryAllTracks) != 1) {
+			t.Fatalf("success=%t: notice=%q", success, v.StatusNotice)
+		}
+	}
+}
+
 func TestPersonalActions(t *testing.T) {
 	c := New(Options{Settings: domain.DefaultSettings()})
 	defer c.Close()
@@ -176,5 +201,111 @@ func TestSearchBatchKeepsResolvedLocalCover(t *testing.T) {
 	c.SetSearch(batch)
 	if c.ViewSnapshot().Search.Tracks[1].CoverRef != "" {
 		t.Fatal("new search reused the last generation's artwork")
+	}
+}
+
+func TestSharedViewHistoryAndDetachedEdits(t *testing.T) {
+	c := New(Options{Settings: domain.DefaultSettings()})
+	defer c.Close()
+	const id = "demo"
+	c.SetPlugins([]domain.PluginInfo{{Manifest: domain.PluginManifest{ID: id}, Settings: map[string]string{"key": "original"}}})
+	c.SetMarketCatalog(nil, []domain.MarketEntry{{ID: id, Tags: []string{"old"}}}, nil, false, "")
+	c.SetLyrics(&domain.LyricDocument{Lines: []domain.LyricLine{{Text: "first"}}}, false)
+	const key domain.TrackKey = "local:a"
+	c.SetDownloads([]domain.DownloadRecord{{TrackKey: key, Title: "first"}})
+	old, again := c.ViewSnapshot(), c.ViewSnapshot()
+	if old.CurrentLyrics != again.CurrentLyrics || &old.Plugins[0] != &again.Plugins[0] || &old.Downloads[0] != &again.Downloads[0] || &old.Market.Entries[0] != &again.Market.Entries[0] {
+		t.Fatal("copies on read")
+	}
+	edit := c.Snapshot()
+	edit.CurrentLyrics.Lines[0].Text = "edited"
+	edit.Plugins[0].Settings["key"] = "edited"
+	edit.Market.Entries[0].Tags[0] = "edited"
+	edit.Downloads[0].Title = "edited"
+	delete(edit.DownloadByKey, key)
+	c.SetPluginAuth(id, domain.PluginAuthSession{QRMatrix: [][]bool{{true}}})
+	c.SetPluginProcessGrants(id, []string{"example"})
+	c.SetPluginLocalGrants(id, []string{"example.local"})
+	c.Dispatch(domain.Action{Kind: domain.ActionSetPluginGainDB, PluginID: id, FloatValue: 3})
+	c.SetMarketCatalog(nil, nil, map[string]domain.PluginOrigin{id: {PluginID: id}}, false, "")
+	c.SetDownloads(nil)
+	c.SetLyrics(nil, false)
+	p := old.Plugins[0]
+	if p.Settings["key"] != "original" || p.Origin != nil || len(p.Auth.QRMatrix) != 0 || len(p.ProcessGrants) != 0 || len(p.LocalHosts) != 0 || p.GainDB != 0 || old.Market.Entries[0].Tags[0] != "old" || old.Downloads[0].Title != "first" || old.DownloadByKey[key].Title != "first" || old.CurrentLyrics.Lines[0].Text != "first" {
+		t.Fatal("an older view changed")
+	}
+	settings := c.SettingsSnapshot()
+	settings.ProcessGrants[id][0] = "edited"
+	next := c.ViewSnapshot()
+	if next.Plugins[0].GainDB != 3 || next.Plugins[0].Origin == nil || next.Settings.ProcessGrants[id][0] != "example" || next.CurrentLyrics != nil {
+		t.Fatal("missing or aliased update")
+	}
+}
+
+func BenchmarkCatalogPublish10K(b *testing.B) {
+	tracks := make([]domain.Track, 10000)
+	for i := range tracks {
+		tracks[i] = domain.Track{Key: domain.TrackKey(fmt.Sprintf("local:%d", i)), Available: true}
+	}
+	c := New(Options{Settings: domain.DefaultSettings()})
+	defer c.Close()
+	publish := func() {
+		c.SetLibraryCatalog(tracks, tracks, true, domain.TagsState{Tracks: tracks})
+	}
+	b.Run("Full", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			publish()
+		}
+	})
+	b.Run("Cover", func(b *testing.B) {
+		publish()
+		ref := "a"
+		b.ReportAllocs()
+		for b.Loop() {
+			c.PatchLibraryTrackCover(tracks[5000].Key, ref)
+			if ref == "a" {
+				ref = "b"
+			} else {
+				ref = "a"
+			}
+		}
+	})
+}
+
+func TestCatalogProjectionSharing(t *testing.T) {
+	tracks := []domain.Track{{Key: "local:a"}, {Key: "local:b"}}
+	c := New(Options{Settings: domain.DefaultSettings(), LibraryTracks: tracks})
+	defer c.Close()
+	initial := c.ViewSnapshot()
+	if !sameTrackRows(initial.LibraryAllTracks, initial.LibraryTracks) || sameTrackRows(initial.LibraryTracks, tracks) {
+		t.Fatal("startup must own a single detached catalog")
+	}
+	tags := domain.TagsState{Tracks: tracks}
+	c.SetLibraryCatalog(tracks, tracks, true, tags)
+	before := c.ViewSnapshot()
+	c.PatchLibraryTrackCover("local:a", "new.jpg")
+	after := c.ViewSnapshot()
+	for _, snap := range []domain.Snapshot{before, after} {
+		if !sameTrackRows(snap.LibraryAllTracks, snap.LibraryTracks) || !sameTrackRows(snap.LibraryAllTracks, snap.Tags.Tracks) || sameTrackRows(snap.LibraryAllTracks, tracks) {
+			t.Fatal("unfiltered projections must share one owned copy")
+		}
+	}
+	if before.LibraryTracks[0].CoverRef != "" || after.Tags.Tracks[0].CoverRef != "new.jpg" || after.CatalogRevision <= before.CatalogRevision {
+		t.Fatal("cover update modified history or missed a projection")
+	}
+	reordered := []domain.Track{tracks[1], tracks[0]}
+	tags = domain.TagsState{Filter: domain.LibraryFilter{AllTagIDs: []int64{7}}, Tracks: tracks[:1]}
+	c.SetLibraryCatalog(tracks, reordered, true, tags)
+	tags.Filter.AllTagIDs[0] = 8
+	reordered[0].Key = "changed"
+	c.PatchLibraryTrackCover("local:a", "filtered.jpg")
+	snap := c.ViewSnapshot()
+	if snap.LibraryTracks[0].Key != "local:b" || snap.LibraryTracks[1].CoverRef != "filtered.jpg" || snap.LibraryAllTracks[0].Key != "local:a" || len(snap.Tags.Tracks) != 1 || snap.Tags.Tracks[0].CoverRef != "filtered.jpg" || snap.Tags.Filter.AllTagIDs[0] != 7 {
+		t.Fatal("sorted, shortened or caller-owned projections leaked")
+	}
+	c.SetLibraryCatalog(tracks, nil, false, domain.TagsState{Tracks: tracks})
+	if !sameTrackRows(snap.LibraryTracks, c.ViewSnapshot().LibraryTracks) {
+		t.Fatal("late refresh replaced newer visible results")
 	}
 }

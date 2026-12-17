@@ -799,6 +799,19 @@ func (e *Engine) ToggleShuffle() {
 	e.emitChange(snap)
 }
 
+// MyGo allocates a stretcher on the first SetPreservesPitch(true) and keeps it
+// for this player. At 1x keep the preference in the engine, not in the mixer.
+func (e *Engine) applySpeedLocked(b playerBackend) {
+	if e.speed == 1 {
+		b.SetSpeed(1)
+		b.SetPreservesPitch(false)
+		return
+	}
+	// Enable pitch correction before leaving 1x, not a mixer block later.
+	b.SetPreservesPitch(e.preservesPitch)
+	b.SetSpeed(e.speed)
+}
+
 // SetSpeed changes playback speed within [0.5, 4.0].
 func (e *Engine) SetSpeed(speed float64) {
 	if math.IsNaN(speed) || math.IsInf(speed, 0) {
@@ -816,7 +829,7 @@ func (e *Engine) SetSpeed(speed float64) {
 	}
 	e.speed = speed
 	if e.active != nil {
-		e.active.backend.SetSpeed(speed)
+		e.applySpeedLocked(e.active.backend)
 	}
 	snap := e.snapshotLocked()
 	e.mu.Unlock()
@@ -833,7 +846,7 @@ func (e *Engine) SetPreservesPitch(on bool) {
 	}
 	e.preservesPitch = on
 	if e.active != nil {
-		e.active.backend.SetPreservesPitch(on)
+		e.applySpeedLocked(e.active.backend)
 	}
 	snap := e.snapshotLocked()
 	e.mu.Unlock()
@@ -1193,8 +1206,7 @@ func (e *Engine) loadTrackAsync(ctx context.Context, stopTimeout func(), streamC
 		fadeGain = 0
 	}
 	backend.SetVolume(e.effectiveVolumeLocked() * fadeGain)
-	backend.SetSpeed(e.speed)
-	backend.SetPreservesPitch(e.preservesPitch)
+	e.applySpeedLocked(backend)
 	dur := backend.Duration()
 	if dur > 0 {
 		e.durationMS = dur.Milliseconds()

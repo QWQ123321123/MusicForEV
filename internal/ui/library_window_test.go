@@ -65,6 +65,20 @@ func TestLibraryViewport10KRestoreScrollAndReentry(t *testing.T) {
 	if media.anchor != tracks[7500].Key {
 		t.Fatal(media.anchor)
 	}
+	before = media.calls
+	tt.SetWindowHidden(true)
+	tt.Frame()
+	s.Refresh()
+	tt.Frame()
+	if media.calls != before {
+		t.Fatal("hidden window requested a new artwork viewport")
+	}
+	tt.SetWindowHidden(false)
+	settleTransitions(tt)
+	check(7500)
+	if media.anchor != tracks[7500].Key || media.calls != before {
+		t.Fatalf("restored viewport lost its anchor or reloaded artwork: %s, %d -> %d", media.anchor, before, media.calls)
+	}
 	st.Section = domain.NavSettings
 	tt.Frame()
 	tt.Frame()

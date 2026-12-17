@@ -13,21 +13,33 @@ import (
 	"musicforev/internal/theme"
 )
 
+// A card needs only the cover owner and the positions in the immutable
+// catalog, not a growing copy of every Track in both grouping indexes.
+type trackGroup struct {
+	rows  []int
+	cover *domain.Track
+}
+
+func (g *trackGroup) add(tracks []domain.Track, i int) {
+	if g.cover == nil || (g.cover.CoverRef == "" && tracks[i].CoverRef != "") {
+		g.cover = &tracks[i]
+	}
+	g.rows = append(g.rows, i)
+}
+
 type albumGroup struct {
-	key        string
-	title      string
-	artist     string
-	coverIndex int
+	key    string
+	title  string
+	artist string
+	trackGroup
 	totalDurMS int64
-	tracks     []domain.Track
 }
 
 type artistGroup struct {
-	key        string
-	name       string
-	coverIndex int
+	key  string
+	name string
+	trackGroup
 	albumCount int
-	tracks     []domain.Track
 }
 
 func catalogTracks(snap domain.Snapshot) []domain.Track {
@@ -42,7 +54,7 @@ func catalogTracks(snap domain.Snapshot) []domain.Track {
 
 func groupLibraryAlbums(tracks []domain.Track) []albumGroup {
 	byKey := make(map[string]*albumGroup)
-	for _, tr := range tracks {
+	for i, tr := range tracks {
 		title := strings.TrimSpace(tr.Album)
 		if title == "" {
 			title = "单曲 / 未分专辑"
@@ -60,11 +72,8 @@ func groupLibraryAlbums(tracks []domain.Track) []albumGroup {
 			g = &albumGroup{key: key, title: title, artist: artist}
 			byKey[key] = g
 		}
-		if tr.CoverRef != "" && (len(g.tracks) == 0 || g.tracks[g.coverIndex].CoverRef == "") {
-			g.coverIndex = len(g.tracks)
-		}
+		g.add(tracks, i)
 		g.totalDurMS += tr.DurationMS
-		g.tracks = append(g.tracks, tr)
 	}
 	out := make([]albumGroup, 0, len(byKey))
 	for _, g := range byKey {
@@ -77,11 +86,8 @@ func groupLibraryAlbums(tracks []domain.Track) []albumGroup {
 		if out[j].title == "单曲 / 未分专辑" && out[i].title != "单曲 / 未分专辑" {
 			return true
 		}
-		li, lj := strings.ToLower(out[i].title), strings.ToLower(out[j].title)
-		if li != lj {
-			return li < lj
-		}
-		return strings.ToLower(out[i].artist) < strings.ToLower(out[j].artist)
+		// The key already orders folded title, then folded artist.
+		return out[i].key < out[j].key
 	})
 	return out
 }
@@ -89,7 +95,7 @@ func groupLibraryAlbums(tracks []domain.Track) []albumGroup {
 func groupLibraryArtists(tracks []domain.Track) []artistGroup {
 	byKey := make(map[string]*artistGroup)
 	albumsSeen := make(map[string]map[string]bool)
-	for _, tr := range tracks {
+	for i, tr := range tracks {
 		name := strings.TrimSpace(tr.Artist)
 		if name == "" {
 			name = "未知艺人"
@@ -101,15 +107,12 @@ func groupLibraryArtists(tracks []domain.Track) []artistGroup {
 			byKey[key] = g
 			albumsSeen[key] = map[string]bool{}
 		}
-		if tr.CoverRef != "" && (len(g.tracks) == 0 || g.tracks[g.coverIndex].CoverRef == "") {
-			g.coverIndex = len(g.tracks)
-		}
+		g.add(tracks, i)
 		alb := strings.ToLower(strings.TrimSpace(tr.Album))
 		if alb != "" && !albumsSeen[key][alb] {
 			albumsSeen[key][alb] = true
 			g.albumCount++
 		}
-		g.tracks = append(g.tracks, tr)
 	}
 	out := make([]artistGroup, 0, len(byKey))
 	for _, g := range byKey {
@@ -122,7 +125,7 @@ func groupLibraryArtists(tracks []domain.Track) []artistGroup {
 		if out[j].name == "未知艺人" && out[i].name != "未知艺人" {
 			return true
 		}
-		return strings.ToLower(out[i].name) < strings.ToLower(out[j].name)
+		return out[i].key < out[j].key
 	})
 	return out
 }
@@ -169,6 +172,7 @@ func (s *Shell) renderAccentPillButton(tok theme.Tokens, pal uiPalette, mp motio
 	btn.Style(style.Background(toColor(bg))).
 		Style(style.Shadow(style.BoxShadow{Y: 6, Blur: 18, Color: toColor(tok.Colors.Accent.WithAlpha(0.24))})).
 		Style(mp.hoverColors.attr()).
+		OnPress(s.controlPress).
 		OnClick(onClick)
 	applyButtonPose(btn, mp, false, pose{Y: -1, Scale: 1.025}, pose{Scale: 0.96})
 	btn.Children(func() {
@@ -185,6 +189,10 @@ func (s *Shell) renderAccentPillButton(tok theme.Tokens, pal uiPalette, mp motio
 // The first run offers two paths; only send users to Discover when a usable source exists.
 func (s *Shell) renderEmptyLibraryHero(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot) {
 	m := tok.Metrics
+	if snap.LibraryLoading {
+		mygoui.Text("正在加载曲库…").Key("library-loading").Style(style.FontSize(m.FontBody), style.TextColor(toColor(pal.textSecondary)))
+		return
+	}
 
 	w, h := windowSize()
 	compact := h < 680 || snap.Section == domain.NavLibrary
@@ -226,7 +234,7 @@ func (s *Shell) renderEmptyLibraryHero(tok theme.Tokens, pal uiPalette, mp motio
 				Style(style.Padding(m.SpaceXS*1.5, m.SpaceMD, m.SpaceXS*1.5, m.SpaceMD), style.Gap(m.SpaceXS), style.Align(style.Center), style.Radius(m.RadiusPill), style.BorderWidth(1), style.BorderColor(toColor(pal.controlBorder)), style.Cursor(style.CursorPointer)).Role(mygoui.RoleButton).Label("探索在线音源").Focusable()
 			bg := pal.controlBg
 
-			btn.Style(controlFeedback(pal))
+			btn.Style(pal.feedback)
 
 			btn.Style(style.Background(toColor(bg))).Style(mp.hoverColors.attr()).OnClick(func() { s.dispatch(domain.Action{Kind: domain.ActionNavigate, Section: target}) }).Children(func() {
 				mygoui.Icon(iconCompass).Style(style.Width(m.FontHeading), style.Height(m.FontHeading), style.TextColor(toColor(pal.accent)))
@@ -422,10 +430,10 @@ func (s *Shell) renderAlbumCard(tok theme.Tokens, pal uiPalette, mp motionProfil
 		art := mygoui.Box().Key(key+"-art").
 			Style(style.Width(style.Fill), style.AspectRatio(1), style.Radius(tok.Metrics.RadiusMD), style.Overflow(style.Clip), style.Background(toColor(pal.artworkBg)), style.BorderWidth(1), style.BorderColor(toColor(pal.controlBorder)), style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: 0, Color: toColor(shadowColor)}), style.Align(style.Center), style.Justify(style.Center))
 
-		s.collectionArt.observe(art, tok.Metrics.SpaceXL, func() { s.collectionArt.add(alb.tracks[alb.coverIndex]) })
+		s.collectionArt.observe(art, tok.Metrics.SpaceXL, func() { s.collectionArt.add(*alb.cover) })
 		applyButtonPose(art, mp, true, pose{Y: -2, Scale: 1.018}, pose{Scale: 0.975})
 		art.Children(func() {
-			if img := s.coverImage(alb.tracks[alb.coverIndex].CoverRef); img != nil {
+			if img := s.coverImage(alb.cover.CoverRef); img != nil {
 				mygoui.Image(func() mygoui.ImageSource { return img }).Fit(mygoui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
 			} else {
 				mygoui.Icon(iconDisc).Style(style.Width(36), style.Height(36), style.TextColor(toColor(pal.textMuted.WithAlpha(0.55))))
@@ -470,7 +478,8 @@ func (s *Shell) renderAlbumsPage(tok theme.Tokens, pal uiPalette, mp motionProfi
 }
 
 func (s *Shell) renderAlbumDetail(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, alb albumGroup) {
-	s.collectionArt.add(alb.tracks[alb.coverIndex])
+	list := s.catalogCache.groupTracks(catalogTracks(snap), alb.rows)
+	s.collectionArt.add(*alb.cover)
 	mygoui.Column().Key("album-detail-root").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
 		mygoui.Row().Key("album-detail-back-row").Style(style.Width(style.Fill)).Children(func() {
 			s.renderGhostButton(tok, pal, mp, "btn-album-back", "← 返回专辑", "返回专辑列表", func() {
@@ -481,7 +490,7 @@ func (s *Shell) renderAlbumDetail(tok theme.Tokens, pal uiPalette, mp motionProf
 			art := mygoui.Box().Key("album-detail-cover").
 				Style(style.Width(164), style.Height(164), style.NoShrink(true), style.Radius(12), style.Overflow(style.Clip), style.Background(toColor(pal.artworkBg)), style.BorderWidth(1), style.BorderColor(toColor(pal.controlBorder)), style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: 0, Color: toColor(theme.Color{R: 18, G: 16, B: 12, A: 0.16})}), style.Align(style.Center), style.Justify(style.Center))
 			art.Children(func() {
-				if img := s.coverImage(alb.tracks[alb.coverIndex].CoverRef); img != nil {
+				if img := s.coverImage(alb.cover.CoverRef); img != nil {
 					mygoui.Image(func() mygoui.ImageSource { return img }).Fit(mygoui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
 				} else {
 					mygoui.Icon(iconDisc).Style(style.Width(48), style.Height(48), style.TextColor(toColor(pal.textMuted.WithAlpha(0.55))))
@@ -491,18 +500,17 @@ func (s *Shell) renderAlbumDetail(tok theme.Tokens, pal uiPalette, mp motionProf
 				t := mygoui.Text(alb.title).Style(style.FontSize(26), style.FontWeight(700), style.TextColor(toColor(pal.textPrimary)))
 				applyBackdropTextShadow(t, pal, 10)
 
-				sub := mygoui.Textf("%s · %d 首 · %s", alb.artist, len(alb.tracks), formatStatsDuration(alb.totalDurMS)).
+				sub := mygoui.Textf("%s · %d 首 · %s", alb.artist, len(alb.rows), formatStatsDuration(alb.totalDurMS)).
 					Style(style.FontSize(tok.Metrics.FontSM), style.TextColor(toColor(pal.textSecondary)))
 				applyBackdropTextShadow(sub, pal, 7)
 				mygoui.Row().Key("album-detail-actions").Style(style.Padding(6, 0, 0, 0), style.Gap(10), style.Align(style.Center)).Children(func() {
-					list := alb.tracks
 					s.renderAccentPillButton(tok, pal, mp, "btn-album-play-all", iconPlay, "播放全部", "播放专辑 "+alb.title, func() {
 						s.dispatch(domain.Action{Kind: domain.ActionPlayTrackList, Tracks: list, Index: 0, SecondaryText: "album"})
 					})
 				})
 			})
 		})
-		s.renderCollectionTrackRows(tok, pal, mp, snap, "alb-tr", alb.tracks, "album", 0)
+		s.renderCollectionTrackRows(tok, pal, mp, snap, "alb-tr", list, "album", 0)
 	})
 }
 
@@ -546,10 +554,10 @@ func (s *Shell) renderArtistsPage(tok theme.Tokens, pal uiPalette, mp motionProf
 							avatar := mygoui.Box().Key(key+"-avatar").
 								Style(style.Width(style.Fill), style.AspectRatio(1), style.Radius(tok.Metrics.RadiusPill), style.Overflow(style.Clip), style.Background(toColor(pal.artworkBg)), style.BorderWidth(1), style.BorderColor(toColor(pal.controlBorder)), style.Shadow(style.BoxShadow{X: 0, Y: 5, Blur: 16, Spread: 0, Color: toColor(theme.Color{R: 20, G: 18, B: 14, A: 0.10})}), style.Align(style.Center), style.Justify(style.Center))
 
-							s.collectionArt.observe(avatar, tok.Metrics.SpaceXL, func() { s.collectionArt.add(ar.tracks[ar.coverIndex]) })
+							s.collectionArt.observe(avatar, tok.Metrics.SpaceXL, func() { s.collectionArt.add(*ar.cover) })
 							applyButtonPose(avatar, mp, true, pose{Y: -2, Scale: 1.02}, pose{Scale: 0.97})
 							avatar.Children(func() {
-								if img := s.coverImage(ar.tracks[ar.coverIndex].CoverRef); img != nil {
+								if img := s.coverImage(ar.cover.CoverRef); img != nil {
 									mygoui.Image(func() mygoui.ImageSource { return img }).Fit(mygoui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
 								} else {
 									mygoui.Text(firstRuneUpper(ar.name)).
@@ -560,7 +568,7 @@ func (s *Shell) renderArtistsPage(tok theme.Tokens, pal uiPalette, mp motionProf
 								t := mygoui.Text(ar.name).Style(style.Width(style.Fill), style.SingleLine(true), style.TextAlign(style.Center), style.FontSize(tok.Metrics.FontSM), style.FontWeight(500), style.TextColor(toColor(pal.textPrimary)))
 								applyBackdropTextShadow(t, pal, 6)
 
-								sub := mygoui.Textf("%d 首", len(ar.tracks)).Style(style.Width(style.Fill), style.SingleLine(true), style.TextAlign(style.Center), style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textMuted)))
+								sub := mygoui.Textf("%d 首", len(ar.rows)).Style(style.Width(style.Fill), style.SingleLine(true), style.TextAlign(style.Center), style.FontSize(tok.Metrics.FontXS), style.TextColor(toColor(pal.textMuted)))
 								applyBackdropTextShadow(sub, pal, 5)
 							})
 						})
@@ -575,7 +583,8 @@ func (s *Shell) renderArtistsPage(tok theme.Tokens, pal uiPalette, mp motionProf
 }
 
 func (s *Shell) renderArtistDetail(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, ar artistGroup) {
-	s.collectionArt.add(ar.tracks[ar.coverIndex])
+	list := s.catalogCache.groupTracks(catalogTracks(snap), ar.rows)
+	s.collectionArt.add(*ar.cover)
 	mygoui.Column().Key("artist-detail-root").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
 		mygoui.Row().Key("artist-detail-back-row").Style(style.Width(style.Fill)).Children(func() {
 			s.renderGhostButton(tok, pal, mp, "btn-artist-back", "← 返回歌手", "返回歌手列表", func() {
@@ -586,7 +595,7 @@ func (s *Shell) renderArtistDetail(tok theme.Tokens, pal uiPalette, mp motionPro
 			avatar := mygoui.Box().Key("artist-detail-avatar").
 				Style(style.Width(124), style.Height(124), style.NoShrink(true), style.Radius(tok.Metrics.RadiusPill), style.Overflow(style.Clip), style.Background(toColor(pal.artworkBg)), style.BorderWidth(1), style.BorderColor(toColor(pal.controlBorder)), style.Align(style.Center), style.Justify(style.Center))
 			avatar.Children(func() {
-				if img := s.coverImage(ar.tracks[ar.coverIndex].CoverRef); img != nil {
+				if img := s.coverImage(ar.cover.CoverRef); img != nil {
 					mygoui.Image(func() mygoui.ImageSource { return img }).Fit(mygoui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
 				} else {
 					mygoui.Text(firstRuneUpper(ar.name)).Style(style.Font(tok.Fonts.Editorial), style.FontSize(42), style.TextColor(toColor(pal.textMuted)))
@@ -596,18 +605,17 @@ func (s *Shell) renderArtistDetail(tok theme.Tokens, pal uiPalette, mp motionPro
 				t := mygoui.Text(ar.name).Style(style.FontSize(26), style.FontWeight(700), style.TextColor(toColor(pal.textPrimary)))
 				applyBackdropTextShadow(t, pal, 10)
 
-				sub := mygoui.Textf("%d 首歌曲 · %d 张专辑", len(ar.tracks), ar.albumCount).
+				sub := mygoui.Textf("%d 首歌曲 · %d 张专辑", len(ar.rows), ar.albumCount).
 					Style(style.FontSize(tok.Metrics.FontSM), style.TextColor(toColor(pal.textSecondary)))
 				applyBackdropTextShadow(sub, pal, 7)
 				mygoui.Row().Key("artist-detail-actions").Style(style.Padding(4, 0, 0, 0)).Children(func() {
-					list := ar.tracks
 					s.renderAccentPillButton(tok, pal, mp, "btn-artist-play-all", iconPlay, "播放全部", "播放歌手 "+ar.name, func() {
 						s.dispatch(domain.Action{Kind: domain.ActionPlayTrackList, Tracks: list, Index: 0, SecondaryText: "artist"})
 					})
 				})
 			})
 		})
-		s.renderCollectionTrackRows(tok, pal, mp, snap, "ar-tr", ar.tracks, "artist", 0)
+		s.renderCollectionTrackRows(tok, pal, mp, snap, "ar-tr", list, "artist", 0)
 	})
 }
 

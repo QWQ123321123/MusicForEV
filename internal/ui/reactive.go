@@ -34,7 +34,8 @@ type viewState struct {
 	position    *mygoui.Signal[int64]
 	buffered    *mygoui.Signal[float64]
 	interpolate bool
-	sliderHeld  bool
+	controlHeld bool
+	hidden      bool
 }
 
 // Position, buffering and energy change much more often than the controls.
@@ -52,7 +53,7 @@ func samePlaybackControls(a, b domain.PlaybackSnapshot) bool {
 
 // PlaybackChanged runs on the window thread after the controller's update.
 func (v *viewState) PlaybackChanged(pb domain.PlaybackSnapshot) {
-	if v.revision == nil || v.position == nil {
+	if v.hidden || v.revision == nil || v.position == nil {
 		return
 	}
 	if !samePlaybackControls(v.playback, pb) {
@@ -93,17 +94,33 @@ func (v *viewState) bindPlayback(snap domain.Snapshot, visible, reduced bool) {
 	}
 }
 
-// Replacing the mounted controls mid-drag would discard pointer capture.
-// Slider signals and dispatch still run; read the latest snapshot on release.
-func (v *viewState) sliderPress(down bool) {
-	v.sliderHeld = down
+// Remounting between press and release drops clicks as well as slider drags.
+// Keep the control alive and read the latest snapshot on release or cancel.
+func (v *viewState) controlPress(down bool) {
+	v.controlHeld = down
 	if !down {
-		v.Refresh()
+		v.refreshAfterInput()
 	}
 }
 
+// MyGo releases the pressed state before delivering OnClick. A synchronous
+// refresh here would remove the click target. Skip the posted refresh if
+// the action already updated the view or the window has since been closed.
+func (v *viewState) refreshAfterInput() {
+	revision := v.revision
+	if revision == nil {
+		return
+	}
+	rev := revision.Peek()
+	mygoui.Current().Post(func() {
+		if v.revision == revision && revision.Peek() == rev {
+			v.Refresh()
+		}
+	})
+}
+
 func (v *viewState) Refresh() {
-	if v.sliderHeld {
+	if v.controlHeld || v.hidden {
 		return
 	}
 	if r := v.revision; r != nil {
@@ -127,9 +144,18 @@ func (v *viewState) mount(render func()) {
 	}
 	c := mygoui.Current()
 	mygoui.DynamicOn(func() windowKey {
-		return windowKey{rev.Get(), c.Size().Get(), c.TitleBar().Get(), c.WindowHidden().Get(), c.Vibrancy().Get(), c.Preferences().ReduceMotion}
-	}, func(windowKey) {
-		v.sliderHeld = false // a window resize can replace the pressed control
+		// Nothing but visibility should wake a background window. Showing it
+		// always changes the key and reads the newest snapshot, even if the
+		// host sent only clock updates while it was hidden.
+		if c.WindowHidden().Get() {
+			return windowKey{hidden: true}
+		}
+		return windowKey{rev.Get(), c.Size().Get(), c.TitleBar().Get(), false, c.Vibrancy().Get(), c.Preferences().ReduceMotion}
+	}, func(key windowKey) {
+		v.controlHeld = false // a window resize can replace the pressed control
+		v.hidden = key.hidden
+		// Keep the keyed controls mounted on hide to preserve focus and drafts.
+		// This last render also detaches the visible-only animation callbacks.
 		render()
 	})
 }

@@ -388,3 +388,106 @@ func TestOpenFailureRetryClassification(t *testing.T) {
 		}
 	}
 }
+
+// Each worker must survive a truncated probe, pass the prefetch window and
+// deliver a short tail without mixing bytes with the other active track.
+func TestRangeWorkerRetryAndTail(t *testing.T) {
+	mgr, err := NewManager(t.TempDir(), 8<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []byte{1, 2} {
+		t.Run(strconv.Itoa(int(id)), func(t *testing.T) {
+			t.Parallel()
+			const size = int(DefaultChunkSize)
+			payload := make([]byte, (prefetchAheadChunks+3)*size+137)
+			for i := range payload {
+				payload[i] = byte(i/size) + id*64 + byte(i%251)
+			}
+			var hits atomic.Int64
+			serve := rangeHandler(payload, &hits, 0)
+			var truncated atomic.Bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if truncated.CompareAndSwap(false, true) {
+					w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", size-1, len(payload)))
+					w.Header().Set("Content-Length", strconv.Itoa(size))
+					w.WriteHeader(http.StatusPartialContent)
+					_, _ = w.Write(payload[:partialMarkBytes+7])
+					return
+				}
+				serve(w, r)
+			}))
+			defer srv.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			st, err := mgr.Open(ctx, FetchRequest{CacheKey: t.Name(), URL: srv.URL, HTTPClient: srv.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			got, err := io.ReadAll(st)
+			if err != nil || !bytes.Equal(got, payload) || hits.Load() != int64(len(payload)/size+1) {
+				t.Fatalf("read=%d, requests after probe=%d, err=%v", len(got), hits.Load(), err)
+			}
+		})
+	}
+}
+
+func TestRangeCloseInterruptsProbe(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Range", "bytes 0-4095/4096")
+		w.Header().Set("Content-Length", "4096")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte{1})
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	mgr, err := NewManager(t.TempDir(), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	st, err := mgr.Open(ctx, FetchRequest{URL: srv.URL, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := io.ReadFull(st, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil || ctx.Err() != nil {
+		t.Fatalf("Close did not independently stop probe: %v, ctx=%v", err, ctx.Err())
+	}
+}
+
+// Replay a cold track through the real HTTP client, worker, and disk cache.
+func BenchmarkColdRange4MiB(b *testing.B) {
+	payload := makePayload(4 << 20)
+	var hits atomic.Int64
+	srv := httptest.NewServer(rangeHandler(payload, &hits, 0))
+	defer srv.Close()
+	mgr, err := NewManager(b.TempDir(), 8<<20)
+	if err != nil {
+		b.Fatal(err)
+	}
+	req := FetchRequest{CacheKey: "cold", URL: srv.URL, HTTPClient: srv.Client()}
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	for b.Loop() {
+		hits.Store(0)
+		st, err := mgr.Open(b.Context(), req)
+		if err != nil {
+			b.Fatal(err)
+		}
+		n, err := io.Copy(io.Discard, st)
+		st.Close()
+		if err != nil || n != int64(len(payload)) || hits.Load() != n/DefaultChunkSize {
+			b.Fatalf("read=%d, requests=%d, err=%v", n, hits.Load(), err)
+		}
+		if err := mgr.Clear(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

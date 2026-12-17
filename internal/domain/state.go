@@ -85,6 +85,7 @@ type Snapshot struct {
 	CatalogRevision    uint64
 	LibraryTracks      []Track
 	LibraryAllTracks   []Track
+	LibraryLoading     bool // The initial catalog query is pending, independent of folder scans.
 	LibraryBusy        bool
 	CoverProgress      string
 	LibraryFiltering   bool

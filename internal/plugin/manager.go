@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -334,9 +335,33 @@ func (m *Manager) SetGainDB(pluginID string, db float64) {
 	m.mu.Unlock()
 }
 
+const maxCoverBytes = 4 << 20
+
+// Use a single allocation for a known length, but never trust the header
+// to enforce the byte limit. Chunked and decompressed bodies have no size.
+func readCoverResponse(body io.Reader, size int64) ([]byte, error) {
+	if size < 0 {
+		return readBoundedAll(body, maxCoverBytes)
+	}
+	if size > maxCoverBytes {
+		return nil, fmt.Errorf("内容超过上限（%d bytes）", maxCoverBytes)
+	}
+	data := make([]byte, size)
+	if _, err := io.ReadFull(body, data); err != nil {
+		return nil, err
+	}
+	var extra [1]byte
+	if _, err := io.ReadFull(body, extra[:]); err != io.EOF {
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("封面响应超过声明长度")
+	}
+	return data, nil
+}
+
 // FetchCover downloads a remote cover image through pluginID's NetGuard with bounded size and timeout.
 func (m *Manager) FetchCover(ctx context.Context, pluginID, rawURL string) ([]byte, error) {
-	const maxCoverBytes = 4 * 1024 * 1024
 	inst := m.Instance(pluginID)
 	if inst == nil || inst.guard == nil {
 		return nil, fmt.Errorf("插件 %q 未启用，无法拉取封面", pluginID)
@@ -374,7 +399,7 @@ func (m *Manager) FetchCover(ctx context.Context, pluginID, rawURL string) ([]by
 	if strings.HasPrefix(ct, "text/") || strings.Contains(ct, "html") || strings.Contains(ct, "json") {
 		return nil, fmt.Errorf("封面响应类型非图片：%s", ct)
 	}
-	data, err := readBoundedAll(resp.Body, maxCoverBytes)
+	data, err := readCoverResponse(resp.Body, resp.ContentLength)
 	if err != nil {
 		return nil, err
 	}

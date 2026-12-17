@@ -10,16 +10,16 @@ import (
 	gomp3 "github.com/hajimehoshi/go-mp3"
 )
 
-// MyGo's MP3 decoder builds its frame index by reading the whole file before it
-// returns. On a remote 12 MB track that delays the first sound by ten seconds.
-// streamingMP3Decoder reads only the Xing/Info header (frame count, byte count
-// and seek table) and starts decoding at once; seeks use the CBR bitrate or
-// that table instead of a full scan.
+// Keep network seeks bounded: walking all MP3 headers from the beginning
+// would fetch the intervening audio. Estimate offsets from Xing/Info or the
+// CBR bitrate and decode only a short lead-in at the destination.
 const (
 	mp3Channels      = 2
 	mp3PCMFrameBytes = 4 // go-mp3 emits 16-bit stereo
 	mp3ProbeBytes    = 2 << 10
 	mp3ResyncBytes   = 32 << 10
+	mp3LookbackBytes = 8 << 10
+	mp3PrimeFrames   = 16
 )
 
 var (
@@ -35,7 +35,6 @@ type streamingMP3Decoder struct {
 
 	sampleRate      int
 	samplesPerFrame int
-	frameBytes      int
 	bitrate         int
 	cbr             bool
 
@@ -114,7 +113,6 @@ func newStreamingMP3Decoder(r io.ReadSeeker, totalBytes int64) (*streamingMP3Dec
 		totalBytes:      totalBytes,
 		sampleRate:      header.sampleRate,
 		samplesPerFrame: header.samplesPerFrame,
-		frameBytes:      header.frameBytes,
 		bitrate:         header.bitrate,
 		totalSamples:    -1,
 	}
@@ -123,7 +121,7 @@ func newStreamingMP3Decoder(r io.ReadSeeker, totalBytes int64) (*streamingMP3Dec
 		// No Xing frame count: a CBR file's duration follows from its size.
 		d.totalSamples = d.audioBytes * 8 * int64(d.sampleRate) / int64(d.bitrate)
 	}
-	if err := d.openAt(audioStart); err != nil {
+	if err := d.openAt(0); err != nil {
 		return nil, errNotMP3
 	}
 	return d, nil
@@ -194,29 +192,13 @@ func (d *streamingMP3Decoder) Len() int64 {
 	return d.totalSamples
 }
 
-// SetPosition restarts the decoder at the byte the seek table (or the CBR
-// bitrate) gives for the requested sample, resynchronising on a frame header.
+// SetPosition primes the decoder before returning any samples at the new position.
 func (d *streamingMP3Decoder) SetPosition(frame int64) error {
-	if frame < 0 {
-		frame = 0
+	if d.totalSamples > 0 && frame >= d.totalSamples {
+		d.dec = nil
+		return nil
 	}
-	if d.totalSamples > 0 && frame > d.totalSamples {
-		frame = d.totalSamples
-	}
-	off := d.byteForSample(frame)
-	if frame > 0 {
-		// Start half a frame early so resynchronising lands on the frame
-		// holding the target rather than the one after it.
-		look := int64(d.frameBytes) / 2
-		if look < 128 {
-			look = 128
-		}
-		if look > 4<<10 {
-			look = 4 << 10
-		}
-		off -= look
-	}
-	return d.openAt(off)
+	return d.openAt(max(frame, 0))
 }
 
 // byteForSample maps a playhead to a byte offset. CBR files use the bitrate;
@@ -267,34 +249,25 @@ func (d *streamingMP3Decoder) byteForSample(sample int64) int64 {
 	return d.audioStart
 }
 
-// openAt seeks the source to off, finds a frame header there and decodes from
-// it. go-mp3 is given a reader without Seek so it does not index the file.
-func (d *streamingMP3Decoder) openAt(off int64) (err error) {
+// An MP3 frame can borrow data from earlier frames. Starting cold on the
+// target frame can produce a burst of noise before the reservoir and filter
+// history recover. Prime within the same bounded read, never indexing the file.
+func (d *streamingMP3Decoder) openAt(frame int64) (err error) {
+	d.dec = nil
 	defer func() {
 		if recover() != nil {
-			d.dec = nil
 			err = errBadMP3Data
 		}
 	}()
-	if off < d.audioStart {
-		off = d.audioStart
-	}
-	limit := d.audioStart + d.audioBytes
-	if d.totalBytes > 0 && limit > d.totalBytes {
-		limit = d.totalBytes
-	}
-	if off >= limit {
-		off = limit - 1
-	}
-	if off < 0 {
-		off = 0
-	}
+	intra := frame % int64(d.samplesPerFrame)
+	target := d.byteForSample(frame - intra)
+	off := max(d.audioStart, target-mp3LookbackBytes)
 	if _, err := d.r.Seek(off, io.SeekStart); err != nil {
 		return err
 	}
 	window := make([]byte, mp3ResyncBytes)
 	n, _ := io.ReadFull(d.r, window)
-	idx := findMP3Frame(window[:n], d.sampleRate)
+	idx, prime := mp3SeekWindow(window[:n], int(target-off), d.sampleRate)
 	if idx < 0 {
 		return errNotMP3
 	}
@@ -303,8 +276,43 @@ func (d *streamingMP3Decoder) openAt(off int64) (err error) {
 	if err != nil {
 		return err
 	}
+	skip := int64(prime*d.samplesPerFrame) + intra
+	if skip > 0 {
+		if _, err := io.CopyN(io.Discard, dec, skip*mp3PCMFrameBytes); err != nil {
+			return err
+		}
+	}
 	d.dec = dec
 	return nil
+}
+
+// mp3SeekWindow finds the frame boundary nearest the estimated byte offset
+// (including VBR or padded frames), retaining only a short lead-in for decoding.
+func mp3SeekWindow(b []byte, target, rate int) (start, prime int) {
+	idx := findMP3Frame(b, rate)
+	if idx < 0 {
+		return -1, 0
+	}
+	var history [mp3PrimeFrames]int
+	count := 0
+	for idx < target {
+		h, ok := parseMP3Header(b[idx:])
+		if !ok || h.sampleRate != rate {
+			return -1, 0
+		}
+		next := idx + h.frameBytes
+		if next-target > target-idx || next+4 > len(b) {
+			break
+		}
+		history[count%mp3PrimeFrames] = idx
+		count++
+		idx = next
+	}
+	if count == 0 {
+		return idx, 0
+	}
+	prime = min(count, mp3PrimeFrames)
+	return history[(count-prime)%mp3PrimeFrames], prime
 }
 
 type readerOnly struct{ r io.Reader }

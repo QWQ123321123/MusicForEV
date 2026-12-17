@@ -18,6 +18,8 @@ type catalogView struct {
 	byKey         map[domain.TrackKey]int
 	albums        []albumGroup
 	artists       []artistGroup
+	detailRows    []int
+	detailTracks  []domain.Track
 	liked         []domain.Track
 	likedDuration int64
 	day           uint64
@@ -44,6 +46,29 @@ func (v *catalogView) artistGroups(tracks []domain.Track) []artistGroup {
 	}
 	return v.artists
 }
+
+// Group rows are strictly increasing. Most albums and artists are contiguous
+// in the store's default order. Only gather scattered rows for the open detail.
+func (v *catalogView) groupTracks(tracks []domain.Track, rows []int) []domain.Track {
+	if len(rows) == 0 {
+		return nil
+	}
+	start, end := rows[0], rows[len(rows)-1]+1
+	if end-start == len(rows) {
+		v.detailRows, v.detailTracks = nil, nil
+		return tracks[start:end:end]
+	}
+	if len(v.detailRows) == len(rows) && &v.detailRows[0] == &rows[0] {
+		return v.detailTracks
+	}
+	list := make([]domain.Track, len(rows))
+	for i, row := range rows {
+		list[i] = tracks[row]
+	}
+	v.detailRows, v.detailTracks = rows, list
+	return list
+}
+
 func (v *catalogView) index(tracks []domain.Track, meta map[domain.TrackKey]domain.TrackUserSummary) {
 	if v.byKey != nil {
 		return

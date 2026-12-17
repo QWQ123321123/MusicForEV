@@ -56,7 +56,11 @@ type artworkCandidate struct {
 func (a *collectionArtwork) observe(el mygoui.Element, margin float32, add func()) {
 	a.candidates = append(a.candidates, artworkCandidate{el.InView(mygoui.InViewOptions{Margin: style.Pad(margin)}), add})
 }
-func (s *Shell) observeArtwork(snap domain.Snapshot) {
+func (s *Shell) observeArtwork(snap domain.Snapshot, mounted mygoui.Reader[bool]) {
+	// Keep the last visible pins and anchor until the restored layout commits.
+	if s.hidden {
+		return
+	}
 	a := &s.collectionArt
 	base := len(a.rows)
 	var ready mygoui.Reader[bool]
@@ -64,10 +68,16 @@ func (s *Shell) observeArtwork(snap domain.Snapshot) {
 		ready = s.libraryList.InView(mygoui.InViewOptions{})
 	}
 	update := func() {
+		// InView starts false for every new card. Wait for the shell's first
+		// layout before comparing a remounted grid with its last visible set.
+		if mounted != nil && len(a.candidates) > 0 && !mounted.Get() {
+			return
+		}
 		if ready != nil && !ready.Get() && s.libraryRestored {
 			return
 		}
 		a.rows = a.rows[:base]
+		a.wallpapers = a.wallpapers[:0]
 		a.sidebar = a.sidebar[:0]
 		if a.library {
 			s.libraryScroll.Y()
@@ -78,6 +88,7 @@ func (s *Shell) observeArtwork(snap domain.Snapshot) {
 				candidate.add()
 			}
 		}
+		s.syncWallpaperViewport(a.wallpapers)
 		s.syncCollectionArtwork(snap)
 	}
 	if !a.library && len(a.candidates) == 0 {
@@ -88,15 +99,27 @@ func (s *Shell) observeArtwork(snap domain.Snapshot) {
 
 }
 
+func (s *Shell) syncWallpaperViewport(items []domain.WallpaperItem) {
+	a := &s.collectionArt
+	if slices.Equal(a.sentWallpapers, items) {
+		return
+	}
+	if media, ok := s.media.(interface{ WallpaperViewport([]domain.WallpaperItem) }); ok {
+		a.sentWallpapers = slices.Clone(items)
+		media.WallpaperViewport(a.sentWallpapers)
+	}
+}
+
 type collectionArtwork struct {
-	library             bool
-	candidates          []artworkCandidate
-	rows, sidebar, sent []domain.Track
-	anchor, sentAnchor  domain.TrackKey
-	section             domain.NavSection
-	detail              string
-	overlay             bool
-	revision            uint64
+	wallpapers, sentWallpapers []domain.WallpaperItem
+	library                    bool
+	candidates                 []artworkCandidate
+	rows, sidebar, sent        []domain.Track
+	anchor, sentAnchor         domain.TrackKey
+	section                    domain.NavSection
+	detail                     string
+	overlay                    bool
+	revision                   uint64
 }
 
 func (a *collectionArtwork) begin() {

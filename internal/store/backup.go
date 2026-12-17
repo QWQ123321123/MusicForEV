@@ -132,18 +132,16 @@ type backupPlayEvent struct {
 // ExportBackupJSON writes a versioned, sanitized JSON snapshot of personal library state to w.
 // It deliberately excludes plugin_kv, plugin_settings, kv_settings, market_sources, plugin_origins, and OS keyring secrets.
 func (s *Store) ExportBackupJSON(ctx context.Context, w io.Writer) (domain.BackupSummary, error) {
+	return s.exportBackupJSON(ctx, w, writeBackupJSON)
+}
+
+type backupEncoder func(io.Writer, *backupDocument, int) error
+
+func (s *Store) exportBackupJSON(ctx context.Context, w io.Writer, encode backupEncoder) (domain.BackupSummary, error) {
 	doc := backupDocument{
-		SchemaVersion:  domain.BackupSchemaVersion,
-		App:            domain.AppName,
-		ExportedAt:     time.Now().Unix(),
-		Tracks:         []backupTrack{},
-		TrackUserMeta:  []backupUserMeta{},
-		Tags:           []backupTag{},
-		TrackTags:      []backupTrackTag{},
-		Playlists:      []backupPlaylist{},
-		SmartPlaylists: []backupSmartPlaylist{},
-		ManualLyrics:   []backupLyric{},
-		PlayEvents:     []backupPlayEvent{},
+		SchemaVersion: domain.BackupSchemaVersion,
+		App:           domain.AppName,
+		ExportedAt:    time.Now().Unix(),
 	}
 	var summary domain.BackupSummary
 
@@ -154,6 +152,9 @@ func (s *Store) ExportBackupJSON(ctx context.Context, w io.Writer) (domain.Backu
 	if err != nil {
 		return summary, fmt.Errorf("store: export tracks: %w", err)
 	}
+	// Query already materializes the rows. Reserve each array once, keeping
+	// empty sections as [] rather than null in the v1 backup format.
+	doc.Tracks = make([]backupTrack, 0, len(trackRows.Values))
 	for _, r := range trackRows.Values {
 		if len(r) < 14 {
 			continue
@@ -184,6 +185,7 @@ func (s *Store) ExportBackupJSON(ctx context.Context, w io.Writer) (domain.Backu
 	if err != nil {
 		return summary, fmt.Errorf("store: export track_user_meta: %w", err)
 	}
+	doc.TrackUserMeta = make([]backupUserMeta, 0, len(metaRows.Values))
 	for _, r := range metaRows.Values {
 		if len(r) < 15 {
 			continue
@@ -211,6 +213,7 @@ func (s *Store) ExportBackupJSON(ctx context.Context, w io.Writer) (domain.Backu
 	if err != nil {
 		return summary, fmt.Errorf("store: export tags: %w", err)
 	}
+	doc.Tags = make([]backupTag, 0, len(tagRows.Values))
 	for _, r := range tagRows.Values {
 		if len(r) < 4 {
 			continue
@@ -229,6 +232,7 @@ func (s *Store) ExportBackupJSON(ctx context.Context, w io.Writer) (domain.Backu
 	if err != nil {
 		return summary, fmt.Errorf("store: export track_tags: %w", err)
 	}
+	doc.TrackTags = make([]backupTrackTag, 0, len(ttRows.Values))
 	for _, r := range ttRows.Values {
 		if len(r) < 3 {
 			continue
@@ -266,6 +270,7 @@ func (s *Store) ExportBackupJSON(ctx context.Context, w io.Writer) (domain.Backu
 		})
 		summary.PlaylistItems++
 	}
+	doc.Playlists = make([]backupPlaylist, 0, len(plRows.Values))
 	for _, r := range plRows.Values {
 		if len(r) < 5 {
 			continue
@@ -289,6 +294,7 @@ func (s *Store) ExportBackupJSON(ctx context.Context, w io.Writer) (domain.Backu
 	if err != nil {
 		return summary, fmt.Errorf("store: export smart_playlists: %w", err)
 	}
+	doc.SmartPlaylists = make([]backupSmartPlaylist, 0, len(spRows.Values))
 	for _, r := range spRows.Values {
 		if len(r) < 8 {
 			continue
@@ -310,6 +316,7 @@ func (s *Store) ExportBackupJSON(ctx context.Context, w io.Writer) (domain.Backu
 	if err != nil {
 		return summary, fmt.Errorf("store: export manual lyrics: %w", err)
 	}
+	doc.ManualLyrics = make([]backupLyric, 0, len(lyrRows.Values))
 	for _, r := range lyrRows.Values {
 		if len(r) < 5 {
 			continue
@@ -328,6 +335,7 @@ func (s *Store) ExportBackupJSON(ctx context.Context, w io.Writer) (domain.Backu
 	if err != nil {
 		return summary, fmt.Errorf("store: export play_events: %w", err)
 	}
+	doc.PlayEvents = make([]backupPlayEvent, 0, len(evRows.Values))
 	for _, r := range evRows.Values {
 		if len(r) < 8 {
 			continue
@@ -344,7 +352,7 @@ func (s *Store) ExportBackupJSON(ctx context.Context, w io.Writer) (domain.Backu
 		})
 	}
 
-	if err := writeBackupJSON(w, &doc, maxBackupBytes); err != nil {
+	if err := encode(w, &doc, maxBackupBytes); err != nil {
 		return summary, err
 	}
 	summary.Tracks = len(doc.Tracks)
@@ -358,20 +366,37 @@ func (s *Store) ExportBackupJSON(ctx context.Context, w io.Writer) (domain.Backu
 	return summary, nil
 }
 
+// Automatic snapshots use the same sanitized v1 document without the second,
+// indented copy. The temporary file is only published after a successful encode.
+func writeCompactBackupJSON(w io.Writer, doc *backupDocument, limit int) error {
+	return json.NewEncoder(&backupWriter{dst: w, remaining: limit}).Encode(doc)
+}
+
+type backupWriter struct {
+	dst       io.Writer
+	remaining int
+}
+
+func (w *backupWriter) Write(p []byte) (int, error) {
+	if len(p) > w.remaining {
+		return 0, errBackupTooLarge
+	}
+	n, err := w.dst.Write(p)
+	w.remaining -= n
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	return n, err
+}
+
 func writeBackupJSON(w io.Writer, doc *backupDocument, limit int) error {
 	raw, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return fmt.Errorf("store: encode backup json: %w", err)
 	}
 	// Include the trailing newline used by the original JSON encoder.
-	if len(raw)+1 > limit {
-		return errBackupTooLarge
-	}
-	raw = append(raw, '\n')
-	n, err := w.Write(raw)
-	if err == nil && n != len(raw) {
-		err = io.ErrShortWrite
-	}
+	dst := backupWriter{dst: w, remaining: limit}
+	_, err = dst.Write(append(raw, '\n'))
 	return err
 }
 

@@ -281,7 +281,7 @@ func (h *marketHost) refresh(targetSourceID string) {
 }
 
 func (h *marketHost) prepareInstall(pluginID string) {
-	entries := h.ctrl.Snapshot().Market.Entries
+	entries := h.ctrl.ViewSnapshot().Market.Entries
 	var target *domain.MarketEntry
 	for i := range entries {
 		if entries[i].ID == pluginID {

@@ -258,7 +258,7 @@ func (s *Shell) renderWallpaperSettingsCard(tok theme.Tokens, pal uiPalette, mp 
 		s.renderSettingRow(tok, pal, "row-wp-scrim", "遮罩浓度", "自动随浅色/深色叠加和纸暖白或墨韵暗色柔光层（0% 为无遮罩原图，默认 38%）。", func() {
 			mygoui.Row().Key("wp-scrim-control").Style(style.Width(228), style.Gap(12), style.Align(style.Center)).Children(func() {
 				scrimValSignal := mygoui.NewSignal(s.scrimVal)
-				mygoui.Slider(scrimValSignal, domain.MinWallpaperScrimOpacity, domain.MaxWallpaperScrimOpacity).Key("slider-wp-scrim").OnPress(s.sliderPress).
+				mygoui.Slider(scrimValSignal, domain.MinWallpaperScrimOpacity, domain.MaxWallpaperScrimOpacity).Key("slider-wp-scrim").OnPress(s.controlPress).
 					Step(0.01).
 					Style(style.Grow(1)).
 					Label("遮罩浓度").
@@ -277,7 +277,7 @@ func (s *Shell) renderWallpaperSettingsCard(tok theme.Tokens, pal uiPalette, mp 
 		s.renderSettingRow(tok, pal, "row-wp-blur", "高斯模糊", "让壁纸呈现柔和的宣纸质感（0–32 px）。", func() {
 			mygoui.Row().Key("wp-blur-control").Style(style.Width(228), style.Gap(12), style.Align(style.Center)).Children(func() {
 				blurValSignal := mygoui.NewSignal(s.blurVal)
-				mygoui.Slider(blurValSignal, domain.MinWallpaperBlur, domain.MaxWallpaperBlur).Key("slider-wp-blur").OnPress(s.sliderPress).
+				mygoui.Slider(blurValSignal, domain.MinWallpaperBlur, domain.MaxWallpaperBlur).Key("slider-wp-blur").OnPress(s.controlPress).
 					Step(1).
 					Style(style.Grow(1)).
 					Label("高斯模糊").
@@ -331,7 +331,7 @@ func (s *Shell) renderWallpaperSettingsCard(tok theme.Tokens, pal uiPalette, mp 
 										bg = pal.accentSoft
 										border = pal.accentBorder
 									} else {
-										dot.Style(controlFeedback(pal), style.Hover(style.BorderColor(toColor(pal.borderStrong))))
+										dot.Style(pal.feedback, style.Hover(style.BorderColor(toColor(pal.borderStrong))))
 									}
 
 									dot.Style(style.Background(toColor(bg)), style.BorderWidth(1), style.BorderColor(toColor(border))).Style(mp.hoverColors.attr())
@@ -446,6 +446,11 @@ func (s *Shell) renderWallpaperCard(tok theme.Tokens, pal uiPalette, mp motionPr
 				Role(mygoui.RoleButton).
 				Label("使用壁纸 " + itemName).
 				Focusable()
+			if item.ThumbFile != "" {
+				s.collectionArt.observe(preview, tok.Metrics.SpaceXL, func() {
+					s.collectionArt.wallpapers = append(s.collectionArt.wallpapers, item)
+				})
+			}
 			preview.OnClick(func() {
 				s.dispatch(domain.Action{Kind: domain.ActionSelectWallpaper, WallpaperSlot: slot, StringValue: itemID})
 			})
@@ -507,7 +512,7 @@ func (s *Shell) renderWallpaperCard(tok theme.Tokens, pal uiPalette, mp motionPr
 						Disabled(busy)
 					delColor := pal.textMuted
 
-					delBtn.Group().Style(controlFeedback(pal))
+					delBtn.Group().Style(pal.feedback)
 					if armed {
 						delBtn.Style(style.Background(toColor(pal.controlHoverBg)))
 						delColor = tok.Colors.Danger

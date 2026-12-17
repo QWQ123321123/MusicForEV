@@ -93,7 +93,7 @@ func (s *Shell) renderPlaylistsPage(tok theme.Tokens, pal uiPalette, mp motionPr
 					bg = pal.accentSoft
 					border = pal.accentBorder
 				default:
-					row.Style(controlFeedback(pal))
+					row.Style(pal.feedback)
 				}
 
 				row.Style(style.Background(toColor(bg)), style.BorderWidth(1), style.BorderColor(toColor(border))).Style(mp.hoverColors.attr())
@@ -206,7 +206,7 @@ func (s *Shell) renderPlaylistsPage(tok theme.Tokens, pal uiPalette, mp motionPr
 					s.collectionArt.observe(row, tok.Metrics.SpaceXL, func() { s.collectionArt.add(disp) })
 
 					s.trackHover(row, disp)
-					row.Style(controlFeedback(pal))
+					row.Style(pal.feedback)
 
 					row.Children(func() {
 						mygoui.Textf("%d", idx+1).
@@ -491,7 +491,7 @@ func (s *Shell) renderInspectorLink(tok theme.Tokens, pal uiPalette, key, text, 
 		Focusable()
 
 	color := pal.textSecondary
-	link.Group().Style(controlFeedback(pal))
+	link.Group().Style(pal.feedback)
 
 	link.OnClick(onClick)
 	link.Children(func() {
@@ -597,7 +597,7 @@ func (s *Shell) renderDangerGhostButton(tok theme.Tokens, pal uiPalette, mp moti
 
 	bg := style.Transparent
 	fg := pal.textMuted
-	btn.Group().Style(controlFeedback(pal))
+	btn.Group().Style(pal.feedback)
 
 	btn.Style(style.Background(bg)).Style(mp.hoverColors.attr())
 	applyButtonPose(btn, mp, false, pose{Scale: 1.02}, pose{Scale: 0.94})

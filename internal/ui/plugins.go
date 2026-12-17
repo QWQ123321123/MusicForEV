@@ -169,7 +169,7 @@ func (s *Shell) renderPluginsPage(tok theme.Tokens, pal uiPalette, mp motionProf
 						bg = pal.accentSoft
 						border = pal.accentBorder
 					} else {
-						item.Style(controlFeedback(pal))
+						item.Style(pal.feedback)
 					}
 
 					item.Style(style.Background(toColor(bg)), style.BorderWidth(1), style.BorderColor(toColor(border))).Style(mp.hoverColors.attr())

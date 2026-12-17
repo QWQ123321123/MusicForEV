@@ -49,6 +49,81 @@ func newTransitionEngine(blocked domain.TrackKey, release <-chan struct{}) *Engi
 	})
 }
 
+type pendingReadDecoder struct {
+	fakeDecoder
+	resume chan struct{}
+}
+
+func (d *pendingReadDecoder) Read(buf []float32) (int, error) {
+	<-d.resume
+	return d.fakeDecoder.Read(buf)
+}
+
+func TestPlayerCloseWaitsForFinalReadBeforeReleasingDSP(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dec := &pendingReadDecoder{resume: make(chan struct{})}
+		dec.samples = []float32{0.25, -0.25}
+		handle := &trackingCloser{}
+		var processed bool
+		dsp := newDSPDecoder(dec, handle, 0, func([]float32, int, int) { processed = true })
+		// Use the real MyGo decode worker, but keep the player paused so
+		// the test neither opens a device nor depends on wall-clock timing.
+		p := audio.NewPlayer(dsp)
+		synctest.Wait()
+		p.Close()
+		synctest.Wait()
+		if dec.closed.Load() || handle.closed.Load() != 0 || dsp.inner == nil {
+			t.Fatal("resources released while the final read was blocked")
+		}
+		close(dec.resume)
+		synctest.Wait()
+		if !processed || !dec.closed.Load() || handle.closed.Load() != 1 || dsp.inner != nil || dsp.stages != nil {
+			t.Fatal("expected the last DSP pass followed by a single release")
+		}
+	})
+}
+
+func TestPitchCorrectionOnlyForVariableSpeed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		eng := newTransitionEngine("", nil)
+		defer eng.Close()
+		check := func(speed float64, preference bool) {
+			t.Helper()
+			synctest.Wait()
+			pb := eng.Snapshot()
+			if pb.Speed != speed || pb.PreservesPitch != preference {
+				t.Fatalf("published speed=%v pitch=%v", pb.Speed, pb.PreservesPitch)
+			}
+			out := currentOutput(t, eng)
+			out.mu.Lock()
+			defer out.mu.Unlock()
+			if out.speed != speed || out.preservesPitch != (preference && speed != 1) {
+				t.Fatalf("at %vx with preference %v: mixer speed=%v pitch=%v", speed, preference, out.speed, out.preservesPitch)
+			}
+		}
+		eng.SetPreservesPitch(true)
+		eng.PlayTracks([]domain.Track{sampleTrack("a", 10000), sampleTrack("b", 10000), sampleTrack("c", 10000)}, 0)
+		check(1, true)
+		eng.SetPreservesPitch(false)
+		eng.SetPreservesPitch(true)
+		check(1, true)
+		eng.SetSpeed(1.5)
+		check(1.5, true)
+		eng.SetPreservesPitch(false)
+		check(1.5, false)
+		eng.SetSpeed(0.75)
+		check(0.75, false)
+		eng.SetPreservesPitch(true)
+		check(0.75, true)
+		eng.Next()
+		check(0.75, true)
+		eng.SetSpeed(1)
+		check(1, true)
+		eng.Next()
+		check(1, true)
+	})
+}
+
 func TestCrossfadeControls(t *testing.T) {
 	for _, action := range []string{"pause", "stop", "mute", "volume", "clear", "skip", "pause-loading", "fail-loading"} {
 		t.Run(action, func(t *testing.T) {

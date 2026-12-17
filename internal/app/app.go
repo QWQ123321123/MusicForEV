@@ -59,6 +59,7 @@ type Options struct {
 	Storage         domain.StorageInfo
 	Wallpapers      []domain.WallpaperItem
 	LibraryTracks   []domain.Track
+	LibraryLoading  bool
 	Playback        domain.PlaybackSnapshot
 	Cache           domain.CacheStats
 	SystemDark      bool
@@ -84,6 +85,7 @@ type Controller struct {
 	catalogRevision    uint64
 	libraryTracks      []domain.Track
 	libraryAllTracks   []domain.Track
+	libraryLoading     bool
 	libraryBusy        bool
 	coverProgress      string
 	libraryFiltering   bool
@@ -161,14 +163,16 @@ func New(opts Options) *Controller {
 		cacheStats.MaxBytes = normalized.CacheMaxBytes
 	}
 
+	initialTracks := slices.Clone(opts.LibraryTracks)
 	c := &Controller{
 		section:          domain.NavHome,
 		settings:         normalized,
 		storage:          opts.Storage,
 		wallpapers:       live,
 		catalogRevision:  1,
-		libraryTracks:    slices.Clone(opts.LibraryTracks),
-		libraryAllTracks: slices.Clone(opts.LibraryTracks),
+		libraryTracks:    initialTracks,
+		libraryAllTracks: initialTracks,
+		libraryLoading:   opts.LibraryLoading,
 		trackMeta:        map[domain.TrackKey]domain.TrackUserSummary{},
 		stats:            domain.StatsReport{Window: domain.StatsWindow7Days},
 		playback:         pb,
@@ -232,12 +236,18 @@ func (c *Controller) SetHooks(hooks Hooks) {
 	c.mu.Unlock()
 }
 
-// Snapshot returns a safe copy of current state for a single UI view pass.
+// Snapshot returns a detached copy for callers that need to mutate state.
 func (c *Controller) Snapshot() domain.Snapshot { return c.snapshot(false) }
 
-// ViewSnapshot shares immutable library and Discover data with the native view.
-// Never mutate its tracks, metadata, tags, smart results, collections or playback
-// queue. Other callers retain detached Snapshot().
+// SettingsSnapshot detaches only preferences, including mutable permission maps.
+func (c *Controller) SettingsSnapshot() domain.AppSettings {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.settings.Clone()
+}
+
+// ViewSnapshot is read-only, including all nested pointers, slices and maps.
+// Published collections are replaced or copied on write. Use Snapshot to edit.
 func (c *Controller) ViewSnapshot() domain.Snapshot { return c.snapshot(true) }
 
 // OverlaySnapshot projects only the fields drawn by the two desktop windows.
@@ -262,31 +272,11 @@ func (c *Controller) OverlaySnapshot() domain.Snapshot {
 func (c *Controller) snapshot(readOnly bool) domain.Snapshot {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	var plugins []domain.PluginInfo
-	if len(c.plugins) > 0 {
-		plugins = make([]domain.PluginInfo, len(c.plugins))
-		for i, p := range c.plugins {
-			plugins[i] = p.Clone()
-		}
-	}
-	tracks, all, trackMeta := c.libraryTracks, c.libraryAllTracks, c.trackMeta
-	tags, smart, playback := c.tags, c.smartPlaylists, c.playback
-	// SetDiscover detaches incoming pages; published slices are never mutated.
-	discover := c.discover
-	if !readOnly {
-		discover = discover.Clone()
-		tracks, all = slices.Clone(tracks), slices.Clone(all)
-		tags, smart, playback = tags.Clone(), smart.Clone(), playback.Clone()
-		trackMeta = make(map[domain.TrackKey]domain.TrackUserSummary, len(c.trackMeta))
-		for k, v := range c.trackMeta {
-			trackMeta[k] = v.Clone()
-		}
-	}
-	return domain.Snapshot{
+	out := domain.Snapshot{
 		Section:            c.section,
 		Settings:           c.settings.Clone(),
 		SystemDark:         c.systemDark,
-		Themes:             slices.Clone(c.themes),
+		Themes:             c.themes,
 		Ambient:            c.ambient,
 		NowPlayingOpen:     c.nowPlayingOpen,
 		Fullscreen:         c.fullscreen,
@@ -296,36 +286,56 @@ func (c *Controller) snapshot(readOnly bool) domain.Snapshot {
 		StatusNotice:       c.statusNotice,
 		Toast:              c.toast, ToastID: c.toastID,
 		Storage:          c.storage,
-		Wallpapers:       slices.Clone(c.wallpapers),
+		Wallpapers:       c.wallpapers,
 		WallpaperBusy:    c.wallpaperBusy,
 		CatalogRevision:  c.catalogRevision,
-		LibraryTracks:    tracks,
-		LibraryAllTracks: all,
+		LibraryTracks:    c.libraryTracks,
+		LibraryAllTracks: c.libraryAllTracks,
+		LibraryLoading:   c.libraryLoading,
 		LibraryBusy:      c.libraryBusy,
 		CoverProgress:    c.coverProgress,
 		LibraryFiltering: c.libraryFiltering,
 		LibraryFilter:    c.libraryFilter.Clone(),
-		TrackMeta:        trackMeta,
+		TrackMeta:        c.trackMeta,
 		InspectedKey:     c.inspectedKey,
-		Playlists:        c.playlists.Clone(),
-		Tags:             tags,
-		SmartPlaylists:   smart,
+		Playlists:        c.playlists,
+		Tags:             c.tags,
+		SmartPlaylists:   c.smartPlaylists,
 		Relink:           c.relink.Clone(),
-		Stats:            c.stats.Clone(),
-		Playback:         playback,
+		Stats:            c.stats,
+		Playback:         c.playback,
 		Cache:            c.cacheStats,
-		Downloads:        domain.CloneDownloadRecords(c.downloads),
-		DownloadByKey:    maps.Clone(c.downloadByKey),
-		Plugins:          plugins,
+		Downloads:        c.downloads,
+		DownloadByKey:    c.downloadByKey,
+		Plugins:          c.plugins,
 		SelectedPluginID: c.selectedPluginID,
 		ImportPreview:    c.importPreview.Clone(),
-		Market:           c.market.Clone(),
-		Discover:         discover,
-		Search:           c.search.Clone(),
-		CurrentLyrics:    c.currentLyrics.Clone(),
+		Market:           c.market,
+		Discover:         c.discover,
+		Search:           c.search,
+		CurrentLyrics:    c.currentLyrics,
 		LyricsBusy:       c.lyricsBusy,
 		Update:           c.update.Clone(),
 	}
+	if readOnly {
+		return out
+	}
+	out.Themes, out.Wallpapers = slices.Clone(c.themes), slices.Clone(c.wallpapers)
+	out.LibraryTracks, out.LibraryAllTracks = slices.Clone(c.libraryTracks), slices.Clone(c.libraryAllTracks)
+	out.TrackMeta = make(map[domain.TrackKey]domain.TrackUserSummary, len(c.trackMeta))
+	for k, v := range c.trackMeta {
+		out.TrackMeta[k] = v.Clone()
+	}
+	out.Playlists, out.Tags, out.SmartPlaylists = c.playlists.Clone(), c.tags.Clone(), c.smartPlaylists.Clone()
+	out.Stats, out.Playback = c.stats.Clone(), c.playback.Clone()
+	out.Downloads, out.DownloadByKey = domain.CloneDownloadRecords(c.downloads), maps.Clone(c.downloadByKey)
+	out.Plugins = slices.Clone(c.plugins)
+	for i, p := range c.plugins {
+		out.Plugins[i] = p.Clone()
+	}
+	out.Market, out.Discover, out.Search = c.market.Clone(), c.discover.Clone(), c.search.Clone()
+	out.CurrentLyrics = c.currentLyrics.Clone()
+	return out
 }
 
 // CloseShouldHide reports whether closing the main window should hide it to the tray instead of quitting.
@@ -404,6 +414,16 @@ func (c *Controller) SetCoverProgress(progress string) {
 	c.mu.Unlock()
 }
 
+// FailLibraryLoad ends the initial placeholder without resetting a newer scan or filter.
+func (c *Controller) FailLibraryLoad() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.libraryLoading {
+		c.libraryLoading = false
+		c.statusNotice = "曲库加载未完成，请稍后重试"
+	}
+}
+
 // SetLibraryBusy toggles the scanning indicator for local folder imports.
 func (c *Controller) SetLibraryBusy(busy bool) {
 	c.mu.Lock()
@@ -437,6 +457,42 @@ func (c *Controller) SetLibraryAllTracks(tracks []domain.Track) {
 	c.mu.Unlock()
 }
 
+// sameTrackRows checks identity, not equality: two filters may return the
+// same number of songs in a different order, or a prefix of the same slice.
+func sameTrackRows(a, b []domain.Track) bool {
+	return len(a) != 0 && len(a) == len(b) && &a[0] == &b[0]
+}
+
+// SetLibraryCatalog publishes a full refresh. The host reuses all for each
+// unfiltered projection. Clone that input once; never retain caller-owned rows.
+// A newer filter request owns the visible list when updateVisible is false.
+func (c *Controller) SetLibraryCatalog(all, visible []domain.Track, updateVisible bool, tags domain.TagsState) {
+	catalog := slices.Clone(all)
+	projection := func(rows []domain.Track) []domain.Track {
+		if sameTrackRows(rows, all) {
+			return catalog
+		}
+		return slices.Clone(rows)
+	}
+	if updateVisible {
+		visible = projection(visible)
+	}
+	tags.All = slices.Clone(tags.All)
+	tags.Filter = tags.Filter.Clone()
+	tags.Tracks = projection(tags.Tracks)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.libraryLoading = false
+	c.libraryAllTracks = catalog
+	if updateVisible {
+		c.libraryTracks = visible
+		c.libraryFiltering = false
+	}
+	c.tags = tags
+	c.catalogRevision++
+}
+
 // PatchLibraryTrackCover publishes a background match to every local projection.
 // Library, tags and smart lists share immutable slices with previous ViewSnapshots.
 func (c *Controller) PatchLibraryTrackCover(key domain.TrackKey, coverRef string) {
@@ -446,7 +502,14 @@ func (c *Controller) PatchLibraryTrackCover(key domain.TrackKey, coverRef string
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	changed := false
-	for _, list := range []*[]domain.Track{&c.libraryTracks, &c.libraryAllTracks, &c.tags.Tracks, &c.smartPlaylists.Tracks, &c.search.Tracks} {
+	// Patch the complete catalog first. Reuse its replacement for aliases,
+	// including the no-op case where the key is missing or locked.
+	oldCatalog := c.libraryAllTracks
+	for _, list := range []*[]domain.Track{&c.libraryAllTracks, &c.libraryTracks, &c.tags.Tracks, &c.smartPlaylists.Tracks, &c.search.Tracks} {
+		if list != &c.libraryAllTracks && sameTrackRows(*list, oldCatalog) {
+			*list = c.libraryAllTracks
+			continue
+		}
 		var next []domain.Track
 		for i := range *list {
 			tr := &(*list)[i]
@@ -463,17 +526,23 @@ func (c *Controller) PatchLibraryTrackCover(key domain.TrackKey, coverRef string
 			changed = true
 		}
 	}
-	// Playlist entries and summaries are detached by both snapshot accessors.
+	// Copy the entry slice once, then only the matching Track pointers.
 	// Repeated songs may occupy several positions. Use the entry's playlist ID,
 	// since the selection can already have moved while the new list is loading.
 	var first *domain.Track
 	var playlistID int64
-	for _, e := range c.playlists.Entries {
+	var patched []domain.PlaylistEntry
+	for i, e := range c.playlists.Entries {
 		tr := e.Track
 		if tr == nil {
 			continue
 		}
 		if tr.Key == key && tr.CoverRef != coverRef && !strings.HasPrefix(tr.CoverRef, domain.LockedCoverPrefix) {
+			if patched == nil {
+				patched = slices.Clone(c.playlists.Entries)
+			}
+			patched[i] = e.Clone()
+			tr = patched[i].Track
 			tr.CoverRef = coverRef
 			playlistID = e.Item.PlaylistID
 			changed = true
@@ -482,11 +551,15 @@ func (c *Controller) PatchLibraryTrackCover(key domain.TrackKey, coverRef string
 			first = tr
 		}
 	}
+	if patched != nil {
+		c.playlists.Entries = patched
+	}
 	if playlistID != 0 && first != nil {
 		for i := range c.playlists.Items {
 			summary := &c.playlists.Items[i]
 			if summary.Playlist.ID == playlistID {
-				summary.CoverRef, summary.CoverSourceID = first.CoverRef, first.SourceID
+				c.playlists.Items = slices.Clone(c.playlists.Items)
+				c.playlists.Items[i].CoverRef, c.playlists.Items[i].CoverSourceID = first.CoverRef, first.SourceID
 				break
 			}
 		}
@@ -744,14 +817,23 @@ func (c *Controller) SelectPlugin(pluginID string) {
 	c.mu.Unlock()
 }
 
+// pluginForWriteLocked detaches the slice before replacing a field. Nested
+// pointers, maps and slices still belong to earlier views and must be replaced.
+func (c *Controller) pluginForWriteLocked(id string) *domain.PluginInfo {
+	for i := range c.plugins {
+		if c.plugins[i].Manifest.ID == id {
+			c.plugins = slices.Clone(c.plugins)
+			return &c.plugins[i]
+		}
+	}
+	return nil
+}
+
 // SetPluginAuth updates the rendered QR/device-code login session for pluginID.
 func (c *Controller) SetPluginAuth(pluginID string, auth domain.PluginAuthSession) {
 	c.mu.Lock()
-	for i := range c.plugins {
-		if c.plugins[i].Manifest.ID == pluginID {
-			c.plugins[i].Auth = auth.Clone()
-			break
-		}
+	if p := c.pluginForWriteLocked(pluginID); p != nil {
+		p.Auth = auth.Clone()
 	}
 	c.mu.Unlock()
 }
@@ -793,6 +875,7 @@ func (c *Controller) SetMarketCatalog(sources []domain.MarketSource, entries []d
 			nextOrig[k] = v
 		}
 		c.pluginOrigins = nextOrig
+		c.plugins = slices.Clone(c.plugins)
 		for i := range c.plugins {
 			if orig, ok := nextOrig[c.plugins[i].Manifest.ID]; ok {
 				cp := orig
@@ -877,11 +960,8 @@ func (c *Controller) SetPluginLocalGrants(pluginID string, grants []string) {
 		c.settings.LocalNetworkGrants = map[string][]string{}
 	}
 	c.settings.LocalNetworkGrants[pluginID] = slices.Clone(grants)
-	for i := range c.plugins {
-		if c.plugins[i].Manifest.ID == pluginID {
-			c.plugins[i].LocalHosts = slices.Clone(grants)
-			break
-		}
+	if p := c.pluginForWriteLocked(pluginID); p != nil {
+		p.LocalHosts = slices.Clone(grants)
 	}
 	c.saveSeq++
 	seq := c.saveSeq
@@ -897,11 +977,8 @@ func (c *Controller) SetPluginProcessGrants(pluginID string, grants []string) {
 		c.settings.ProcessGrants = map[string][]string{}
 	}
 	c.settings.ProcessGrants[pluginID] = slices.Clone(grants)
-	for i := range c.plugins {
-		if c.plugins[i].Manifest.ID == pluginID {
-			c.plugins[i].ProcessGrants = slices.Clone(grants)
-			break
-		}
+	if p := c.pluginForWriteLocked(pluginID); p != nil {
+		p.ProcessGrants = slices.Clone(grants)
 	}
 	c.saveSeq++
 	seq := c.saveSeq
@@ -1377,6 +1454,7 @@ func (c *Controller) Dispatch(action domain.Action) {
 	case domain.ActionSetWallpaperFit:
 		if action.WallpaperFit.Valid() && c.settings.Wallpaper.Fit != action.WallpaperFit {
 			c.settings.Wallpaper.Fit = action.WallpaperFit
+			syncMedia = true
 			shouldSave = true
 		}
 	case domain.ActionSetWallpaperAnchor:
@@ -1470,6 +1548,9 @@ func (c *Controller) Dispatch(action domain.Action) {
 		}
 	case domain.ActionSetHomePreferences:
 		if c.settings.Home != action.Home {
+			if c.settings.Home.HideDiscover && !action.Home.HideDiscover {
+				pluginHook, forwardedPlugin = c.hooks.OnPluginAction, action
+			}
 			c.settings.Home = action.Home
 			shouldSave = true
 		}
@@ -1682,11 +1763,8 @@ func (c *Controller) Dispatch(action domain.Action) {
 				c.settings.PluginGainDB = map[string]float64{}
 			}
 			c.settings.PluginGainDB[action.PluginID] = v
-			for i := range c.plugins {
-				if c.plugins[i].Manifest.ID == action.PluginID {
-					c.plugins[i].GainDB = v
-					break
-				}
+			if p := c.pluginForWriteLocked(action.PluginID); p != nil {
+				p.GainDB = v
 			}
 			shouldSave = true
 			forwardedPlugin = action

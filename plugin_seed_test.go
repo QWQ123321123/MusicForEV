@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"musicforev/internal/app"
 	"musicforev/internal/domain"
 	"musicforev/internal/plugin"
 )
@@ -183,5 +184,85 @@ func TestSeedBundledPluginsNoBundledDir(t *testing.T) {
 	}
 	if _, statErr := os.Stat(statePath); !os.IsNotExist(statErr) {
 		t.Fatal("no marker should be written without a bundled directory")
+	}
+}
+
+func TestStartupDiscoverLoadsWhenVisible(t *testing.T) {
+	const id = "bench-mock"
+	root := t.TempDir()
+	mf := bundledManifest(id)
+	mf["capabilities"] = []string{"browse", "search"}
+	mf["permissions"] = map[string]any{"network": []string{}}
+	writeBundledPluginFixture(t, root, id, mf)
+	script, err := os.ReadFile(filepath.Join("plugins-example", "mock-catalog", "index.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, id, "index.js"), script, 0600); err != nil {
+		t.Fatal(err)
+	}
+	mgr := plugin.NewManager(plugin.ManagerOptions{PluginsDir: root, Enabled: map[string]bool{id: true}})
+	defer mgr.Close()
+	if err := mgr.ReloadAll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	inst := mgr.Instance(id)
+	if inst == nil {
+		t.Fatal("offline fixture not loaded")
+	}
+	if page, err := inst.Browse(t.Context(), "", ""); err != nil || len(page.Tracks) != 2 {
+		t.Fatalf("mock catalog: %d tracks, %v", len(page.Tracks), err)
+	}
+	tracks := []domain.Track{{Key: "local:a", Available: true}}
+	for _, test := range []string{"empty", "catalog-first", "provider-first", "hidden", "collection"} {
+		t.Run(test, func(t *testing.T) {
+			cfg := domain.DefaultSettings()
+			cfg.Home.HideDiscover = test == "hidden"
+			ctrl := app.New(app.Options{Settings: cfg})
+			defer ctrl.Close()
+			h := &pluginHost{ctrl: ctrl, mgr: mgr}
+			var requests []string
+			ctrl.SetHooks(app.Hooks{OnPluginAction: func(a domain.Action) {
+				if a.Kind == domain.ActionSelectDiscoverSource {
+					requests = append(requests, a.PluginID)
+					return
+				}
+				h.HandleAction(a)
+			}})
+			if test == "catalog-first" || test == "hidden" {
+				ctrl.SetLibraryCatalog(tracks, tracks, true, domain.TagsState{})
+			}
+			if test == "collection" {
+				ctrl.SetDiscover(domain.DiscoverState{CollectionReq: &domain.CatalogCollection{ID: "detail"}})
+			}
+			h.ensureDefaultDiscover()
+			cur := ctrl.ViewSnapshot().Discover
+			if cur.SourceID != id || (test != "catalog-first" && len(requests) != 0) {
+				t.Fatalf("source=%s requests=%v", cur.SourceID, requests)
+			}
+			switch test {
+			case "collection":
+				if cur.CollectionReq == nil || cur.CollectionReq.ID != "detail" {
+					t.Fatal("startup discarded active detail")
+				}
+				return
+			case "empty":
+				ctrl.Dispatch(domain.Action{Kind: domain.ActionNavigate, Section: domain.NavDiscover})
+			case "hidden":
+				ctrl.Dispatch(domain.Action{Kind: domain.ActionSetHomePreferences, Home: domain.HomePreferences{}})
+			case "provider-first":
+				ctrl.SetLibraryCatalog(tracks, tracks, true, domain.TagsState{})
+				h.loadDeferredBrowse()
+			}
+			if !slices.Equal(requests, []string{id}) {
+				t.Fatalf("browse requests: %v", requests)
+			}
+			if test != "empty" {
+				h.loadDeferredBrowse()
+				if len(requests) != 1 {
+					t.Fatalf("repeated catalog refresh triggered another request: %v", requests)
+				}
+			}
+		})
 	}
 }

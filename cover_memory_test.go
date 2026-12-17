@@ -6,10 +6,12 @@ import (
 	"image"
 	"image/jpeg"
 	"image/png"
+	"runtime"
 	"testing"
 
 	mygoui "github.com/egoist/mygo/ui"
 	"musicforev/internal/domain"
+	"musicforev/internal/theme"
 )
 
 func memoryCoverJPEG(t testing.TB) []byte {
@@ -40,6 +42,38 @@ func BenchmarkListCover1024(b *testing.B) {
 	b.ReportMetric(float64(w*h*4*maxCachedCovers)/(1<<20), "MiB/full-cache")
 }
 
+// Measure only live Go heap attributable to independent thumbnail buffers.
+// GC is confined to this isolated benchmark; the application just drops refs.
+func BenchmarkBackgroundCoverRetention(b *testing.B) {
+	live := func() int64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+	var full, hidden int64
+	for b.Loop() {
+		h := newCoverCacheForTest()
+		var page []string
+		for i := range 16 {
+			page = append(page, coverRefForTest(i))
+		}
+		h.setPinnedCovers(page)
+		h.setPlaybackPin(coverRefForTest(len(page)))
+		base := live()
+		for i := range maxCachedCovers {
+			img := image.NewRGBA(image.Rect(0, 0, coverThumbMaxSide, coverThumbMaxSide))
+			h.storeCover(coverRefForTest(i), &cachedCover{bmp: mygoui.NewBitmap(img), shown: true})
+		}
+		full += live() - base
+		h.setCoverCacheHidden(true)
+		hidden += live() - base
+		runtime.KeepAlive(h)
+	}
+	b.ReportMetric(float64(full)/float64(b.N)/(1<<20), "MiB/full")
+	b.ReportMetric(float64(hidden)/float64(b.N)/(1<<20), "MiB/hidden")
+}
+
 func TestCoverPlaybackBudgetAndSwitch(t *testing.T) {
 	raw := memoryCoverJPEG(t)
 	thumb, err := decodeCoverThumbnail(raw)
@@ -50,12 +84,16 @@ func TestCoverPlaybackBudgetAndSwitch(t *testing.T) {
 	if w != 192 || height != 192 || w*height*4*maxCachedCovers > 23<<20 {
 		t.Fatalf("thumbnail budget exceeded: %d x %d", w, height)
 	}
-	full, err := mygoui.DecodeBitmapScaled(raw, coverDecodeMaxSide)
+	full, ambient, err := decodePlaybackCover(t.Context(), raw)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if w, height := full.Size(); w != 384 || height != 384 {
 		t.Fatalf("playback artwork: %d x %d", w, height)
+	}
+	wantPalette, err := theme.ExtractAmbientPaletteFromBytes(raw)
+	if err != nil || !ambient.Valid || ambient != wantPalette {
+		t.Fatal("playback palette differs from original image")
 	}
 	h := newCoverCacheForTest()
 	h.storeCover("a", &cachedCover{bmp: thumb, full: full, rawBytes: raw})
@@ -123,5 +161,51 @@ func TestCancelledCoverDoesNotHoldDecodeSlot(t *testing.T) {
 	h.decodeSem <- struct{}{}
 	if h.acquireCoverSlot(ctx) || len(h.decodeSem) != 1 {
 		t.Fatal("cancelled job disturbed active decode")
+	}
+}
+
+func TestPlaybackCoverFallbackAndCancellation(t *testing.T) {
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 1024, 512))); err != nil {
+		t.Fatal(err)
+	}
+	jpegData := memoryCoverJPEG(t)
+	// EXIF orientation 6 (rotate 90 degrees clockwise), big-endian TIFF.
+	var landscape bytes.Buffer
+	if err := jpeg.Encode(&landscape, image.NewRGBA(image.Rect(0, 0, 800, 400)), nil); err != nil {
+		t.Fatal(err)
+	}
+	exif := []byte{0xff, 0xe1, 0, 34, 'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0}
+	oriented := append([]byte{0xff, 0xd8}, exif...)
+	oriented = append(oriented, landscape.Bytes()[2:]...)
+	for _, tc := range []struct {
+		raw  []byte
+		w, h int
+	}{
+		{pngBuf.Bytes(), 384, 192}, {oriented, 192, 384}, {jpegData, 384, 384},
+	} {
+		bmp, _, err := decodePlaybackCover(t.Context(), tc.raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w, h := bmp.Size(); w != tc.w || h != tc.h {
+			t.Fatalf("got %dx%d, want %dx%d", w, h, tc.w, tc.h)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if bmp, _, err := decodePlaybackCover(ctx, tc.raw); err != context.Canceled || bmp != nil {
+			t.Fatal("cancelled playback returned artwork")
+		}
+	}
+}
+
+func BenchmarkPlaybackCover1024(b *testing.B) {
+	raw := memoryCoverJPEG(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		bmp, pal, err := decodePlaybackCover(b.Context(), raw)
+		if err != nil || bmp == nil || !pal.Valid {
+			b.Fatalf("playback artwork: %v", err)
+		}
 	}
 }

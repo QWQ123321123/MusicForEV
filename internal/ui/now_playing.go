@@ -245,7 +245,7 @@ func (s *Shell) renderNowPlayingOverlay(tok theme.Tokens, pal uiPalette, mp moti
 
 								closeBg := mygostyle.Transparent
 								closeFg := pal.textMuted
-								closeBtn.Group().Style(controlFeedback(pal))
+								closeBtn.Group().Style(pal.feedback)
 
 								closeBtn.Style(mygostyle.Background(closeBg)).Style(mp.hoverColors.attr()).OnClick(dismiss)
 								applyButtonPose(closeBtn, mp, false, pose{Y: 1.5, Scale: 1.06}, pose{Y: 3, Scale: 0.92})
@@ -663,7 +663,7 @@ func (s *Shell) renderNowPlayingLeftColumn(tok theme.Tokens, pal uiPalette, mp m
 					})
 
 					volValSignal := mygoui.NewSignal(s.volVal)
-					mygoui.Slider(volValSignal, 0, 1).Key("np-slider-volume").OnPress(s.sliderPress).
+					mygoui.Slider(volValSignal, 0, 1).Key("np-slider-volume").OnPress(s.controlPress).
 						Step(0.01).
 						Style(mygostyle.Grow(1)).
 						Label("播放页音量").
@@ -1179,7 +1179,7 @@ func (s *Shell) renderNowPlayingQueuePanel(tok theme.Tokens, pal uiPalette, mp m
 					if isCur {
 						row.Style(mygostyle.Background(toColor(pal.accentSoft)))
 					} else {
-						row.Style(controlFeedback(pal))
+						row.Style(pal.feedback)
 					}
 					row.Children(func() {
 						trigger := mygoui.Row().Key(fmt.Sprintf("np-q-play-%d", idx)).

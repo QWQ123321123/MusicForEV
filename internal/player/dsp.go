@@ -18,21 +18,26 @@ type DSPStage func(buf []float32, sampleRate, channels int)
 // dspDecoder wraps an audio.Decoder with atomic cross-source loudness balancing, soft clipping,
 // an RMS envelope readout for ambient visuals, optional in-place DSP stages, and deterministic close propagation.
 type dspDecoder struct {
-	control    *soundControl
-	tone       toneProcessor
-	inner      audio.Decoder
-	closer     io.Closer
-	stages     []DSPStage
-	gainBits   atomic.Uint64
-	energyBits atomic.Uint32
-	closeOnce  sync.Once
+	rate, channels int
+	frames         int64
+	control        *soundControl
+	tone           toneProcessor
+	inner          audio.Decoder
+	closer         io.Closer
+	stages         []DSPStage
+	gainBits       atomic.Uint64
+	energyBits     atomic.Uint32
+	closeOnce      sync.Once
 }
 
 func newDSPDecoder(inner audio.Decoder, closer io.Closer, initialGainDB float64, stages ...DSPStage) *dspDecoder {
 	d := &dspDecoder{
-		inner:  inner,
-		closer: closer,
-		stages: stages,
+		rate:     inner.SampleRate(),
+		channels: inner.Channels(),
+		frames:   inner.Len(),
+		inner:    inner,
+		closer:   closer,
+		stages:   stages,
 	}
 	d.SetGainDB(initialGainDB)
 	return d
@@ -84,18 +89,21 @@ func (d *dspDecoder) Energy() float32 {
 }
 
 func (d *dspDecoder) SampleRate() int {
-	return d.inner.SampleRate()
+	return d.rate
 }
 
 func (d *dspDecoder) Channels() int {
-	return d.inner.Channels()
+	return d.channels
 }
 
 func (d *dspDecoder) Len() int64 {
-	return d.inner.Len()
+	return d.frames
 }
 
 func (d *dspDecoder) SetPosition(frame int64) error {
+	if d.inner == nil {
+		return io.ErrClosedPipe
+	}
 	if err := d.inner.SetPosition(frame); err != nil {
 		return err
 	}
@@ -105,20 +113,21 @@ func (d *dspDecoder) SetPosition(frame int64) error {
 }
 
 func (d *dspDecoder) Read(buf []float32) (int, error) {
+	if d.inner == nil {
+		return 0, io.ErrClosedPipe
+	}
 	n, err := d.inner.Read(buf)
 	if n > 0 {
 		samples := buf[:n]
 		if len(d.stages) > 0 {
-			sr := d.inner.SampleRate()
-			ch := d.inner.Channels()
 			for _, stage := range d.stages {
 				if stage != nil {
-					stage(samples, sr, ch)
+					stage(samples, d.rate, d.channels)
 				}
 			}
 		}
 		if d.control != nil {
-			d.tone.apply(samples, d.inner.SampleRate(), d.inner.Channels(), d.control.Load())
+			d.tone.apply(samples, d.rate, d.channels, d.control.Load())
 		}
 		gain := math.Float64frombits(d.gainBits.Load())
 		var sumSq float64
@@ -153,6 +162,11 @@ func (d *dspDecoder) Close() error {
 				firstErr = err
 			}
 		}
+		// MyGo serializes Read, SetPosition and Close on the decode worker.
+		// Its player cleanup can retain this wrapper past Close; don't keep
+		// the codec, stream buffers, stage closures or engine alive with it.
+		d.inner, d.closer, d.stages, d.control = nil, nil, nil, nil
+		d.tone = toneProcessor{}
 	})
 	return firstErr
 }

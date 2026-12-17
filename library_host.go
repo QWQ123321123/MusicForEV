@@ -21,11 +21,12 @@ import (
 // cross-source playlists, smart playlist compilation, transactional relink, incremental listening
 // statistics, and sanitized JSON backup import/export) off the UI main thread.
 type libraryHost struct {
-	win     *mainWindow
-	st      *store.Store
-	ctrl    *app.Controller
-	audHost *audioHost
-	tracker *stats.Tracker
+	win            *mainWindow
+	st             *store.Store
+	ctrl           *app.Controller
+	audHost        *audioHost
+	tracker        *stats.Tracker
+	onCatalogReady func()
 
 	artGates     map[domain.TrackKey]*genGate
 	batchGate    genGate
@@ -211,6 +212,17 @@ func (h *libraryHost) RefreshAll() {
 	snap := h.ctrl.ViewSnapshot()
 	go func() {
 		defer cancel()
+		// A superseding refresh owns the placeholder, including its error path.
+		committed := false
+		defer func() {
+			if snap.LibraryLoading && !committed && h.refreshGate.isCurrent(gen) {
+				h.win.Update(func() {
+					if !h.isClosed() && h.refreshGate.isCurrent(gen) {
+						h.ctrl.FailLibraryLoad()
+					}
+				})
+			}
+		}()
 		libTracks, err := h.st.FilterLibraryTracks(ctx, snap.LibraryFilter)
 		if err != nil {
 			log.Printf("refresh library tracks: %v", err)
@@ -299,6 +311,7 @@ func (h *libraryHost) RefreshAll() {
 			log.Printf("refresh stats report: %v", err)
 		}
 
+		committed = true
 		h.win.Update(func() {
 			if h.isClosed() || !h.refreshGate.isCurrent(gen) {
 				return
@@ -307,11 +320,11 @@ func (h *libraryHost) RefreshAll() {
 			currentFilter := h.libraryGate.isCurrent(filterGen)
 			if currentFilter {
 				h.libraryGate.cancelCurrent()
-				h.ctrl.SetLibraryTracks(libTracks)
 			}
-			h.ctrl.SetLibraryAllTracks(allLibTracks)
+			h.ctrl.SetLibraryCatalog(allLibTracks, libTracks, currentFilter, domain.TagsState{
+				All: allTags, Filter: tagFilter, Tracks: tagTracks,
+			})
 			h.ctrl.SetTrackMeta(meta)
-			h.ctrl.SetTagsState(allTags, tagFilter, tagTracks)
 			h.ctrl.SetPlaylists(playlists, selPL, plEntries)
 			h.ctrl.SetSmartPlaylists(smartState)
 			h.ctrl.SetStats(report)
@@ -319,14 +332,20 @@ func (h *libraryHost) RefreshAll() {
 				if h.audHost.engine != nil {
 					h.audHost.engine.RefreshQueueCovers(queueRefs)
 				}
-				// Local files without embedded/folder art get a bounded plugin
-				// fallback lookup once the providers are loaded.
-				if h.ctrl.ViewSnapshot().Section != domain.NavLibrary {
-					h.audHost.RequestMissingLocalCovers(allLibTracks[:min(len(allLibTracks), startupMissingCoverLimit)], maxMissingCoverResolve)
-				}
+				h.requestStartupCovers(h.ctrl.ViewSnapshot())
+			}
+			if h.onCatalogReady != nil {
+				h.onCatalogReady()
 			}
 		})
 	}()
+}
+
+func (h *libraryHost) requestStartupCovers(snap domain.Snapshot) {
+	if snap.Section != domain.NavLibrary {
+		tracks := snap.LibraryAllTracks
+		h.audHost.RequestMissingLocalCovers(tracks[:min(len(tracks), startupMissingCoverLimit)], maxMissingCoverResolve)
+	}
 }
 
 func (h *libraryHost) refreshMetaAndStats() {
@@ -452,7 +471,7 @@ func (h *libraryHost) searchRelinkCandidates(oldTrack domain.Track, query string
 			if h.isClosed() || !h.relinkGate.isCurrent(gen) {
 				return
 			}
-			cur := h.ctrl.Snapshot().Relink
+			cur := h.ctrl.ViewSnapshot().Relink
 			if cur == nil || cur.OldTrack.Key != oldTrack.Key {
 				return
 			}
@@ -605,7 +624,7 @@ func (h *libraryHost) HandleAction(action domain.Action) {
 				if h.isClosed() {
 					return
 				}
-				h.ctrl.SetPlaylists(h.ctrl.Snapshot().Playlists.Items, pl.ID, nil)
+				h.ctrl.SetPlaylists(h.ctrl.ViewSnapshot().Playlists.Items, pl.ID, nil)
 				if partial {
 					h.ctrl.SetNotice(msg)
 				} else {
@@ -687,7 +706,7 @@ func (h *libraryHost) HandleAction(action domain.Action) {
 		}()
 	case domain.ActionSelectSmartPlaylist:
 		id := action.Int64Value
-		snap := h.ctrl.Snapshot()
+		snap := h.ctrl.ViewSnapshot()
 		for _, sp := range snap.SmartPlaylists.Items {
 			if sp.ID == id {
 				h.evaluateSmartDraft(sp)
@@ -721,7 +740,7 @@ func (h *libraryHost) HandleAction(action domain.Action) {
 				if h.isClosed() {
 					return
 				}
-				cur := h.ctrl.Snapshot().SmartPlaylists
+				cur := h.ctrl.ViewSnapshot().SmartPlaylists
 				cur.SelectedID = id
 				h.ctrl.SetSmartPlaylists(cur)
 				h.ctrl.SetToast(fmt.Sprintf("已保存智能歌单“%s”", strings.TrimSpace(sp.Name)))
@@ -764,7 +783,7 @@ func (h *libraryHost) HandleAction(action domain.Action) {
 				if h.audHost != nil && h.audHost.engine != nil {
 					h.audHost.engine.RelinkFailedTrack(oldKey, newTrack)
 				}
-				if h.ctrl.Snapshot().InspectedKey == oldKey {
+				if h.ctrl.ViewSnapshot().InspectedKey == oldKey {
 					h.ctrl.SetInspectedKey(newTrack.Key)
 				}
 				h.ctrl.SetNotice(fmt.Sprintf("已换源至“%s”（%s），个人数据与听歌记录已合并迁移", newTrack.Title, newTrack.SourceID))

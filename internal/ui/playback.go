@@ -16,18 +16,27 @@ import (
 
 var playbackSpeedPresets = []float64{0.75, 1.0, 1.25, 1.5, 2.0}
 
-func controlFeedback(pal uiPalette) style.Attr {
-	return style.Of(style.Hover(style.Background(toColor(pal.surfaceHover))), style.Pressed(style.Background(toColor(pal.surfaceActive))))
-}
-func applyButtonPose(el mygoui.Element, mp motionProfile, group bool, hoverPose, pressPose pose) {
-	if mp.reduced {
-		return
-	}
+// Repeated transport controls share the same constant state attributes.
+var (
+	iconButtonPose = buttonPose(false, pose{Scale: 1.06}, pose{Scale: 0.90})
+	skipButtonPose = buttonPose(false, pose{Scale: 1.07}, pose{Scale: 0.88})
+	playButtonPose = buttonPose(false, pose{Scale: 1.09}, pose{Scale: 0.90})
+	prevGlyphPose  = buttonPose(true, pose{X: -1.2}, pose{X: -3.4, Scale: 0.94})
+	nextGlyphPose  = buttonPose(true, pose{X: 1.2}, pose{X: 3.4, Scale: 0.94})
+)
+
+func buttonPose(group bool, hoverPose, pressPose pose) style.Attr {
 	hover, press := style.Hover, style.Pressed
 	if group {
 		hover, press = style.GroupHover, style.GroupPressed
 	}
-	el.Style(hover(hoverPose.attrs()), press(pressPose.attrs()), mygoui.Animate(&mygoui.Transition{Pose: true, Animation: mp.pressPose}))
+	return style.Of(hover(hoverPose.attrs()), press(pressPose.attrs()))
+}
+
+func applyButtonPose(el mygoui.Element, mp motionProfile, group bool, hoverPose, pressPose pose) {
+	if !mp.reduced {
+		el.Style(buttonPose(group, hoverPose, pressPose), mp.pressTransition)
+	}
 }
 
 func (s *Shell) coverImage(ref string) mygoui.ImageSource {
@@ -236,7 +245,7 @@ func (s *Shell) renderLibraryPage(tok theme.Tokens, pal uiPalette, mp motionProf
 												Disabled(snap.LibraryBusy)
 											rmColor := pal.textMuted
 
-											rm.Group().Style(controlFeedback(pal))
+											rm.Group().Style(pal.feedback)
 											if armed {
 												rm.Style(style.Background(toColor(pal.controlHoverBg)))
 												rmColor = tok.Colors.Danger
@@ -328,7 +337,7 @@ func (s *Shell) renderLibraryPage(tok theme.Tokens, pal uiPalette, mp motionProf
 							s.librarySelected = slices.IndexFunc(tracks, func(tr domain.Track) bool { return tr.Key == k })
 						})
 						s.libraryList = mygoui.List(tracks, func(t domain.Track) domain.TrackKey { return t.Key }, func(tr domain.Track, r mygoui.ListRow) {
-							idx := r.Index()
+							idx := mygoui.Untrack(r.Index) // This list is remounted with each immutable snapshot.
 							title := trackDisplayTitle(tr)
 							artist := tr.Artist
 							if artist == "" {
@@ -350,7 +359,7 @@ func (s *Shell) renderLibraryPage(tok theme.Tokens, pal uiPalette, mp motionProf
 								Style(style.Width(style.Fill), style.Height(layout.Row), style.Padding(0, 26, 0, 16), style.Gap(12), style.Align(style.Center), style.Background(toColor(rowBg)))
 
 							over := s.trackHover(row, tr)
-							row.Style(style.Hover(style.Background(toColor(pal.surfaceHover))), style.Pressed(style.Background(toColor(pal.surfaceActive))))
+							row.Style(pal.feedback)
 							row.Children(func() {
 								if isCurrent {
 									mygoui.Box().Key("lib-active-bar").
@@ -533,8 +542,16 @@ func (s *Shell) renderProgressBar(tok theme.Tokens, pal uiPalette, mp motionProf
 		return int64(math.Round(min(max(float64(px)/float64(w), 0), 1) * float64(dur)))
 	}
 	if dur > 0 {
-		bar.OnHover(func(in bool) { over.Set(in) }).OnPress(func(pressed bool) { down.Set(pressed) }).OnPointerMove(func(px, _ float32) { x.Set(px) }).OnPointer(func(ev mygoui.PointerEvent) { x.Set(ev.X) })
+		bar.OnHover(func(in bool) { over.Set(in) }).OnPress(func(pressed bool) {
+			down.Set(pressed)
+			s.controlPress(pressed)
+		}).OnPointerMove(func(px, _ float32) { x.Set(px) }).OnPointer(func(ev mygoui.PointerEvent) { x.Set(ev.X) })
 		bar.OnClick(func() {
+			// A new track can start while its predecessor's rail is held.
+			current := s.snapshot().Playback.Current
+			if current == nil || pb.Current == nil || current.Key != pb.Current.Key {
+				return
+			}
 			if w := bar.Bounds().W; w > 0 {
 				s.dispatch(domain.Action{Kind: domain.ActionSeekMS, Int64Value: seekAt(x.Peek(), w)})
 			}
@@ -706,7 +723,7 @@ func (s *Shell) renderTransportControls(tok theme.Tokens, pal uiPalette, mp moti
 				s.dispatch(domain.Action{Kind: domain.ActionToggleShuffle})
 			})
 		}
-		s.renderTransportSkipButton(pal, mp, prefix+"-prev", iconPrev, labelPrefix+"上一首", -1, prev)
+		s.renderTransportSkipButton(pal, mp, prefix+"-prev", iconPrev, labelPrefix+"上一首", prevGlyphPose, prev)
 
 		playBtn := mygoui.Box().Key(prefix+"-play-circle").
 			Style(style.Width(circleSize), style.Height(circleSize), style.Radius(tok.Metrics.RadiusPill), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.Center)).Role(mygoui.RoleButton).
@@ -724,24 +741,26 @@ func (s *Shell) renderTransportControls(tok theme.Tokens, pal uiPalette, mp moti
 				circleBorder = pal.accentBorder
 			}
 		}
-		playBtn.Style(style.Background(toColor(circleBg)), style.BorderWidth(1), style.BorderColor(toColor(circleBorder)), controlFeedback(pal), mp.hoverColors.attr())
+		playBtn.Style(style.Background(toColor(circleBg)), style.BorderWidth(1), style.BorderColor(toColor(circleBorder)), pal.feedback, mp.hoverColors.attr())
 		if !isCompactBar {
 			playBtn.Style(style.Hover(style.BorderColor(toColor(pal.accentBorder))))
 		}
-		applyButtonPose(playBtn, mp, false, pose{Scale: 1.09}, pose{Scale: 0.90})
+		if !mp.reduced {
+			playBtn.Style(playButtonPose, mp.pressTransition)
+		}
 		if hasTrack {
-			playBtn.OnClick(func() {
+			playBtn.OnPress(s.controlPress).OnClick(func() {
 				s.dispatch(domain.Action{Kind: domain.ActionTogglePlayPause})
 			})
 		}
 		playBtn.Children(func() {
 			mygoui.Box().Key(prefix+"-play-glyph-stage").
 				Style(style.Width(22), style.Height(22), style.Overflow(style.Clip)).
-				ChildExit(mp.glyphExit.exitStyle()).
+				ChildExit(mp.glyphExit).
 				Children(func() {
 					slot := mygoui.Box().Key(prefix+"-play-glyph-"+playStateKey).
 						Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).
-						Style(mp.glyphSwap.attr())
+						Style(mp.glyphSwap)
 					if playStateKey == "paused" {
 						slot.Style(style.Padding(0, 0, 0, 1.5))
 					}
@@ -756,7 +775,7 @@ func (s *Shell) renderTransportControls(tok theme.Tokens, pal uiPalette, mp moti
 						}
 						ico := mygoui.Icon(playIcon).Style(style.Width(size), style.Height(size))
 
-						ico.Style(style.TextColor(toColor(glyphColor)), mygoui.Animate(&mygoui.Transition{Colors: true, Animation: mp.hoverColor}))
+						ico.Style(style.TextColor(toColor(glyphColor)), mp.hoverColors.attr())
 
 						if isLoading && !mp.reduced {
 							ico.Style(spinnerRotation())
@@ -765,7 +784,7 @@ func (s *Shell) renderTransportControls(tok theme.Tokens, pal uiPalette, mp moti
 				})
 		})
 
-		s.renderTransportSkipButton(pal, mp, prefix+"-next", iconNext, labelPrefix+"下一首", 1, next)
+		s.renderTransportSkipButton(pal, mp, prefix+"-next", iconNext, labelPrefix+"下一首", nextGlyphPose, next)
 		if mini {
 			return
 		}
@@ -775,7 +794,7 @@ func (s *Shell) renderTransportControls(tok theme.Tokens, pal uiPalette, mp moti
 	})
 }
 
-func (s *Shell) renderTransportSkipButton(pal uiPalette, mp motionProfile, key string, svg *mygoui.SVG, label string, dir float32, onClick func()) {
+func (s *Shell) renderTransportSkipButton(pal uiPalette, mp motionProfile, key string, svg *mygoui.SVG, label string, glyphPose style.Attr, onClick func()) {
 	btn := mygoui.Box().Key(key).
 		Style(style.Width(32), style.Height(32), style.Radius(999), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.Center)).Role(mygoui.RoleButton).
 		Label(label).
@@ -790,19 +809,21 @@ func (s *Shell) renderTransportSkipButton(pal uiPalette, mp motionProfile, key s
 	if onClick == nil {
 		fg = pal.textMuted
 	}
-	btn.Group().Style(controlFeedback(pal))
+	btn.Group().Style(pal.feedback)
 
 	btn.Style(style.Background(bg)).Style(mp.hoverColors.attr())
 	if onClick != nil {
 		btn.OnClick(onClick)
 	}
-	applyButtonPose(btn, mp, false, pose{Scale: 1.07}, pose{Scale: 0.88})
+	if !mp.reduced {
+		btn.Style(skipButtonPose, mp.pressTransition)
+	}
 	btn.Children(func() {
 		ico := mygoui.Icon(svg).Key(key+"-ico").Style(style.Width(16), style.Height(16))
 
-		ico.Style(style.TextColor(toColor(fg)), mygoui.Animate(&mygoui.Transition{Colors: true, Animation: mp.hoverColor}))
+		ico.Style(style.TextColor(toColor(fg)), mp.hoverColors.attr())
 		if !mp.reduced {
-			ico.Style(style.GroupHover(pose{X: 1.2 * dir}.attrs()), style.GroupPressed(pose{X: 3.4 * dir, Scale: 0.94}.attrs()), mygoui.Animate(&mygoui.Transition{Pose: true, Animation: mp.nudgePose}))
+			ico.Style(glyphPose, mp.nudgeTransition)
 		}
 	})
 }
@@ -823,16 +844,18 @@ func (s *Shell) renderSVGIconButton(tok theme.Tokens, pal uiPalette, mp motionPr
 		bg = toColor(pal.accentSoft)
 	}
 	if !active {
-		btn.Style(controlFeedback(pal))
+		btn.Style(pal.feedback)
 	}
 	btn.Group()
 
 	btn.Style(style.Background(bg)).Style(mp.hoverColors.attr()).OnClick(onClick)
-	applyButtonPose(btn, mp, false, pose{Scale: 1.06}, pose{Scale: 0.90})
+	if !mp.reduced {
+		btn.Style(iconButtonPose, mp.pressTransition)
+	}
 	btn.Children(func() {
 		ico := mygoui.Icon(svg).Key(key+"-ico").Style(style.Width(iconSize), style.Height(iconSize))
 
-		ico.Style(style.TextColor(toColor(fg)), mygoui.Animate(&mygoui.Transition{Colors: true, Animation: mp.hoverColor}))
+		ico.Style(style.TextColor(toColor(fg)), mp.hoverColors.attr())
 	})
 }
 
@@ -852,24 +875,26 @@ func (s *Shell) renderSwapSVGButton(tok theme.Tokens, pal uiPalette, mp motionPr
 		bg = toColor(pal.accentSoft)
 	}
 	if !active {
-		btn.Style(controlFeedback(pal))
+		btn.Style(pal.feedback)
 	}
 	btn.Group()
 
 	btn.Style(style.Background(bg)).Style(mp.hoverColors.attr()).OnClick(onClick)
-	applyButtonPose(btn, mp, false, pose{Scale: 1.06}, pose{Scale: 0.90})
+	if !mp.reduced {
+		btn.Style(iconButtonPose, mp.pressTransition)
+	}
 	btn.Children(func() {
 		mygoui.Box().Key(key+"-stage").
 			Style(style.Width(iconSize+4), style.Height(iconSize+4), style.Overflow(style.Clip)).
-			ChildExit(mp.glyphExit.exitStyle()).
+			ChildExit(mp.glyphExit).
 			Children(func() {
 				mygoui.Box().Key(key+"-s-"+stateKey).
 					Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).
-					Style(mp.glyphSwap.attr()).
+					Style(mp.glyphSwap).
 					Children(func() {
 						ico := mygoui.Icon(svg).Style(style.Width(iconSize), style.Height(iconSize))
 
-						ico.Style(style.TextColor(toColor(fg)), mygoui.Animate(&mygoui.Transition{Colors: true, Animation: mp.hoverColor}))
+						ico.Style(style.TextColor(toColor(fg)), mp.hoverColors.attr())
 					})
 			})
 	})
@@ -923,7 +948,7 @@ func (s *Shell) renderPlayerBar(tok theme.Tokens, pal uiPalette, mp motionProfil
 						Label("展开正在播放").
 						Focusable()
 
-					trackTrigger.Group().Style(controlFeedback(pal), mp.hoverColors.attr())
+					trackTrigger.Group().Style(pal.feedback, mp.hoverColors.attr())
 					applyButtonPose(trackTrigger, mp, false, pose{}, pose{Scale: 0.985})
 					trackTrigger.OnClick(func() {
 						s.dispatch(domain.Action{Kind: domain.ActionSetNowPlayingOpen, BoolValue: true})
@@ -1007,7 +1032,7 @@ func (s *Shell) renderPlayerBar(tok theme.Tokens, pal uiPalette, mp motionProfil
 						})
 
 						volValSignal := mygoui.NewSignal(s.volVal)
-						mygoui.Slider(volValSignal, 0, 1).Key("slider-volume").OnPress(s.sliderPress).
+						mygoui.Slider(volValSignal, 0, 1).Key("slider-volume").OnPress(s.controlPress).
 							Step(0.01).
 							Style(style.MinWidth(0), style.Width(layout.Volume)).
 							Label("音量").
@@ -1096,7 +1121,7 @@ func (s *Shell) renderQueueDrawer(tok theme.Tokens, pal uiPalette, mp motionProf
 			}
 
 			s.queueList = mygoui.List(rowKeys, func(k queueRowKey) queueRowKey { return k }, func(_ queueRowKey, r mygoui.ListRow) {
-				idx := r.Index()
+				idx := mygoui.Untrack(r.Index) // This list is remounted with each immutable snapshot.
 				tr := queue[idx]
 				title := trackDisplayTitle(tr)
 				artist := tr.Artist
@@ -1110,7 +1135,7 @@ func (s *Shell) renderQueueDrawer(tok theme.Tokens, pal uiPalette, mp motionProf
 				}
 				row := mygoui.Row()
 				s.trackHover(row, tr)
-				row.Style(style.Hover(style.Background(toColor(pal.surfaceHover))), style.Pressed(style.Background(toColor(pal.surfaceActive)))).
+				row.Style(pal.feedback).
 					Style(style.Width(style.Fill), style.Height(50), style.Padding(0, 24, 0, 18), style.Gap(8), style.Align(style.Center), style.Background(toColor(rowBg))).
 					Children(func() {
 						if isCurrent {
@@ -1235,7 +1260,7 @@ func (s *Shell) renderPlaybackSettingsCard(tok theme.Tokens, pal uiPalette, mp m
 		s.renderSettingRow(tok, pal, "row-crossfade-sec", "淡变重叠时长", "调整自动切歌时的淡入淡出重叠秒数（0.5–12.0 秒）。", func() {
 			mygoui.Row().Key("crossfade-sec-control").Style(style.Width(228), style.Gap(12), style.Align(style.Center)).Children(func() {
 				crossfadeValSignal := mygoui.NewSignal(s.crossfadeVal)
-				mygoui.Slider(crossfadeValSignal, 0.5, 12.0).Key("slider-crossfade-sec").OnPress(s.sliderPress).
+				mygoui.Slider(crossfadeValSignal, 0.5, 12.0).Key("slider-crossfade-sec").OnPress(s.controlPress).
 					Step(0.5).
 					Style(style.Grow(1)).
 					Label("淡变重叠时长").
@@ -1278,7 +1303,7 @@ func (s *Shell) renderCacheSettingsCard(tok theme.Tokens, pal uiPalette, mp moti
 		s.renderSettingRow(tok, pal, "row-cache-cap", "在线音频缓存上限", usageDesc, func() {
 			mygoui.Row().Key("cache-cap-control").Style(style.Width(228), style.Gap(12), style.Align(style.Center)).Children(func() {
 				cacheGBValSignal := mygoui.NewSignal(s.cacheGBVal)
-				mygoui.Slider(cacheGBValSignal, 0.5, 32.0).Key("slider-cache-cap").OnPress(s.sliderPress).
+				mygoui.Slider(cacheGBValSignal, 0.5, 32.0).Key("slider-cache-cap").OnPress(s.controlPress).
 					Step(0.5).
 					Style(style.Grow(1)).
 					Label("音频缓存上限").

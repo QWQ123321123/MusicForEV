@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/gif"
@@ -78,6 +80,35 @@ func TestResolveWallpaperFileRejectsTraversal(t *testing.T) {
 	got, err := ResolveWallpaperFile(root, "abc123.png")
 	if err != nil || got != filepath.Join(root, "abc123.png") {
 		t.Fatalf("ResolveWallpaperFile valid failed: (%q, %v)", got, err)
+	}
+}
+
+func TestRejectOversizedWallpaperBeforeThumbnail(t *testing.T) {
+	paths := testPaths(t)
+	file := filepath.Join(t.TempDir(), "huge.png")
+	writeSamplePNG(t, file, color.RGBA{A: 255})
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Change just the IHDR dimensions and checksum, without a huge fixture.
+	binary.BigEndian.PutUint32(data[16:20], 8001)
+	binary.BigEndian.PutUint32(data[20:24], 8000)
+	binary.BigEndian.PutUint32(data[29:33], crc32.ChecksumIEEE(data[12:29]))
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	s, err := Open(ctx, paths.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := s.ImportWallpaper(ctx, paths, file); err == nil {
+		t.Fatal("accepted oversized wallpaper")
+	}
+	if files, err := os.ReadDir(paths.WallpapersDir); err != nil || len(files) != 0 {
+		t.Fatalf("unexpected files: %v, %v", files, err)
 	}
 }
 

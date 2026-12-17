@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -20,6 +21,44 @@ func tempLibrary(t testing.TB) *Store {
 	t.Cleanup(func() { _ = st.Close() })
 	return st
 }
+
+func TestDailyAndManualBackupRestore(t *testing.T) {
+	ctx := t.Context()
+	st := tempLibrary(t)
+	tr := makeTrack("local", "a", "A & B", "Live", 180000)
+	if err := st.SyncLocalTracks(ctx, []domain.Track{tr}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DailyBackup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	daily, err := filepath.Glob(filepath.Join(st.BackupDir(), "*-daily.json"))
+	if err != nil || len(daily) != 1 {
+		t.Fatalf("daily backup: %v %v", daily, err)
+	}
+	manual := filepath.Join(t.TempDir(), "manual.json")
+	if _, err := st.ExportBackupFile(ctx, manual); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{daily[0], manual} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.HasSuffix(raw, []byte("\n")) || (bytes.Count(raw, []byte("\n")) == 1) != (path == daily[0]) {
+			t.Fatalf("unexpected formatting in %s", path)
+		}
+		other := tempLibrary(t)
+		if _, err := other.ImportBackupJSON(ctx, bytes.NewReader(raw)); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := other.GetTracksByKeys(ctx, []domain.TrackKey{tr.Key})
+		if err != nil || rows[tr.Key].Title != tr.Title {
+			t.Fatalf("restore %s: %v %v", path, rows, err)
+		}
+	}
+}
+
 func TestLockedArtworkSurvivesRescanRestoreRelink(t *testing.T) {
 	st := tempLibrary(t)
 	ctx := t.Context()
@@ -195,6 +234,24 @@ func BenchmarkSQLite10K(b *testing.B) {
 			r, err := st.ListLibraryTracks(b.Context())
 			if err != nil || len(r) != 10000 {
 				b.Fatal(len(r), err)
+			}
+		}
+	})
+	b.Run("ExportBackup", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			summary, err := st.ExportBackupJSON(b.Context(), io.Discard)
+			if err != nil || summary.Tracks != len(tracks) || summary.UserMeta != len(tracks) {
+				b.Fatal(summary, err)
+			}
+		}
+	})
+	b.Run("AutomaticBackup", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			summary, err := st.exportBackupJSON(b.Context(), io.Discard, writeCompactBackupJSON)
+			if err != nil || summary.Tracks != len(tracks) || summary.UserMeta != len(tracks) {
+				b.Fatal(summary, err)
 			}
 		}
 	})

@@ -16,60 +16,83 @@ type (
 	}
 )
 
-// motionProfile bundles calibrated transition timings derived from the active reduced-motion state.
-type motionProfile struct {
-	reduced            bool
-	navSpring          mygoui.Animation
-	chipSpring         mygoui.Animation
-	pageSpring         mygoui.Animation
-	hoverPose          mygoui.Animation
-	pressPose          mygoui.Animation
-	nudgePose          mygoui.Animation
-	surfaceColor       mygoui.Animation
-	hoverColor         mygoui.Animation
-	surfaceColors      transitionSpec
-	hoverColors        transitionSpec
-	glyphSwap          transitionSpec
-	glyphExit          pose
-	repeatSwap         transitionSpec
-	repeatExit         pose
-	notice             transitionSpec
-	overlay            transitionSpec
-	queueDrawer        transitionSpec
-	wallpaperCrossfade transitionSpec
+// MyGo stores the Transition pointer in the resolved style. Reuse immutable
+// profiles so identical controls share styles across rows and refreshes.
+// Signals, window state and dynamic match keys never belong in these profiles.
+type motionProfile = *motionStyles
+
+type pageMotion struct {
+	page, pageExit, eyebrow, eyebrowExit style.Attr
 }
+
+type motionStyles struct {
+	reduced              bool
+	navSpring            mygoui.Animation
+	chipSpring           mygoui.Animation
+	pageSpring           mygoui.Animation
+	hoverPose            mygoui.Animation
+	pressPose            mygoui.Animation
+	pressTransition      style.Attr
+	nudgeTransition      style.Attr
+	surfaceColors        transitionSpec
+	hoverColors          transitionSpec
+	glyphSwap, glyphExit style.Attr
+	navBackground        style.Attr
+	forward, backward    pageMotion
+	notice               transitionSpec
+	overlay              transitionSpec
+	queueDrawer          transitionSpec
+	wallpaperCrossfade   transitionSpec
+}
+
+var (
+	standardMotion = buildMotionProfile(false)
+	reducedMotion  = buildMotionProfile(true)
+)
 
 func newMotionProfile(reduced bool) motionProfile {
 	if reduced {
+		return reducedMotion
+	}
+	return standardMotion
+}
+
+func buildMotionProfile(reduced bool) motionProfile {
+	m := motionDefaults(reduced)
+	m.navBackground = m.navBgTransition().attr()
+	m.forward = m.pageMotion(1)
+	m.backward = m.pageMotion(-1)
+	return m
+}
+
+func (m *motionStyles) pageMotion(dir float32) pageMotion {
+	page, pageExit := m.pageTransition(dir)
+	eyebrow, eyebrowExit := m.eyebrowTransition(dir)
+	return pageMotion{page: page.attr(), pageExit: pageExit.exitStyle(), eyebrow: eyebrow.attr(), eyebrowExit: eyebrowExit.exitStyle()}
+}
+
+func motionDefaults(reduced bool) motionProfile {
+	if reduced {
 		softFade := mygoui.Animation{Duration: 100 * time.Millisecond, Ease: mygoui.EaseOut, Oklab: true, NonMotion: true}
 
-		return motionProfile{
+		return &motionStyles{
 			reduced:       true,
 			navSpring:     softFade,
 			chipSpring:    softFade,
 			pageSpring:    softFade,
 			hoverPose:     softFade,
 			pressPose:     softFade,
-			nudgePose:     softFade,
-			surfaceColor:  softFade,
-			hoverColor:    softFade,
-			surfaceColors: transitionSpec{Colors: true, Animation: &softFade},
-			hoverColors:   transitionSpec{Colors: true, Animation: &softFade},
+			surfaceColors: colorTransition(softFade),
+			hoverColors:   colorTransition(softFade),
 			glyphSwap: transitionSpec{
 				Duration:     90 * time.Millisecond,
 				ExitDuration: 70 * time.Millisecond,
 				Ease:         mygoui.EaseOut,
 				Enter:        &pose{},
 				Exit:         &pose{},
-			},
-			repeatSwap: transitionSpec{
-				Duration:     90 * time.Millisecond,
-				ExitDuration: 70 * time.Millisecond,
-				Ease:         mygoui.EaseOut,
-				Enter:        &pose{},
-				Exit:         &pose{},
-			},
-			notice: transitionSpec{Duration: -1, ExitDuration: -1},
+			}.attr(),
+			glyphExit: pose{}.exitStyle(),
+			notice:    transitionSpec{Duration: -1, ExitDuration: -1},
 			overlay: transitionSpec{
 				Duration:     110 * time.Millisecond,
 				ExitDuration: 90 * time.Millisecond,
@@ -115,7 +138,6 @@ func newMotionProfile(reduced bool) motionProfile {
 		Spring: mygoui.SpringOptions{Duration: 240 * time.Millisecond, Bounce: 0.18},
 	}
 	glyphExit := pose{Scale: 0.72}
-	repeatExit := pose{Y: -5}
 	surfaceColor := mygoui.Animation{
 		Duration:  260 * time.Millisecond,
 		Ease:      mygoui.EaseOut,
@@ -129,18 +151,17 @@ func newMotionProfile(reduced bool) motionProfile {
 		NonMotion: true,
 	}
 
-	return motionProfile{
-		reduced:       false,
-		navSpring:     navSpring,
-		chipSpring:    chipSpring,
-		pageSpring:    pageSpring,
-		hoverPose:     hoverPose,
-		pressPose:     pressPose,
-		nudgePose:     nudgePose,
-		surfaceColor:  surfaceColor,
-		hoverColor:    hoverColor,
-		surfaceColors: transitionSpec{Colors: true, Animation: &surfaceColor},
-		hoverColors:   transitionSpec{Colors: true, Animation: &hoverColor},
+	return &motionStyles{
+		reduced:         false,
+		navSpring:       navSpring,
+		chipSpring:      chipSpring,
+		pageSpring:      pageSpring,
+		hoverPose:       hoverPose,
+		pressPose:       pressPose,
+		pressTransition: mygoui.Animate(&mygoui.Transition{Pose: true, Animation: pressPose}),
+		nudgeTransition: mygoui.Animate(&mygoui.Transition{Pose: true, Animation: nudgePose}),
+		surfaceColors:   colorTransition(surfaceColor),
+		hoverColors:     colorTransition(hoverColor),
 		glyphSwap: transitionSpec{
 			Duration:     160 * time.Millisecond,
 			ExitDuration: 110 * time.Millisecond,
@@ -148,17 +169,8 @@ func newMotionProfile(reduced bool) motionProfile {
 			ExitEase:     mygoui.EaseIn,
 			Enter:        &pose{Scale: 0.72},
 			Exit:         &pose{Scale: 0.72},
-		},
-		glyphExit: glyphExit,
-		repeatSwap: transitionSpec{
-			Duration:     170 * time.Millisecond,
-			ExitDuration: 110 * time.Millisecond,
-			Ease:         mygoui.CubicBezier(0.22, 1, 0.36, 1),
-			ExitEase:     mygoui.EaseIn,
-			Enter:        &pose{Y: 5},
-			Exit:         &pose{Y: -5},
-		},
-		repeatExit: repeatExit,
+		}.attr(),
+		glyphExit: glyphExit.exitStyle(),
 		notice: transitionSpec{
 			Duration:     220 * time.Millisecond,
 			ExitDuration: 160 * time.Millisecond,
@@ -193,7 +205,7 @@ func newMotionProfile(reduced bool) motionProfile {
 	}
 }
 
-func (m motionProfile) navBgTransition() transitionSpec {
+func (m *motionStyles) navBgTransition() transitionSpec {
 	if m.reduced {
 		return transitionSpec{Duration: -1, ExitDuration: -1}
 	}
@@ -203,7 +215,7 @@ func (m motionProfile) navBgTransition() transitionSpec {
 	}
 }
 
-func (m motionProfile) navBarTransition() transitionSpec {
+func (m *motionStyles) navBarTransition() transitionSpec {
 	if m.reduced {
 		return transitionSpec{Duration: -1, ExitDuration: -1}
 	}
@@ -213,7 +225,7 @@ func (m motionProfile) navBarTransition() transitionSpec {
 	}
 }
 
-func (m motionProfile) choiceIndicatorTransition(group string) transitionSpec {
+func (m *motionStyles) choiceIndicatorTransition(group string) transitionSpec {
 	if m.reduced || group == "" {
 		return m.hoverColors
 	}
@@ -223,7 +235,7 @@ func (m motionProfile) choiceIndicatorTransition(group string) transitionSpec {
 	}
 }
 
-func (m motionProfile) pageTransition(dir float32) (transitionSpec, pose) {
+func (m *motionStyles) pageTransition(dir float32) (transitionSpec, pose) {
 	if m.reduced {
 		fade := pose{}
 		return transitionSpec{
@@ -245,7 +257,7 @@ func (m motionProfile) pageTransition(dir float32) (transitionSpec, pose) {
 	}, exit
 }
 
-func (m motionProfile) eyebrowTransition(dir float32) (transitionSpec, pose) {
+func (m *motionStyles) eyebrowTransition(dir float32) (transitionSpec, pose) {
 	if m.reduced {
 		fade := pose{}
 		return transitionSpec{Duration: -1, ExitDuration: -1}, fade
@@ -280,12 +292,19 @@ type transitionSpec struct {
 	Animation              *mygoui.Animation
 	Duration, ExitDuration time.Duration
 	Ease, ExitEase         mygoui.Easing
-	Colors                 bool
+	fixed                  *mygoui.Transition
 	Enter, Exit            *pose
 	Match                  any
 }
 
+func colorTransition(a mygoui.Animation) transitionSpec {
+	return transitionSpec{fixed: &mygoui.Transition{Colors: true, Animation: a}}
+}
+
 func (t transitionSpec) attr() style.Attr {
+	if t.fixed != nil {
+		return mygoui.Animate(t.fixed)
+	}
 	if t.Duration < 0 {
 		return style.Of()
 	}
@@ -293,7 +312,7 @@ func (t transitionSpec) attr() style.Attr {
 	if t.Animation != nil {
 		a = *t.Animation
 	}
-	tr := &mygoui.Transition{Animation: a, Colors: t.Colors, Match: t.Match, ExitDuration: t.ExitDuration, ExitEase: t.ExitEase}
+	tr := &mygoui.Transition{Animation: a, Match: t.Match, ExitDuration: t.ExitDuration, ExitEase: t.ExitEase}
 	attrs := []style.Attr{mygoui.Animate(tr)}
 	if t.Enter != nil {
 		attrs = append(attrs, style.Enter(t.Enter.exitStyle()))

@@ -148,3 +148,43 @@ func TestManagerFetchCoverEnforcesNetGuardAndContentType(t *testing.T) {
 		t.Fatalf("expected HTML cover rejection, got %v", err)
 	}
 }
+
+func TestCoverResponseLengthBounds(t *testing.T) {
+	payload := bytes.Repeat([]byte{0x5a}, maxCoverBytes+1)
+	for _, tc := range []struct {
+		name   string
+		size   int64
+		actual int
+		ok     bool
+	}{
+		{"exact limit", maxCoverBytes, maxCoverBytes, true},
+		{"over limit", maxCoverBytes + 1, maxCoverBytes + 1, false},
+		{"truncated", 101, 100, false},
+		{"extra", 100, 101, false},
+		{"chunked", -1, 100, true},
+		{"chunked over limit", -1, maxCoverBytes + 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := bytes.NewReader(payload[:tc.actual])
+			data, err := readCoverResponse(body, tc.size)
+			if (err == nil) != tc.ok || (tc.ok && !bytes.Equal(data, payload[:tc.actual])) || (!tc.ok && data != nil) {
+				t.Fatalf("got %d bytes, err=%v", len(data), err)
+			}
+			if tc.size > maxCoverBytes && body.Len() != tc.actual {
+				t.Fatal("oversized response read before rejection")
+			}
+		})
+	}
+}
+
+func BenchmarkCoverResponse1MiB(b *testing.B) {
+	payload := make([]byte, 1<<20)
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	for b.Loop() {
+		data, err := readCoverResponse(bytes.NewReader(payload), int64(len(payload)))
+		if err != nil || len(data) != len(payload) {
+			b.Fatalf("read=%d, err=%v", len(data), err)
+		}
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -184,15 +185,14 @@ func TestStreamingMP3DecoderSeek(t *testing.T) {
 	if err := dec.SetPosition(target); err != nil {
 		t.Fatalf("SetPosition: %v", err)
 	}
-	n := decodeAll(t, dec)
-	if n == 0 {
-		t.Fatalf("no samples after seek")
+	if got, want := decodeAll(t, dec), (frames+1-10)*1152*2; got != want {
+		t.Fatalf("decoded %d samples after seek, want %d", got, want)
 	}
-	// A seek lands on the frame near the target, never before it by more
-	// than the resynchronisation lookback.
-	if min, max := (frames-10)*1152*2, (frames-8)*1152*2; n < min || n > max {
-		t.Fatalf("decoded %d samples after seeking to %d, want between %d and %d",
-			n, target, min, max)
+	if err := dec.SetPosition(dec.Len()); err != nil {
+		t.Fatal(err)
+	}
+	if got := decodeAll(t, dec); got != 0 {
+		t.Fatalf("seek to end replayed %d samples", got)
 	}
 
 	if err := dec.SetPosition(0); err != nil {
@@ -200,6 +200,47 @@ func TestStreamingMP3DecoderSeek(t *testing.T) {
 	}
 	if got := decodeAll(t, dec); got != (frames+1)*1152*2 {
 		t.Fatalf("decoded %d samples after rewinding, want %d", got, (frames+1)*1152*2)
+	}
+}
+
+// The landing frame borrows the preceding frame's last byte. Decoding
+// just the landing frame reads different Huffman bits and loses the tone.
+func TestStreamingMP3SeekMatchesContinuousPCM(t *testing.T) {
+	const samples, frames = 1152, 64
+	fixture := buildMP3Fixture(frames, "Info", true)
+	audioStart := len(fixture) - (frames+1)*testMP3FrameBytes
+	for _, index := range []int{1, 24, 60} {
+		off := audioStart + index*testMP3FrameBytes
+		fixture[off-1] = 0x40 // table 1: one positive coefficient (010)
+		frame := fixture[off:]
+		frame[5] = 0x80                  // main_data_begin = 1
+		frame[7] = 3                     // part2_3_length
+		frame[9], frame[11] = 0xe3, 0x20 // big_values=1, global_gain=198, table_select=1
+		frame[36] = 0xff                 // wrong data if the reservoir is empty
+	}
+	dec, err := newStreamingMP3Decoder(bytes.NewReader(fixture), int64(len(fixture)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcm := make([]float32, (frames+1)*samples*2)
+	if n, err := dec.Read(pcm); err != nil || n != len(pcm) {
+		t.Fatal(n, err)
+	}
+	buf := make([]float32, samples*2)
+	for _, pos := range []int{24 * samples, 60*samples + 211, samples + 99, 24*samples + 17, 0} {
+		want := pcm[pos*2 : pos*2+len(buf)]
+		if pos != 0 && slices.Max(want) == 0 {
+			t.Fatalf("silent test signal at %d", pos)
+		}
+		if err := dec.SetPosition(int64(pos)); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := dec.Read(buf); err != nil || n != len(buf) {
+			t.Fatal(n, err)
+		}
+		if !slices.Equal(buf, want) {
+			t.Errorf("seek to %d differs from continuous playback", pos)
+		}
 	}
 }
 

@@ -32,7 +32,7 @@ main.go
   - 不得直接访问 SQLite、磁盘文件、HTTP 网络、`audio.Player` 或 JS 插件运行时。
   - 所有颜色、字体、间距、圆角、边框与透明/磨砂参数必须通过 `internal/theme` Tokens 读取，不得在业务组件中散落硬编码色值。
   - Now Playing 样式必须通过统一 `Renderer` 接口注册，禁止用不断膨胀的 `switch` 把各皮肤渲染细节耦合在主壳体中。
-- `Controller.ViewSnapshot()` 供原生视图和只读宿主使用。曲库、元数据、标签、智能歌单和播放队列可共享底层数据，禁止原地修改或排序；需要独立副本调用 `Snapshot()`。更新共享数据用写时复制或整体替换，曲库投影变化时推进 `CatalogRevision`，不得让筛选结果污染首页全库。
+- `Controller.ViewSnapshot()` 供原生视图和只读宿主使用。曲库、元数据、标签、歌单、播放队列、歌词、主题与壁纸、搜索、统计、下载索引和插件目录等可共享底层数据，禁止原地修改或排序（含嵌套指针、切片和映射）；需要独立副本调用 `Snapshot()`，仅需独立设置时调用 `SettingsSnapshot()`。更新共享数据用写时复制或整体替换，曲库投影变化时推进 `CatalogRevision`，不得让筛选结果污染首页全库。
 - `internal/player`：只消费 `domain.Track` 与统一 `audio.Decoder` / `io.ReadSeeker`，不感知具体音源是本地文件还是第三方插件；启动播放前配置 `audio.SetLatency(audio.LatencyPlayback)`。
 - `internal/source` 与 `internal/plugin`：所有音源与在线歌词必须实现 `internal/source` 统一接口，插件运行时不得向上反向依赖 `internal/ui` 或 `internal/player`。
 

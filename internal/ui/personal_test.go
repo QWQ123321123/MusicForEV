@@ -190,3 +190,82 @@ func TestDailyMixAndCatalogInvalidation(t *testing.T) {
 		t.Fatal("stale projection")
 	}
 }
+
+func TestCatalogGroupDetailRefresh(t *testing.T) {
+	tracks := []domain.Track{
+		{Key: "local:1", Title: "First", Album: "A", Artist: "X", Available: true},
+		{Key: "local:2", Title: "Other", Album: "B", Artist: "Y", Available: true},
+		{Key: "local:3", Title: "Last", Album: "A", Artist: "X", Available: true, CoverRef: "last.jpg"},
+	}
+	var played []domain.Track
+	snap, shell, tt := newTestShellWithMedia(domain.Snapshot{
+		Section: domain.NavAlbums, Settings: domain.DefaultSettings(), CatalogRevision: 1, LibraryAllTracks: tracks,
+	}, nil, func(a domain.Action) {
+		if a.Kind == domain.ActionPlayTrackList {
+			played = a.Tracks
+		}
+	})
+	defer tt.Close()
+	defer checkViewBindings(t, tt.Tester)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		settleTransitions(tt)
+	}
+	settleTransitions(tt)
+	cache := &shell.catalogCache
+	for _, group := range []string{"专辑 A", "歌手 X"} {
+		click("打开" + group)
+		rows := cache.detailTracks
+		if !slices.Equal(rows, []domain.Track{tracks[0], tracks[2]}) {
+			t.Fatal(group, rows)
+		}
+		shell.Refresh()
+		tt.Frame()
+		played = nil
+		click("播放" + group)
+		if !slices.Equal(played, rows) || &played[0] != &rows[0] {
+			t.Fatal("lost detail order or rebuilt the same group", played)
+		}
+		if snap.Section == domain.NavAlbums {
+			click("返回专辑列表")
+			if cache.detailTracks != nil || cache.detailRows != nil {
+				t.Fatal("closed album retained detail rows")
+			}
+			snap.Section = domain.NavArtists
+			settleTransitions(tt)
+		}
+	}
+	// The same artist is now contiguous and in reverse order. Borrow exactly
+	// the two matching rows without retaining or overwriting the old detail.
+	old := played
+	snap.LibraryAllTracks = []domain.Track{tracks[2], tracks[0], tracks[1]}
+	snap.CatalogRevision++
+	settleTransitions(tt)
+	click("播放歌手 X")
+	if !slices.Equal(played, snap.LibraryAllTracks[:2]) || cap(played) != 2 || &played[0] != &snap.LibraryAllTracks[0] || cache.detailTracks != nil || old[0] != tracks[0] {
+		t.Fatal("stale or copied artist rows", played)
+	}
+	snap.LibraryAllTracks = nil
+	snap.CatalogRevision++
+	tt.Frame()
+	if cache.albums != nil || cache.artists != nil || cache.detailTracks != nil {
+		t.Fatal("empty library retained old groups")
+	}
+}
+
+func BenchmarkCatalogGroups10K(b *testing.B) {
+	tracks := make([]domain.Track, 10000)
+	for i := range tracks {
+		tracks[i] = domain.Track{Artist: fmt.Sprintf("Artist %03d", i/100), Album: fmt.Sprintf("Album %03d", i/10)}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		var view catalogView
+		if len(view.albumGroups(tracks)) != 1000 || len(view.artistGroups(tracks)) != 100 {
+			b.Fatal("wrong group count")
+		}
+	}
+}

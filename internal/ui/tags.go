@@ -158,7 +158,7 @@ func (s *Shell) renderTagsPage(tok theme.Tokens, pal uiPalette, mp motionProfile
 									Focusable()
 								rmCol := pal.textMuted
 
-								rm.Group().Style(controlFeedback(pal))
+								rm.Group().Style(pal.feedback)
 								if armed {
 									rm.Style(style.Background(toColor(pal.controlHoverBg)))
 									rmCol = tok.Colors.Danger
@@ -277,7 +277,7 @@ func (s *Shell) renderCollectionTrackRows(tok theme.Tokens, pal uiPalette, mp mo
 			if isCurrent {
 				row.Style(style.Background(toColor(pal.accentSoft)))
 			} else {
-				row.Style(controlFeedback(pal))
+				row.Style(pal.feedback)
 			}
 			row.Children(func() {
 				playBtn := mygoui.Row().Key(fmt.Sprintf("%s-play-%d", prefix, idx)).

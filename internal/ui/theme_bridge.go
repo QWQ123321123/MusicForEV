@@ -23,6 +23,7 @@ func resolveTokens(resolver ThemeResolver, settings domain.AppSettings, systemDa
 
 // uiPalette resolves context-sensitive colors for opaque/Mica versus seamless wallpaper-veiled surfaces.
 type uiPalette struct {
+	feedback       s.Attr
 	hasWallpaper   bool
 	sidebarBg      theme.Color
 	sidebarDivider theme.Color
@@ -54,6 +55,14 @@ type uiPalette struct {
 }
 
 func resolvePalette(tok theme.Tokens, hasWallpaper, vibrancy bool) uiPalette {
+	p := paletteColors(tok, hasWallpaper, vibrancy)
+	// Decode the two states once per palette, not again for every button
+	// and each visible row. Theme and wallpaper changes build a fresh pair.
+	p.feedback = s.Of(s.Hover(s.Background(toColor(p.surfaceHover))), s.Pressed(s.Background(toColor(p.surfaceActive))))
+	return p
+}
+
+func paletteColors(tok theme.Tokens, hasWallpaper, vibrancy bool) uiPalette {
 	cl := tok.Colors
 	if hasWallpaper {
 		return uiPalette{

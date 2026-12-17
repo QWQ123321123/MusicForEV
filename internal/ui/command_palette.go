@@ -380,7 +380,7 @@ func (s *Shell) renderCommandPalette(tok theme.Tokens, pal uiPalette, mp motionP
 										s.cmdScrollPending = false
 									}
 								} else {
-									row.Style(controlFeedback(pal))
+									row.Style(pal.feedback)
 								}
 								row.OnClick(cmd.run)
 								row.Children(func() {

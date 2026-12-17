@@ -124,6 +124,19 @@ func (s *Store) ListWallpapers(ctx context.Context, paths Paths) ([]domain.Wallp
 	return live, nil
 }
 
+// WallpaperImageConfig bounds decoded pixels, not just compressed file size.
+// Check both new imports (before thumbnail generation) and older profiles.
+func WallpaperImageConfig(r io.Reader) (image.Config, string, error) {
+	cfg, format, err := image.DecodeConfig(r)
+	if err != nil {
+		return image.Config{}, "", fmt.Errorf("读取壁纸尺寸失败: %w", err)
+	}
+	if cfg.Height <= 0 || cfg.Width <= 0 || cfg.Width > 64_000_000/cfg.Height {
+		return image.Config{}, "", errors.New("壁纸超过 6400 万像素或尺寸无效")
+	}
+	return cfg, format, nil
+}
+
 // ImportWallpaper validates and copies srcPath into paths.WallpapersDir with SHA-256 deduplication.
 func (s *Store) ImportWallpaper(ctx context.Context, paths Paths, srcPath string) (domain.WallpaperItem, []domain.WallpaperItem, error) {
 	if err := ctx.Err(); err != nil {
@@ -176,6 +189,11 @@ func (s *Store) ImportWallpaper(ctx context.Context, paths Paths, srcPath string
 
 	hasher := sha256.New()
 	written, err := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(src, maxBytes+1))
+	if err == nil && !isVideo && written <= maxBytes {
+		if _, err = tmp.Seek(0, io.SeekStart); err == nil {
+			_, _, err = WallpaperImageConfig(tmp)
+		}
+	}
 	if closeErr := tmp.Close(); err == nil && closeErr != nil {
 		err = closeErr
 	}

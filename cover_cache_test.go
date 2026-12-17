@@ -134,3 +134,44 @@ func TestSetPinnedCoversCapsReservation(t *testing.T) {
 func coverRefForTest(i int) string {
 	return "prefetch-" + strconv.Itoa(i)
 }
+
+func TestBackgroundCoverCacheRetainsPageAndPlaybackOnly(t *testing.T) {
+	h := newCoverCacheForTest()
+	h.setPlaybackPin("playing")
+	playing := &cachedCover{bmp: &mygoui.Bitmap{}, full: &mygoui.Bitmap{}, rawBytes: []byte{1}}
+	h.storeCover("playing", playing)
+	var page []string
+	for i := 0; i < maxCachedCovers-1; i++ {
+		ref := coverRefForTest(i)
+		h.storeCover(ref, &cachedCover{bmp: &mygoui.Bitmap{}, shown: true})
+		if i%10 == 0 {
+			page = append(page, ref)
+		}
+	}
+	h.setPinnedCovers(page)
+	if len(h.covers) != maxCachedCovers {
+		t.Fatal("foreground cache shrank")
+	}
+	h.setCoverCacheHidden(true)
+	h.storeCover("late", &cachedCover{})
+	h.setCoverCacheHidden(true)
+	if len(h.covers) != len(page)+1 || len(h.coverOrder) != len(h.covers) || h.coverOrder[0] != "playing" || h.covers["playing"] != playing || playing.full == nil || len(playing.rawBytes) != 1 {
+		t.Fatalf("lost playback or kept stale covers: %v", h.coverOrder)
+	}
+	for i, ref := range page {
+		if h.coverOrder[i+1] != ref || h.covers[ref] == nil {
+			t.Fatalf("page order: %v", h.coverOrder)
+		}
+	}
+	h.setPinnedCovers(page[:1])
+	h.setPlaybackPin("next")
+	h.storeCover("next", &cachedCover{bmp: &mygoui.Bitmap{}})
+	if len(h.covers) != 2 || h.covers[page[0]] == nil || h.covers["next"] == nil || playing.full != nil || playing.rawBytes != nil {
+		t.Fatalf("stale pins after hidden track change: %v", h.coverOrder)
+	}
+	h.setCoverCacheHidden(false)
+	h.storeCover("new-page", &cachedCover{})
+	if len(h.covers) != 3 || h.covers["new-page"] == nil {
+		t.Fatal("cache did not resume on restore")
+	}
+}

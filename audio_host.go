@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -149,6 +150,7 @@ type audioHost struct {
 	stopCoverJobs        context.CancelFunc
 	covers               map[string]*cachedCover
 	coverOrder           []string
+	coverCacheHidden     bool
 	pinnedCovers         map[string]bool
 	playbackPin          string
 	mediaArtGen          uint64
@@ -170,7 +172,7 @@ type audioHost struct {
 	onPlaybackSnapshot   func(domain.PlaybackSnapshot)
 	onPlaybackContext    func(string)
 	onLibraryScanned     func()
-	onOverlayPlayback    func(domain.PlaybackSnapshot)
+	onWindowPlayback     func(domain.PlaybackSnapshot)
 	onPlaybackCoverReady func()
 	offNowPlaying        func()
 	closed               bool
@@ -244,8 +246,8 @@ func newAudioHost(win *mainWindow, st *store.Store, ctrl *app.Controller, paths 
 						h.onTrackChanged(cp)
 					}
 				}
-				if h.onOverlayPlayback != nil {
-					h.onOverlayPlayback(pb)
+				if h.onWindowPlayback != nil {
+					h.onWindowPlayback(pb)
 				}
 			})
 		},
@@ -1014,6 +1016,38 @@ func (h *audioHost) setPinnedCovers(refs []string) {
 		}
 	}
 	h.pinnedCovers = pins
+	h.trimBackgroundCovers()
+}
+
+// The active page and playback (including the mini player and SMTC) own their
+// pins independently. Retire only browsing history, never the disk cache.
+func (h *audioHost) setCoverCacheHidden(hidden bool) {
+	if h.closed || h.coverCacheHidden == hidden {
+		return
+	}
+	h.coverCacheHidden = hidden
+	if hidden {
+		h.trimBackgroundCovers()
+		return
+	}
+	// The UI does not resend an unchanged viewport after restore. Resume only
+	// the latest batch; navigation invalidates both queues via resetViewport.
+	h.pumpViewport()
+	h.pumpMissingViewport()
+}
+
+// A debounced viewport or a track change can release pins after minimization.
+func (h *audioHost) trimBackgroundCovers() {
+	if !h.coverCacheHidden {
+		return
+	}
+	h.coverOrder = slices.DeleteFunc(h.coverOrder, func(ref string) bool {
+		if h.coverPinned(ref) {
+			return false
+		}
+		delete(h.covers, ref)
+		return true
+	})
 }
 
 // trackCoverRefs collects unique cover refs for pinning without scheduling loads.
@@ -1196,13 +1230,14 @@ func (h *audioHost) prefetchCoverRefs(refs []string) {
 // finishCover runs after a thumbnail load. Check the pin at delivery time:
 // playback may have selected this cover while the page was prefetching it.
 func (h *audioHost) finishCover(key string, bmp *mygoui.Bitmap, fallback []byte) {
-	h.win.Update(func() {
+	h.win.Window.Update(func() {
 		delete(h.coverInFlight, key)
 		defer h.pumpViewport()
 		if h.closed || bmp == nil {
 			return
 		}
 		h.storeCover(key, &cachedCover{bmp: bmp})
+		h.win.shell.Refresh()
 		if key != h.playbackPin {
 			return
 		}
@@ -1218,6 +1253,10 @@ func (h *audioHost) finishCover(key string, bmp *mygoui.Bitmap, fallback []byte)
 }
 
 func (h *audioHost) storeCover(ref string, entry *cachedCover) {
+	// A late prefetch must not refill the cache after the window hid.
+	if h.coverCacheHidden && !h.coverPinned(ref) {
+		return
+	}
 	// Only the playing track may retain a large bitmap or encoded artwork.
 	if ref != h.playbackPin {
 		entry.rawBytes = nil

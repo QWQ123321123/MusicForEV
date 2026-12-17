@@ -34,6 +34,26 @@ func TestBackupSizeLimitBothDirections(t *testing.T) {
 	}
 }
 
+func TestCompactBackupLimits(t *testing.T) {
+	doc := backupDocument{SchemaVersion: 1, Tracks: []backupTrack{{Title: "雨夜\n\"Live\" & Stars"}}}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := append(raw, '\n')
+	var buf bytes.Buffer
+	if err := writeCompactBackupJSON(&buf, &doc, len(want)); err != nil || !bytes.Equal(buf.Bytes(), want) {
+		t.Fatalf("compact at limit: %q, %v", buf.Bytes(), err)
+	}
+	buf.Reset()
+	if err := writeCompactBackupJSON(&buf, &doc, len(want)-1); !errors.Is(err, errBackupTooLarge) || buf.Len() != 0 {
+		t.Fatalf("oversize compact: %d bytes, %v", buf.Len(), err)
+	}
+	if err := writeCompactBackupJSON(shortBackupWriter{}, &doc, len(want)); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("compact short write: %v", err)
+	}
+}
+
 type shortBackupWriter struct{}
 
 func (shortBackupWriter) Write(p []byte) (int, error) { return len(p) - 1, nil }

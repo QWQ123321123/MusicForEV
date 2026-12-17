@@ -239,7 +239,7 @@ func (s *Shell) renderCollectionDetail(tok theme.Tokens, pal uiPalette, mp motio
 			art.rows = art.rows[:baseRows]
 			clear(art.candidates[baseCandidates:])
 			art.candidates = art.candidates[:baseCandidates]
-			defer s.observeArtwork(snap)
+			defer s.observeArtwork(snap, nil)
 			if v.tab == collectionAlbums {
 				s.renderCollectionGrid(tok, pal, mp, "artist-albums", col.SourceID, v.albums)
 				return
@@ -424,7 +424,7 @@ func (s *Shell) renderCollectionGrid(tok theme.Tokens, pal uiPalette, mp motionP
 
 			s.collectionArt.observe(card, tok.Metrics.SpaceXL, func() { s.collectionArt.addCard(item.SourceID, item.CoverURL) })
 
-			card.Style(controlFeedback(pal), style.Hover(style.BorderColor(toColor(pal.accentBorder))))
+			card.Style(pal.feedback, style.Hover(style.BorderColor(toColor(pal.accentBorder))))
 
 			card.Style(mp.hoverColors.attr())
 			applyButtonPose(card, mp, false, pose{Y: -2, Scale: 1.015}, pose{Scale: 0.97})
@@ -510,7 +510,7 @@ func (s *Shell) renderCatalogTrackList(tok theme.Tokens, pal uiPalette, mp motio
 			if isCurrent {
 				bg = pal.accentSoft
 			} else {
-				row.Style(controlFeedback(pal))
+				row.Style(pal.feedback)
 			}
 
 			row.Style(style.Background(toColor(bg))).Style(mp.hoverColors.attr())
@@ -616,7 +616,7 @@ func (s *Shell) renderCatalogMetaLink(tok theme.Tokens, pal uiPalette, key, text
 		Label(label).
 		Focusable()
 
-	link.Group().Style(controlFeedback(pal))
+	link.Group().Style(pal.feedback)
 	link.OnClick(onClick)
 	link.Children(func() {
 		mygoui.Text(text).Style(style.FontSize(fontSize), style.TextColor(toColor(color)), style.SingleLine(true))
