@@ -19,32 +19,37 @@ func (s *Shell) OpenUpdateSettings() {
 }
 
 // Dismissal belongs to this window, not the persisted update preference.
-func (s *Shell) renderUpdateReminder(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, inset float32) {
+func (s *Shell) updateReminderVersion(snap domain.Snapshot) string {
 	u := snap.Update
 	if snap.Settings.DisableAutoUpdateChecks || u.Available == nil || u.Checking || u.Downloading || u.Installed ||
 		(snap.Section == domain.NavSettings && s.settingsTab == "关于与更新") {
-		return
+		return ""
 	}
 	version := strings.TrimSpace(u.Available.Version)
 	if version == "" || version == s.dismissedUpdateVersion {
-		return
+		return ""
 	}
-	m := tok.Metrics
+	return version
+}
 
-	mygoui.Row().Key("update-reminder").
-		Style(style.NoShrink(true), style.Margin(0, inset, m.SpaceSM, inset), style.Padding(m.SpaceXS, m.SpaceSM), style.Gap(m.SpaceSM), style.Align(style.Center), style.Background(toColor(tok.Colors.NoticeBg)), style.BorderWidth(1), style.BorderColor(toColor(tok.Colors.NoticeBorder)), style.Radius(m.RadiusSM)).
-		Style(mp.notice.attr()).
-		Children(func() {
-			mygoui.Text("发现新版本 "+displayAppVersion(version)).Key("update-reminder-title").
-				Style(style.Grow(1), style.MinWidth(0), style.FontSize(m.FontSM), style.FontWeight(600), style.TextColor(toColor(pal.textPrimary)), style.NoWrap(true), style.Ellipsis("…"))
-			s.renderGhostButton(tok, pal, mp, "update-later", "稍后再说", "稍后再说", func() {
-				s.dismissedUpdateVersion = version
+func (s *Shell) renderUpdateReminder(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, inset float32) {
+	s.updateBanner.render(s.updateReminderVersion(snap), mp, func(version string) mygoui.Element {
+		m := tok.Metrics
+
+		return mygoui.Row().Key("update-reminder").
+			Style(style.NoShrink(true), style.Margin(0, inset, m.SpaceSM, inset), style.Padding(m.SpaceXS, m.SpaceSM), style.Gap(m.SpaceSM), style.Align(style.Center), style.Background(toColor(tok.Colors.NoticeBg)), style.BorderWidth(1), style.BorderColor(toColor(tok.Colors.NoticeBorder)), style.Radius(m.RadiusSM)).
+			Children(func() {
+				mygoui.Text("发现新版本 "+displayAppVersion(version)).Key("update-reminder-title").
+					Style(style.Grow(1), style.MinWidth(0), style.FontSize(m.FontSM), style.FontWeight(600), style.TextColor(toColor(pal.textPrimary)), style.NoWrap(true), style.Ellipsis("…"))
+				s.renderGhostButton(tok, pal, mp, "update-later", "稍后再说", "稍后再说", func() {
+					s.dismissedUpdateVersion = version
+				})
+				s.renderChoiceChip(tok, pal, mp, "", "update-details", "查看更新", true, func() {
+					s.dismissedUpdateVersion = version
+					s.OpenUpdateSettings()
+				})
 			})
-			s.renderChoiceChip(tok, pal, mp, "", "update-details", "查看更新", true, func() {
-				s.dismissedUpdateVersion = version
-				s.OpenUpdateSettings()
-			})
-		})
+	})
 }
 
 // renderUpdateSettingsCard draws the signed update flow: check, download and

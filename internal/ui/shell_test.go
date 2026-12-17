@@ -1546,7 +1546,6 @@ func TestShellVinylRotationAndSyncedLyrics(t *testing.T) {
 	if !tt.FrameRequested() {
 		t.Fatalf("expected spinning vinyl to request animation frames while playing")
 	}
-	time.Sleep(25 * time.Millisecond)
 	tt.Advance(25 * time.Millisecond)
 	anglePlaying := shell.vinylAngleDeg
 	if anglePlaying <= 0 {

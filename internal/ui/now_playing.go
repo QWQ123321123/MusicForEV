@@ -61,6 +61,55 @@ func NowPlayingSkinOptions() []struct{ ID, Label string } {
 	return out
 }
 
+// The stylus stays inside the stage while parked and on the grooves (not
+// the center label) throughout playback. Angles are relative to the artwork.
+const (
+	tonearmPark  = -20.0
+	tonearmOuter = -7.0
+	tonearmInner = 8.5
+	tonearmSwing = 420 * time.Millisecond
+)
+
+// A playback change remounts the platter. Keep the last painted angle and
+// swing clock on the shell, not on the short-lived rotation binding.
+type tonearmMotion struct {
+	angle, from, target float32
+	started             time.Time
+	initialized         bool
+}
+
+func tonearmTarget(playing bool, pos, duration int64) float32 {
+	target := float32(tonearmPark)
+	if playing {
+		target = tonearmOuter
+		if duration > 0 {
+			target += (tonearmInner - tonearmOuter) * min(max(float32(pos)/float32(duration), 0), 1)
+		}
+	}
+	return target
+}
+
+func (a *tonearmMotion) sample(now time.Time, target float32, reduced bool) (float32, bool) {
+	if !a.initialized {
+		*a = tonearmMotion{angle: tonearmPark, target: tonearmPark, initialized: true}
+	}
+	// Play, pause and seeks retarget from the current pose. Ordinary clock
+	// ticks move the destination without continually restarting the swing.
+	if reduced {
+		a.started = time.Time{}
+	} else if math.Abs(float64(target-a.target)) > 0.5 {
+		a.from, a.started = a.angle, now
+	}
+	a.target = target
+	if !a.started.IsZero() && now.Sub(a.started) < tonearmSwing {
+		t := float32(now.Sub(a.started)) / float32(tonearmSwing)
+		a.angle = a.from + (target-a.from)*mygoui.EaseInOut(t)
+		return a.angle, true
+	}
+	a.angle, a.started = target, time.Time{}
+	return target, false
+}
+
 const targetVinylVelDegPerSec = 22.0
 
 // advanceVinylRotation integrates physical turntable angular velocity & angle using the coherent
@@ -171,9 +220,10 @@ func (s *Shell) renderNowPlayingOverlay(tok theme.Tokens, pal uiPalette, mp moti
 
 	skin := resolveNowPlayingSkin(snap.Settings.NowPlayingSkin)
 	vinylSpin := false
-	if skin.ID() == domain.NowPlayingSkinVinyl {
+	if skin.ID() == domain.NowPlayingSkinVinyl && !s.npPlaylistPickerOpen && !s.hidden {
 		vinylSpin = s.advanceVinylRotation(now, curKey, isPlaying, mp.reduced)
 	} else {
+		s.tonearm = tonearmMotion{}
 		s.vinylVelDeg = 0
 		s.vinylLastFrame = time.Time{}
 	}
@@ -282,7 +332,7 @@ func (s *Shell) renderNowPlayingOverlay(tok theme.Tokens, pal uiPalette, mp moti
 					// Active skin body via unified NowPlayingSkinRenderer interface.
 					mygoui.Box().Key("np-skin-stage-"+skin.ID()).
 						Style(mygostyle.Grow(1), mygostyle.MinHeight(0), mygostyle.Width(mygostyle.Fill)).
-						Style(mp.overlay.attr()).
+						Style(mp.overlay.onMount(!s.npWasOpen && !mp.reduced && !s.hidden)).
 						Children(func() {
 							skin.Render(s, tok, pal, mp, snap, stageState)
 						})
@@ -769,12 +819,24 @@ func (s *Shell) renderNowPlayingCollectStrip(tok theme.Tokens, pal uiPalette, mp
 }
 
 func (s *Shell) renderSpinningVinylPlatter(tok theme.Tokens, pal uiPalette, mp motionProfile, coverImg mygoui.ImageSource, isPlaying, keepSpinning bool, durationMS int64, stageSize float32) {
+	c := mygoui.Current()
+	still := mp.reduced || c.WindowHidden().Peek()
 	angle := mygoui.NewSignal(float32(s.vinylAngleDeg))
-	if keepSpinning && !mp.reduced && !mygoui.Current().WindowHidden().Peek() {
+	target := tonearmTarget(isPlaying, s.position.Peek(), durationMS)
+	arm, swinging := s.tonearm.sample(c.Now(), target, still)
+	rotation := mygostyle.Rotate(arm)
+	if still && isPlaying {
+		// Follow host position changes without starting a frame clock.
+		rotation = mygostyle.Rotate(func() float32 { return tonearmTarget(true, s.position.Get(), durationMS) })
+	} else if !still && (keepSpinning || swinging) {
+		armAngle := mygoui.NewSignal(arm)
+		rotation = mygostyle.Rotate(armAngle)
 		mygoui.OnFrame(func(f mygoui.Frame) bool {
-			more := s.advanceVinylRotation(f.Now, s.vinylTrackKey, isPlaying, false)
+			spinning := s.advanceVinylRotation(f.Now, s.vinylTrackKey, isPlaying, false)
 			angle.Set(float32(s.vinylAngleDeg))
-			return more
+			next, moving := s.tonearm.sample(f.Now, tonearmTarget(isPlaying, s.position.Peek(), durationMS), false)
+			armAngle.Set(next)
+			return spinning || moving
 		})
 	}
 	assets := getVinylAssets()
@@ -845,27 +907,39 @@ func (s *Shell) renderSpinningVinylPlatter(tok theme.Tokens, pal uiPalette, mp m
 
 			// Layer 4: Articulated brushed-aluminum audiophile tonearm.
 			// Smoothly swings onto the outer groove when playing and tracks gently inward with playback progress.
-			armTarget := func() float32 {
-				if !isPlaying {
-					return -26
-				}
-				if durationMS <= 0 {
-					return 0
-				}
-				return 14 * min(max(float32(s.position.Get())/float32(durationMS), 0), 1)
-			}
-			arm := mygoui.Box().Key("np-vinyl-tonearm").
+			mygoui.Box().Key("np-vinyl-tonearm").
 				Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(4*scale), mygostyle.Right(0), mygostyle.Width(armW), mygostyle.Height(armH)).
 				IgnoreInput(true).
-				Style(mygostyle.Origin(0.64, 0.16), mygostyle.Rotate(armTarget))
-			if !mp.reduced {
-				arm.Style(mygoui.Animate(&mygoui.Transition{Pose: true, Animation: mygoui.Animation{Duration: 420 * time.Millisecond, Ease: mygoui.EaseOut}}))
-			}
-			arm.
+				Style(mygostyle.Origin(0.64, 0.16), rotation).
 				Children(func() {
 					mygoui.Image(func() mygoui.ImageSource { return armImg }).Fit(mygoui.Contain).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill))
 				})
 		})
+}
+
+// Only the incoming and outgoing lines share a short-lived frame clock.
+// Keep its start time through snapshot refreshes without retaining the document.
+func (s *Shell) lyricFade(track domain.TrackKey, active int, reduced bool) *mygoui.Signal[float32] {
+	const duration = 280 * time.Millisecond
+	now := mygoui.Current().Now()
+	if reduced || s.hidden || !s.npWasOpen || s.lyricScrollTrack != track {
+		s.lyricFadeStart = time.Time{}
+	} else if s.lyricScrollLine != active {
+		s.lyricFadeFrom, s.lyricFadeStart = s.lyricScrollLine, now
+	}
+	start := s.lyricFadeStart
+	if start.IsZero() || now.Sub(start) >= duration {
+		return nil
+	}
+	progress := func(at time.Time) float32 {
+		return mygoui.EaseOut(min(1, float32(at.Sub(start))/float32(duration)))
+	}
+	fade := mygoui.NewSignal(progress(now))
+	mygoui.OnFrame(func(f mygoui.Frame) bool {
+		fade.Set(progress(f.Now))
+		return f.Now.Sub(start) < duration
+	})
+	return fade
 }
 
 func (s *Shell) renderNowPlayingLyricsPanel(tok theme.Tokens, pal uiPalette, mp motionProfile, snap domain.Snapshot, trackKey domain.TrackKey, smoothPosMS int64, hasTrack, centered bool) {
@@ -910,6 +984,7 @@ func (s *Shell) renderNowPlayingLyricsPanel(tok theme.Tokens, pal uiPalette, mp 
 	if activeIdx < 0 {
 		activeIdx = 0
 	}
+	fade := s.lyricFade(trackKey, activeIdx, mp.reduced)
 	shouldAutoScroll := !s.npWasOpen || s.lyricScrollTrack != trackKey || s.lyricScrollLine != activeIdx
 	if shouldAutoScroll {
 		s.lyricScrollTrack = trackKey
@@ -961,15 +1036,16 @@ func (s *Shell) renderNowPlayingLyricsPanel(tok theme.Tokens, pal uiPalette, mp 
 						row.Style(mygostyle.Hover(mygostyle.Background(toColor(pal.surfaceHover))))
 					}
 
-					targetFocus := float32(0)
-					if isActive {
-						targetFocus = 1
+					var focus func() float32
+					if fade != nil && (isActive || idx == s.lyricFadeFrom) {
+						focus = fade.Get
+						if !isActive {
+							focus = func() float32 { return 1 - fade.Get() }
+						}
+						row.Style(mygostyle.Origin(scaleOriginX, 0.5), mygostyle.Scale(func() float32 { return 1 + 0.055*focus() }))
+					} else if isActive {
+						row.Style(mygostyle.Origin(scaleOriginX, 0.5), mygostyle.Scale(1.055))
 					}
-					focus := targetFocus
-					if !mp.reduced {
-						row.Style(mygoui.Animate(&mygoui.Transition{Pose: true, Animation: mygoui.Animation{Duration: 280 * time.Millisecond, Ease: mygoui.EaseOut}}))
-					}
-					row.Style(mygostyle.Origin(scaleOriginX, 0.5), mygostyle.Scale(1+0.055*focus))
 
 					if isActive && shouldAutoScroll {
 						row.ScrollIntoView(mygoui.ScrollIntoViewOptions{
@@ -980,9 +1056,13 @@ func (s *Shell) renderNowPlayingLyricsPanel(tok theme.Tokens, pal uiPalette, mp 
 
 					row.Children(func() {
 						if isActive {
-							lineBright := mixUIColor(inactiveCol, brightCol, float64(focus))
-							lineDim := mixUIColor(inactiveCol, activeDimCol, float64(focus))
 							spans := func() []mygoui.Span {
+								lineBright, lineDim := brightCol, activeDimCol
+								if focus != nil {
+									k := float64(focus())
+									lineBright = mixUIColor(inactiveCol, brightCol, k)
+									lineDim = mixUIColor(inactiveCol, activeDimCol, k)
+								}
 								return buildActiveLyricSpans(doc, idx, effectiveLyricPosMSFrom(s.position.Get(), snap.LyricOffsetMS), pb.DurationMS, lineBright, lineDim, mp.reduced)
 							}
 
@@ -992,20 +1072,20 @@ func (s *Shell) renderNowPlayingLyricsPanel(tok theme.Tokens, pal uiPalette, mp 
 								rt.Style(mygostyle.TextAlign(mygostyle.Center))
 							}
 						} else {
-							col := mixUIColor(inactiveCol, brightCol, float64(focus))
+							col := lyricTextColor(inactiveCol, brightCol, false, focus)
 
 							t := mygoui.Text(text).Key("lyric-text").
-								Style(mygostyle.Width(mygostyle.Fill), mygostyle.FontSize(baseSize), mygostyle.FontWeight(500), mygostyle.LineHeight(1.42), mygostyle.TextColor(col))
+								Style(mygostyle.Width(mygostyle.Fill), mygostyle.FontSize(baseSize), mygostyle.FontWeight(500), mygostyle.LineHeight(1.42), col)
 							t.Style(mygostyle.GroupHover(mygostyle.TextColor(inactiveHoverCol)))
 							if centered {
 								t.Style(mygostyle.TextAlign(mygostyle.Center))
 							}
 						}
 						if strings.TrimSpace(ln.Translation) != "" {
-							trCol := mixUIColor(inactiveTransCol, activeTransCol, float64(focus))
+							trCol := lyricTextColor(inactiveTransCol, activeTransCol, isActive, focus)
 
 							tr := mygoui.Text(ln.Translation).Key("lyric-trans").
-								Style(mygostyle.Width(mygostyle.Fill), mygostyle.FontSize(tok.Metrics.FontBody), mygostyle.FontWeight(400), mygostyle.LineHeight(1.45), mygostyle.TextColor(trCol))
+								Style(mygostyle.Width(mygostyle.Fill), mygostyle.FontSize(tok.Metrics.FontBody), mygostyle.FontWeight(400), mygostyle.LineHeight(1.45), trCol)
 							if centered {
 								tr.Style(mygostyle.TextAlign(mygostyle.Center))
 							}
@@ -1028,6 +1108,16 @@ func (s *Shell) renderNowPlayingLyricsPanel(tok theme.Tokens, pal uiPalette, mp 
 				})
 			})
 	})
+}
+
+func lyricTextColor(dim, bright mygostyle.Color, active bool, focus func() float32) mygostyle.Attr {
+	if focus != nil {
+		return mygostyle.TextColor(func() mygostyle.Color { return mixUIColor(dim, bright, float64(focus())) })
+	}
+	if active {
+		return mygostyle.TextColor(bright)
+	}
+	return mygostyle.TextColor(dim)
 }
 
 func mixUIColor(a, b mygostyle.Color, t float64) mygostyle.Color {

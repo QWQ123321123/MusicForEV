@@ -44,7 +44,12 @@ func TestSharedButtonFeedbackIsLocal(t *testing.T) {
 			tt.MoveTo(mygoui.Point{X: 120, Y: 55})
 			idle, other := sample()
 			tt.MoveTo(a.Center())
+			tt.Advance(32 * time.Millisecond)
+			between := tt.Image().RGBAAt(int(a.Center().X)-15, int(a.Center().Y))
 			hover, untouched := sample()
+			if between == idle || between == hover {
+				t.Fatalf("hover skipped intermediate color: %v -> %v -> %v", idle, between, hover)
+			}
 			tt.Press(a.Center(), 0)
 			pressed, stillIdle := sample()
 			tt.Release(a.Center())

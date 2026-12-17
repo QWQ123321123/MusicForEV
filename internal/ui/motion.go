@@ -23,6 +23,7 @@ type motionProfile = *motionStyles
 
 type pageMotion struct {
 	page, pageExit, eyebrow, eyebrowExit style.Attr
+	pageEnter, eyebrowEnter              style.Attr
 }
 
 type motionStyles struct {
@@ -33,6 +34,7 @@ type motionStyles struct {
 	hoverPose            mygoui.Animation
 	pressPose            mygoui.Animation
 	pressTransition      style.Attr
+	groupTransition      style.Attr
 	nudgeTransition      style.Attr
 	surfaceColors        transitionSpec
 	hoverColors          transitionSpec
@@ -68,7 +70,11 @@ func buildMotionProfile(reduced bool) motionProfile {
 func (m *motionStyles) pageMotion(dir float32) pageMotion {
 	page, pageExit := m.pageTransition(dir)
 	eyebrow, eyebrowExit := m.eyebrowTransition(dir)
-	return pageMotion{page: page.attr(), pageExit: pageExit.exitStyle(), eyebrow: eyebrow.attr(), eyebrowExit: eyebrowExit.exitStyle()}
+	motion := pageMotion{page: page.attr(), pageExit: pageExit.exitStyle(), eyebrow: eyebrow.attr(), eyebrowExit: eyebrowExit.exitStyle()}
+	if !m.reduced {
+		motion.pageEnter, motion.eyebrowEnter = page.Enter.exitStyle(), eyebrow.Enter.exitStyle()
+	}
+	return motion
 }
 
 func motionDefaults(reduced bool) motionProfile {
@@ -158,8 +164,9 @@ func motionDefaults(reduced bool) motionProfile {
 		pageSpring:      pageSpring,
 		hoverPose:       hoverPose,
 		pressPose:       pressPose,
-		pressTransition: mygoui.Animate(&mygoui.Transition{Pose: true, Animation: pressPose}),
-		nudgeTransition: mygoui.Animate(&mygoui.Transition{Pose: true, Animation: nudgePose}),
+		pressTransition: buttonTransition(false, hoverPose, pressPose),
+		groupTransition: buttonTransition(true, hoverPose, pressPose),
+		nudgeTransition: buttonTransition(true, hoverPose, nudgePose),
 		surfaceColors:   colorTransition(surfaceColor),
 		hoverColors:     colorTransition(hoverColor),
 		glyphSwap: transitionSpec{
@@ -203,6 +210,21 @@ func motionDefaults(reduced bool) motionProfile {
 			Exit:         &pose{},
 		},
 	}
+}
+
+// A later Animate replaces the entire transition, so include both pose
+// and colors when overriding a button's default color feedback.
+func buttonTransition(group bool, hover, press mygoui.Animation) style.Attr {
+	onHover, onPress := style.Hover, style.Pressed
+	if group {
+		onHover, onPress = style.GroupHover, style.GroupPressed
+	}
+	animate := func(a mygoui.Animation) style.Attr {
+		a.Oklab = true
+		return mygoui.Animate(&mygoui.Transition{Pose: true, Colors: true, Animation: a})
+	}
+	release := animate(press)
+	return style.Of(release, onHover(animate(hover)), onPress(release))
 }
 
 func (m *motionStyles) navBgTransition() transitionSpec {
@@ -286,7 +308,12 @@ func (p pose) attrs() style.Attr {
 	}
 	return style.Of(style.X(p.X), style.Y(p.Y), style.Scale(k))
 }
-func (p pose) exitStyle() style.Attr { return style.Of(p.attrs(), style.Opacity(0)) }
+func (p pose) exitStyle() style.Attr {
+	if p.Collapse {
+		return style.Of(p.attrs(), style.Opacity(0), style.Collapse(true))
+	}
+	return style.Of(p.attrs(), style.Opacity(0))
+}
 
 type transitionSpec struct {
 	Animation              *mygoui.Animation
@@ -321,6 +348,57 @@ func (t transitionSpec) attr() style.Attr {
 		attrs = append(attrs, style.Exit(t.Exit.exitStyle()))
 	}
 	return style.Of(attrs...)
+}
+
+// The main pane is rebuilt with the snapshot. Start the local transition
+// after layout so MyGo has a previous row to animate, including on dismissal.
+type bannerMotion struct {
+	text    string
+	mounted bool
+}
+
+func (b *bannerMotion) render(text string, mp motionProfile, draw func(string) mygoui.Element) {
+	old, mounted := b.text, b.mounted
+	b.text, b.mounted = text, true
+	if old == "" && text == "" {
+		return
+	}
+	if !mounted || mp.reduced || mygoui.Current().WindowHidden().Peek() || (old != "" && text != "") {
+		if text != "" {
+			draw(text)
+		}
+		return
+	}
+	if text != "" {
+		draw(text).Style(mp.notice.onMount(true))
+	} else {
+		mygoui.Show(initialFrame(), func() { draw(old).IgnoreInput(true).Style(mp.notice.attr()) })
+	}
+}
+
+// Enter normally requires a parent that survived the previous frame. For a
+// remounted parent, apply the starting pose until its first layout instead.
+func (t transitionSpec) onMount(enter bool) style.Attr {
+	if !enter || t.Enter == nil {
+		return t.attr()
+	}
+	return style.Of(t.attr(), style.When(initialFrame(), t.Enter.exitStyle()))
+}
+
+func initialFrame() *mygoui.Signal[bool] {
+	initial := mygoui.NewSignal(true)
+	// A snapshot may be flushed before the frame clock ticks. Wait for
+	// one complete frame, otherwise both states land in the same frame.
+	first := true
+	mygoui.OnFrame(func(mygoui.Frame) bool {
+		if first {
+			first = false
+			return true
+		}
+		initial.Set(false)
+		return false
+	})
+	return initial
 }
 
 func spinnerRotation() style.Attr {

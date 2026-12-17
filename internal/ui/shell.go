@@ -222,6 +222,7 @@ type Shell struct {
 	libraryBatchOpen           bool
 	libraryCompact             bool
 	settingsTab                string
+	statusBanner, updateBanner bannerMotion
 	dismissedUpdateVersion     string
 	inspectedDraftKey          domain.TrackKey
 	inspectedNoteDraft         string
@@ -243,8 +244,12 @@ type Shell struct {
 	vinylVelDeg                float64
 	vinylLastFrame             time.Time
 	vinylTrackKey              domain.TrackKey
+	tonearm                    tonearmMotion
 	lyricScrollTrack           domain.TrackKey
 	lyricScrollLine            int
+	lyricFadeFrom              int
+	lyricFadeStart             time.Time
+	queueWasOpen               bool
 	npWasOpen                  bool
 	fluid                      fluidState
 	fluidVals                  *shader.Values
@@ -372,6 +377,7 @@ func (s *Shell) render() {
 	reduced := snap.Settings.ReducedMotion || mygoui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 	s.bindPlayback(snap, snap.NowPlayingOpen, reduced)
 	mp := newMotionProfile(reduced)
+	navigating := s.hasSection && snap.Section != s.lastSection
 	dir := s.updateNavDirection(snap.Section)
 	s.syncWallpaperSliders(snap.Settings.Wallpaper)
 	s.syncPlaybackSliders(snap)
@@ -486,7 +492,7 @@ func (s *Shell) render() {
 							Style(mp.surfaceColors.attr())
 					}
 					mygoui.Column().Key("right-stage").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
-						s.renderMainPane(tok, pal, mp, dir, snap)
+						s.renderMainPane(tok, pal, mp, dir, navigating, snap)
 						s.renderPlayerBar(tok, pal, mp, snap)
 					})
 				})
@@ -498,7 +504,9 @@ func (s *Shell) render() {
 			s.queueTool = ""
 		}
 
+		s.queueWasOpen = snap.QueueOpen
 		if snap.NowPlayingOpen {
+			s.statusBanner, s.updateBanner = bannerMotion{}, bannerMotion{}
 			s.renderNowPlayingOverlay(tok, pal, mp, snap, usePlaybackWallpaper)
 			s.npWasOpen = true
 		} else {
@@ -510,6 +518,7 @@ func (s *Shell) render() {
 				s.resetConfirm()
 			}
 			s.npWasOpen = false
+			s.tonearm = tonearmMotion{}
 			s.vinylLastFrame = time.Time{}
 			if !mainFluid {
 				s.fluid.pause()
@@ -875,7 +884,7 @@ func (s *Shell) renderNavItem(tok theme.Tokens, pal uiPalette, mp motionProfile,
 	})
 }
 
-func (s *Shell) renderMainPane(tok theme.Tokens, pal uiPalette, mp motionProfile, dir float32, snap domain.Snapshot) {
+func (s *Shell) renderMainPane(tok theme.Tokens, pal uiPalette, mp motionProfile, dir float32, navigating bool, snap domain.Snapshot) {
 	c := mygoui.Current()
 
 	bar := c.TitleBar().Peek()
@@ -884,9 +893,14 @@ func (s *Shell) renderMainPane(tok theme.Tokens, pal uiPalette, mp motionProfile
 	inset := tok.Metrics.PageInset(w)
 	barHeight := max(bar.Height, tok.Metrics.TitleBarMinHeight)
 	rightInset := bar.Right + tok.Metrics.SpaceMD
-	motion := &mp.forward
+	motion := mp.forward
 	if dir < 0 {
-		motion = &mp.backward
+		motion = mp.backward
+	}
+	if navigating && !mp.reduced && !s.hidden {
+		initial := initialFrame()
+		motion.page = style.Of(motion.page, style.When(initial, motion.pageEnter))
+		motion.eyebrow = style.Of(motion.eyebrow, style.When(initial, motion.eyebrowEnter))
 	}
 
 	mygoui.Column().Key("main-pane").
@@ -915,9 +929,7 @@ func (s *Shell) renderMainPane(tok theme.Tokens, pal uiPalette, mp motionProfile
 						})
 				})
 
-			if snap.StatusNotice != "" {
-				s.renderNoticeBanner(tok, pal, mp, snap.StatusNotice)
-			}
+			s.renderNoticeBanner(tok, pal, mp, snap.StatusNotice)
 
 			s.renderUpdateReminder(tok, pal, mp, snap, inset)
 
@@ -1014,16 +1026,17 @@ func (s *Shell) renderMainPane(tok theme.Tokens, pal uiPalette, mp motionProfile
 }
 
 func (s *Shell) renderNoticeBanner(tok theme.Tokens, pal uiPalette, mp motionProfile, notice string) {
-	mygoui.Row().Key("notice-banner").
-		Style(style.Margin(0, tok.Metrics.SpaceXL, tok.Metrics.SpaceSM, tok.Metrics.SpaceXL), style.Padding(10, 14, 10, 16), style.Gap(tok.Metrics.SpaceSM), style.Align(style.Center), style.Background(toColor(tok.Colors.NoticeBg)), style.BorderWidth(1), style.BorderColor(toColor(tok.Colors.NoticeBorder)), style.Radius(tok.Metrics.RadiusSM)).
-		Style(mp.notice.attr()).
-		Children(func() {
-			mygoui.Text(notice).
-				Style(style.Grow(1), style.FontSize(tok.Metrics.FontSM), style.TextColor(toColor(pal.textPrimary)))
-			s.renderGhostButton(tok, pal, mp, "dismiss-notice", "知道了", "关闭提示", func() {
-				s.dispatch(domain.Action{Kind: domain.ActionDismissNotice})
+	s.statusBanner.render(notice, mp, func(notice string) mygoui.Element {
+		return mygoui.Row().Key("notice-banner").
+			Style(style.Margin(0, tok.Metrics.SpaceXL, tok.Metrics.SpaceSM, tok.Metrics.SpaceXL), style.Padding(10, 14, 10, 16), style.Gap(tok.Metrics.SpaceSM), style.Align(style.Center), style.Background(toColor(tok.Colors.NoticeBg)), style.BorderWidth(1), style.BorderColor(toColor(tok.Colors.NoticeBorder)), style.Radius(tok.Metrics.RadiusSM)).
+			Children(func() {
+				mygoui.Text(notice).
+					Style(style.Grow(1), style.FontSize(tok.Metrics.FontSM), style.TextColor(toColor(pal.textPrimary)))
+				s.renderGhostButton(tok, pal, mp, "dismiss-notice", "知道了", "关闭提示", func() {
+					s.dispatch(domain.Action{Kind: domain.ActionDismissNotice})
+				})
 			})
-		})
+	})
 }
 
 func (s *Shell) renderPageHeader(tok theme.Tokens, pal uiPalette, mp motionProfile, meta pageMeta) {

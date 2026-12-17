@@ -35,7 +35,11 @@ func buttonPose(group bool, hoverPose, pressPose pose) style.Attr {
 
 func applyButtonPose(el mygoui.Element, mp motionProfile, group bool, hoverPose, pressPose pose) {
 	if !mp.reduced {
-		el.Style(buttonPose(group, hoverPose, pressPose), mp.pressTransition)
+		transition := mp.pressTransition
+		if group {
+			transition = mp.groupTransition
+		}
+		el.Style(buttonPose(group, hoverPose, pressPose), transition)
 	}
 }
 
@@ -1084,7 +1088,7 @@ func (s *Shell) renderQueueDrawer(tok theme.Tokens, pal uiPalette, mp motionProf
 	mygoui.Column().Key("queue-drawer").
 		Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(tok.Metrics.PlayerBarHeight), style.Width(340), style.ZIndex(12), style.Background(toColor(pal.drawerBg)), style.Shadow(style.BoxShadow{X: -6, Y: 0, Blur: 24, Spread: 0, Color: toColor(tok.Colors.GlassShadow)}), style.Align(style.Stretch)).Hidden(snap.NowPlayingOpen).
 		IgnoreInput(coveredByModal).
-		Style(mp.queueDrawer.attr()).
+		Style(mp.queueDrawer.onMount(!s.queueWasOpen && !coveredByModal && !mp.reduced && !s.hidden)).
 		Children(func() {
 			mygoui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(0), style.Width(1), style.Background(toColor(pal.border))).IgnoreInput(true)
 
