@@ -63,6 +63,10 @@ go tool mygo keygen -o <仓库之外的目录>
    curl -fsSL https://github.com/QWQ123321123/MusicForEV/releases/latest/download/update-windows-amd64.json
    ```
 
+### v0.3.5-fix 的版本例外
+
+此标签对应应用版本 `0.3.5.1`。MyGo 将 `0.3.5-fix` 视为早于 `0.3.5` 的预发布版本，因此构建时不要用标签覆盖版本号。仅重建此版时，签名构建后将 `update-windows-amd64.json` 的 `url` 中的 `/download/v0.3.5.1/` 改为 `/download/v0.3.5-fix/`，保留文件名、版本和签名不变。发布前验证更新包的两项 Ed25519 签名，发布后核对 `latest` 返回的清单和实际下载内容。后续常规版本仍按上面的流程发布。
+
 ## 3. 应用内更新与镜像回退
 
 支持原地更新的正式版默认在启动约 8 秒后检查新版本，运行期间每 6 小时再检查一次。检查失败时不弹窗，也不清除已发现的更新。新版本发布后，用户会在下一次成功检查时看到主界面提醒，而不是即时推送。
