@@ -83,6 +83,7 @@ func main() {
 		tray        *mygo.Tray
 		offThemeSub func()
 		offOpenURL  func()
+		offActivate func()
 		quitting    atomic.Bool
 		memory      idleReclaimer
 	)
@@ -104,6 +105,9 @@ func main() {
 	mygo.App.OnQuit(func() {
 		if offThemeSub != nil {
 			offThemeSub()
+		}
+		if offActivate != nil {
+			offActivate()
 		}
 		if offOpenURL != nil {
 			offOpenURL()
@@ -492,6 +496,14 @@ func main() {
 			win.Focus()
 		}
 
+		// Activate synchronously while MyGo holds the launcher's foreground grant.
+		// Forwarded URLs are delivered separately to OnOpenURL.
+		offActivate = mygo.App.OnSecondInstance(func([]string, string) {
+			if !quitting.Load() {
+				showWindow()
+			}
+		})
+
 		handleDeepLink := func(rawURL string) {
 			trimmed := strings.TrimSpace(rawURL)
 			lower := strings.ToLower(trimmed)
@@ -613,6 +625,11 @@ func main() {
 		}
 	})
 
+	// Queue window setup before accepting launches, but only let the lock
+	// owner enter Run and open the database and audio device.
+	if !mygo.App.RequestSingleInstanceLock() {
+		return
+	}
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}

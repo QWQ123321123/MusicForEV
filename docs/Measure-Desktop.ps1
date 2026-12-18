@@ -2,10 +2,12 @@ param(
     [Parameter(Mandatory)][string]$Build,
     [ValidateRange(1,10)][int]$Runs = 1,
     [switch]$TrayCycle,
+    [switch]$CheckRelaunch,
     [ValidateSet('empty','4k','library10k','mock','library10k-mock','native','native-opaque','shell')][string[]]$Scenes = @('empty','4k')
 )
 $ErrorActionPreference = 'Stop'
 $Build = (Resolve-Path -LiteralPath $Build).Path
+if ($CheckRelaunch -and !$TrayCycle) { throw '-CheckRelaunch requires -TrayCycle.' }
 if (Get-Process MusicForEV -ErrorAction SilentlyContinue) { throw 'Exit MusicForEV before measuring.' }
 # MainWindowHandle ignores hidden windows. Verify the actual MusicForEV HWND
 # and close only this process's window after sampling.
@@ -18,7 +20,7 @@ public static class MfeBenchWindow {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
-    static IntPtr Window(int processId, bool app) {
+    public static IntPtr Window(int processId, bool app) {
         IntPtr hwnd = IntPtr.Zero;
         while ((hwnd = FindWindowEx(IntPtr.Zero, hwnd, app ? "MyGoApp" : null, app ? null : "MusicForEV")) != IntPtr.Zero) {
             uint pid;
@@ -53,6 +55,24 @@ public static class MfeBenchWindow {
     }
 }
 "@
+}
+function Test-TrayRelaunch($First, $Dir) {
+    $hwnd = [MfeBenchWindow]::Window($First.Id, $false)
+    $null = [MfeBenchWindow]::Transition($First.Id, $false)
+    $second = Start-Process -FilePath "$Dir/MusicForEV.exe" -WorkingDirectory $Dir -WindowStyle Hidden -PassThru
+    try {
+        if (!$second.WaitForExit(5000) -or $second.ExitCode -ne 0) { throw 'Second launch did not exit cleanly' }
+        # IPC acknowledgement may precede activation on the UI thread.
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while (![MfeBenchWindow]::Matches($First.Id, $true)) {
+            if ($First.HasExited -or $clock.ElapsedMilliseconds -gt 5000) { throw 'Original window did not return' }
+            Start-Sleep -Milliseconds 20
+        }
+        if ($hwnd -ne [MfeBenchWindow]::Window($First.Id, $false)) { throw 'Main window was recreated' }
+    } finally {
+        if (!$second.HasExited) { $second.Kill(); $second.WaitForExit() }
+        $second.Dispose()
+    }
 }
 $temp = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path
 $root = [IO.Path]::GetFullPath((Join-Path $temp ('mfe-bench-' + [guid]::NewGuid())))
@@ -116,6 +136,7 @@ try {
                         CPU_ms=[math]::Round(($samples[-1].CPU-$samples[0].CPU)*1000); Handles=($samples.Handles | Sort-Object)[$mid]
                     }
                 }
+                if ($CheckRelaunch) { Test-TrayRelaunch $p $dir }
             } finally {
                 if (!$p.HasExited) {
                     [MfeBenchWindow]::Close($p.Id, $TrayCycle.IsPresent)
